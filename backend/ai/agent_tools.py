@@ -19,7 +19,7 @@ from typing import Literal
 from backend.ai.token_budget import ContextBudgetExceeded, estimate_text_tokens
 from backend.ai import model_settings
 from backend.database import db
-from backend.models import AgentArtifact, ChatThread, UploadedFiles
+from backend.models import AgentArtifact, ChatThread, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util.document_drafts import MATERIAL_USE_GUIDANCE, SOURCE_LOCATION_GUIDANCE, draft_word_count
@@ -55,7 +55,7 @@ class SourceRange(Arguments):
 
 
 class Read(Arguments):
-    artifact_id: str | None = Field(description='Saved operation-result artifact_id from this assignment, explicitly selected saved legal research/source/linked assessment from this chat, or working_draft/current_draft. working_draft resolves to the latest successful candidate; current_draft remains the initial editor snapshot. To read an uploaded document, use null here and supply ranges with its file_id. A prepared_artifact_id is a preparation version, not a readable saved material.')
+    artifact_id: str | None = Field(description='Saved operation-result artifact_id from this assignment, a generated file from an earlier completed turn in this chat, explicitly selected saved legal research/source/linked assessment from this chat, or working_draft/current_draft. working_draft resolves to the latest successful candidate; current_draft remains the initial editor snapshot. To read an uploaded document, use null here and supply ranges with its file_id. A prepared_artifact_id is a preparation version, not a readable saved material.')
     ranges: list[SourceRange] = Field(description='Original character ranges; must be nonempty when artifact_id=null. Use [] with an explicit artifact_id, such as working_draft. Never submit artifact_id=null with ranges=[].')
     start: int = Field(ge=0, description='Artifact character offset; use 0 for source ranges.')
     end: int | None = Field(description='Artifact end offset; null reads through the end.')
@@ -147,7 +147,7 @@ class PythonRun(Arguments):
         'tests nominated input/output relationships on disposable copies; choose actual cells and independently expected results. '
         'Each call starts fresh.'))
     file_ids: list[str] = Field(description='Original file IDs selected from the document catalogue; XLSX/CSV originals and extracted text for other documents. Only these files enter the runner.')
-    artifact_ids: list[str] = Field(description='Saved result or derived-file artifact IDs from this assignment to reload; not prepared_artifact_id values.')
+    artifact_ids: list[str] = Field(description='Saved result or derived-file artifact IDs from this assignment or an earlier completed turn in this chat to reload; not prepared_artifact_id values.')
 
 
 class AuthorityTarget(Arguments):
@@ -195,7 +195,7 @@ class ReadAuthority(Arguments):
 # Each tool name maps to its input validator and model-facing description.
 # The same name identifies the Python method on Operations below.
 TOOL_TYPES = {
-    'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, and saved legal research in this chat. Use file_id for uploaded sources; research_id identifies saved authority research.'),
+    'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run.'),
     'search_sources': (Search, 'Search original passages with existing relevance retrieval. Returns ranges, not exhaustive coverage; read_sources reads them.'),
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. Use legal-research tools for citation review or support for legal propositions.'),
     'read_sources': (Read, 'Read exact original ranges or saved artifacts. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers. Artifact text can be paged by character offsets; no silent truncation.'),
@@ -302,8 +302,21 @@ class Operations:
         """Return the provider/model/effort configured for one operation role."""
         return model_settings.run_model_setting(self.data, role)
 
+    def _prior_generated_file(self, uid):
+        """Authorize a generated file from an earlier completed turn in this chat."""
+        saved = AgentArtifact.query.filter_by(id=uid, kind='derived_file').first()
+        if saved is None or saved.run_id == self.row.id:
+            return None
+        run = db.session.get(WorkspaceRun, saved.run_id)
+        if (run is None or run.chat_thread_id != self.row.chat_thread_id
+                or run.user_id != self.row.user_id or run.status != 'completed'):
+            return None
+        return saved
+
     def artifact(self, uid, *, kind=None):
         saved = AgentArtifact.query.filter_by(id=uid, run_id=self.row.id).first()
+        if saved is None:
+            saved = self._prior_generated_file(uid)
         if saved is None and db.session.get(AgentArtifact, uid) is None:
             raise ValueError('Artifact is unavailable. Use a saved operation-result artifact_id, not a file_id or prepared_artifact_id. Read original ranges with read_sources first.')
         if saved is None or saved.kind in {'authority_research', 'authority_source'}:
@@ -515,14 +528,16 @@ class Operations:
         return source_context.document(self.snapshot, uid)
 
     def list_documents(self, args):
-        from backend.util.agent_catalogue import documents
+        from backend.util.agent_catalogue import documents, generated_files
         from backend.domains.legal.authority_research import catalogue
         from backend.domains.legal.citation_review import completion_options
         review = completion_options(self.row) if legal_enabled() else {}
         compact = [{key: item.get(key) for key in ('review_item_id', 'citation', 'proposition', 'source_location', 'location_uncertain', 'allowed_statuses')}
                    for item in review.get('review_items', [])]
         review = {**review, 'review_items': compact} if review else {}
-        return {'citation_review': review, 'documents': documents(self.row), 'current_draft': 'current_draft',
+        return {'citation_review': review, 'documents': documents(self.row),
+                'generated_files': generated_files(self.row),
+                'current_draft': 'current_draft',
                 'chat_thread_id': self.state.get('chat_thread_id'),
                 'draft_document_id': self.state.get('draft_document_id'),
                 'authority_research': catalogue(self.row)}

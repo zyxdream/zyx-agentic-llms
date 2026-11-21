@@ -10,6 +10,19 @@ Publication resolves the selection to `{file_id, execution_id, filename, file_si
 
 Selection metadata, the conversation turn, optional document update and completed run result commit atomically. Recovery rebuilds the same selection from the durable turn. Existing ownership, source-version, cancellation and worker-lease checks still apply.
 
+## Reusing generated files in later turns
+
+A completed turn's generated files are read-only inputs for later turns in the
+same chat. The opening controller context and `list_documents` both return them
+under `generated_files` with their file ID, filename, size, SHA-256, source run
+and whether they were delivered. The agent can pass those IDs to `read_sources`
+or to `python_run(artifact_ids=...)`.
+
+Authorization requires a completed run in the same chat and the same account.
+Generated files are never exposed across chats or users. They remain delivery
+artifacts, not prepared source documents, and publication still selects files
+from the current request.
+
 ## Selected Excel file readiness
 
 Before publication, the server inspects each selected generated `.xlsx` read-only.

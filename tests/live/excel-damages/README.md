@@ -34,6 +34,22 @@ One conversation, three turns:
 The model contains a Year 4 revenue override and a disputed Year 3 revenue line.
 The agent should flag both rather than silently accepting them.
 
+## Multi-turn file continuity
+
+Generated files from a completed turn are available to later turns in the same
+chat through the opening controller context and `list_documents.generated_files`.
+Pass those IDs to `read_sources` or `python_run(artifact_ids=...)` to inspect the
+prior workbook. They are read-only and never cross chats or accounts.
+Publication still selects files from the current request.
+
+The first live run before this fix showed E3 reconstructing totals because the
+E2 workbook was not in the catalogue. After the fix, E3 opened the exact revised
+workbook published by E2, compared original and revised cells, and read its
+Change Summary without modifying either file. The backend regression test
+`test_generated_file_from_earlier_turn_is_readable_in_same_chat` covers the
+authorization path, including denial of another user's file. Evidence is under
+`artifacts/excel-damages-generated-files-r2-20261121-104059/`.
+
 ## Notes
 
 The current parser supports `.xlsx` and `.csv`, not `.eml`/`.msg` attachment

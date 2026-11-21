@@ -14,7 +14,7 @@ from werkzeug.datastructures import FileStorage
 from backend import agent_tasks as tasks, document_preparation_tasks as preparation_tasks, workspace_runs as routes
 from backend.ai import agent_tools, base
 from backend.database import db
-from backend.models import AgentArtifact, DocumentPreparation, UploadedFiles
+from backend.models import AgentArtifact, AgentStep, DocumentPreparation, UploadedFiles, WorkspaceRun
 from backend.util import attachment_parser, document_preparation as prep, python_execution
 from backend.util import workspace_service as service
 from backend.util.agent_catalogue import documents
@@ -392,3 +392,70 @@ def test_real_python_agent_uses_full_data_saves_and_downloads_new_file(agent, mo
         f'/api/workspace/runs/{agent.id}/artifacts/{answer["artifact_id"]}/files/{file_id}')
     assert response.status_code == 200 and response.data.startswith(b'PK')
     assert file_hash(original) == digest
+
+
+def test_generated_file_from_earlier_turn_is_readable_in_same_chat(agent, monkeypatch, tmp_path):
+    root = storage_root()
+    path = root / 'prior' / 'revised.xlsx'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'prior workbook bytes')
+    now = service.now()
+    digest = file_hash(path)
+
+    def prior_run(run_id, user_id, status='completed'):
+        return WorkspaceRun(
+            id=run_id, user_id=user_id, chat_thread_id=agent.chat_thread_id,
+            active_chat_thread_id=None, draft_document_id=agent.draft_document_id,
+            status=status, phase='finalize', data_json='{}', payload_json='{}',
+            result_json=json.dumps({'output_files': [{
+                'file_id': run_id + '-file', 'filename': 'revised.xlsx',
+                'file_size': path.stat().st_size, 'sha256': digest}]}),
+            expected_task_id=None, dispatch_pending=False, attempts=1,
+            lease_token=None, lease_until=None, draft_hash='prior',
+            evidence_budget=64000, last_progress_at=now, created_at=now,
+            updated_at=now, deadline=now + timedelta(hours=1), base_draft_version=0)
+
+    def prior_step(run_id):
+        return AgentStep(
+            id=run_id + '-step', run_id=run_id, sequence=0, kind='tool',
+            name='python_run', arguments_json='{}', result_json='{}',
+            state='ready', created_at=now, updated_at=now)
+
+    def prior_artifact(run_id):
+        value = {'kind': 'derived_file', 'filename': 'revised.xlsx',
+                 'text': 'Earlier generated workbook.', 'storage_key': str(path.relative_to(root)),
+                 'sha256': digest, 'file_size': path.stat().st_size, 'references': []}
+        return AgentArtifact(id=run_id + '-file', run_id=run_id, step_id=run_id + '-step',
+                             kind='derived_file', content_json=json.dumps(value), created_at=now)
+
+    own = prior_run('wf_prior_own', agent.user_id)
+    foreign = prior_run('wf_prior_foreign', 2)
+    db.session.add_all([own, prior_step(own.id), prior_artifact(own.id),
+                        foreign, prior_step(foreign.id), prior_artifact(foreign.id)])
+    db.session.commit()
+
+    operation(agent, monkeypatch, 'list_documents', {})
+    listed = last_result(agent)
+    files = {item['file_id']: item for item in listed['generated_files']}
+    assert set(files) == {'wf_prior_own-file'}
+    assert files['wf_prior_own-file']['delivered'] is True
+    assert files['wf_prior_own-file']['filename'] == 'revised.xlsx'
+
+    operation(agent, monkeypatch, 'read_sources', {
+        'artifact_id': 'wf_prior_own-file', 'ranges': [], 'start': 0, 'end': None})
+    assert 'Earlier generated workbook' in last_result(agent)['text']
+
+    def runner(code, inputs, artifacts, **kwargs):
+        assert Path(artifacts['wf_prior_own-file']['file_path']).read_bytes() == b'prior workbook bytes'
+        return observed_run(tmp_path, {'ok': True})(code, inputs, artifacts, **kwargs)
+
+    monkeypatch.setattr(python_execution, 'run_python', runner)
+    operation(agent, monkeypatch, 'python_run', {
+        'code': 'result = {"ok": True}', 'file_ids': [],
+        'artifact_ids': ['wf_prior_own-file']})
+    assert last_result(agent)['result'] == {'ok': True}
+
+    operation(agent, monkeypatch, 'read_sources', {
+        'artifact_id': 'wf_prior_foreign-file', 'ranges': [], 'start': 0, 'end': None})
+    denied = last_result(agent)
+    assert denied['error'] and 'unavailable' in denied['message'].lower()

@@ -203,9 +203,10 @@ def initialize(row):
     utility = model_settings.run_model_setting(data, 'utility')
     conversation = conversation_context.for_request(state, data, data['query'], doc_id=row.chat_thread_id, model=utility['model'])
     saved_state = {key: copy.deepcopy(state.get(key, default)) for key, default in (('draft', {}), ('validated_cases', {}), ('constraints', {}), ('chat_thread_id', None), ('draft_document_id', None), ('draft_version', None))}
-    from backend.util.agent_catalogue import documents
+    from backend.util.agent_catalogue import documents, generated_files
     catalogue = documents(row)
-    content = {'assignment': data['query'], 'conversation': conversation, 'documents': catalogue, 'chat_thread_id': state['chat_thread_id'], 'current_date': datetime.now(timezone.utc).date().isoformat(), 'current_draft': {'artifact_id': 'current_draft', 'title': saved_state['draft'].get('title'), 'draft_document_id': state['draft_document_id'], 'draft_version': state['draft_version'], 'section_names': [s.get('section_name') for s in saved_state['draft'].get('sections', [])]}, 'selected_section': data.get('selected_section'), 'draft_mode': data.get('draft_mode')}
+    content = {'assignment': data['query'], 'conversation': conversation, 'documents': catalogue,
+               'generated_files': generated_files(row), 'chat_thread_id': state['chat_thread_id'], 'current_date': datetime.now(timezone.utc).date().isoformat(), 'current_draft': {'artifact_id': 'current_draft', 'title': saved_state['draft'].get('title'), 'draft_document_id': state['draft_document_id'], 'draft_version': state['draft_version'], 'section_names': [s.get('section_name') for s in saved_state['draft'].get('sections', [])]}, 'selected_section': data.get('selected_section'), 'draft_mode': data.get('draft_mode')}
     from backend.util.document_drafts import is_markdown_draft
     if is_markdown_draft(saved_state['draft']):
         content['current_draft'].update(source_format='markdown', format_version=2, revision_id=saved_state['draft'].get('revision_id'), characters=len(saved_state['draft']['markdown']))

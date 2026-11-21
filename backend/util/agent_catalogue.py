@@ -1,10 +1,11 @@
 """One bounded, identity-preserving document catalogue for agent decisions."""
 import copy
+import json
 
 from sqlalchemy import func
 
 from backend.database import db
-from backend.models import UploadedFiles
+from backend.models import AgentArtifact, UploadedFiles, WorkspaceRun
 from backend.util.document_preparation import validate_snapshot
 from backend.util.preparation_summary import token_count
 
@@ -44,7 +45,6 @@ def _shrink(card):
 
 def documents(row):
     """Serialize exactly the frozen files, including matter/current distinctions."""
-    import json
     snapshot = json.loads(row.data_json)['document_snapshot']
     available = validate_snapshot(row.user_id, row.chat_thread_id, snapshot)
     from backend.util.prepared_retrieval import authorized_artifacts
@@ -67,4 +67,44 @@ def documents(row):
     while token_count(result) > CATALOGUE_TOKENS:
         if not any(_shrink(card) for card in sorted(result, key=token_count, reverse=True)):
             break
+    return result
+
+
+def generated_files(row, limit=20):
+    """List completed generated files from earlier turns in the same chat.
+
+    These are read-only inputs for later turns. They are not part of the frozen
+    source snapshot, and they are never exposed across chats or accounts.
+    """
+    rows = (db.session.query(AgentArtifact, WorkspaceRun)
+            .join(WorkspaceRun, WorkspaceRun.id == AgentArtifact.run_id)
+            .filter(AgentArtifact.kind == 'derived_file',
+                    WorkspaceRun.chat_thread_id == row.chat_thread_id,
+                    WorkspaceRun.user_id == row.user_id,
+                    WorkspaceRun.status == 'completed',
+                    WorkspaceRun.id != row.id)
+            .order_by(AgentArtifact.created_at.desc())
+            .limit(limit)
+            .all())
+    result = []
+    for artifact, run in rows:
+        try:
+            value = json.loads(artifact.content_json)
+            delivered = {item.get('file_id') for item in
+                         (json.loads(run.result_json or '{}').get('output_files') or [])
+                         if isinstance(item, dict)}
+        except (TypeError, ValueError):
+            continue
+        result.append({
+            'artifact_id': artifact.id,
+            'file_id': artifact.id,
+            'filename': value.get('filename'),
+            'file_size': value.get('file_size'),
+            'sha256': value.get('sha256'),
+            'run_id': run.id,
+            'created_at': artifact.created_at.isoformat() if artifact.created_at else None,
+            'delivered': artifact.id in delivered,
+        })
+    # Prefer files the earlier turn explicitly delivered, then newest first.
+    result.sort(key=lambda item: (item['delivered'], item['created_at'] or ''), reverse=True)
     return result

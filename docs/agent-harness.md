@@ -130,7 +130,7 @@ back to execution-time validation and logs that explicitly.
 
 | Group | Tool | Output |
 | --- | --- | --- |
-| Context | `list_documents` | Authorized files, versions, scopes, extraction gaps, saved research and citation checklist |
+| Context | `list_documents` | Authorized files, versions, scopes, extraction gaps, saved research, generated files from earlier completed turns, and citation checklist |
 | Context | `search_sources` | Passage ranges in prepared originals |
 | Context | `read_sources` | Exact original ranges or saved artifacts, pageable by character offset |
 | Context | `web_search` | Generated search summary plus observed links (not full page text) |
@@ -159,7 +159,7 @@ Every operation rechecks:
 - the artifact kind matches the requested use;
 - a document ID belongs to the request's prepared snapshot;
 - a draft target is the current working draft or a valid uploaded original;
-- a generated file belongs to a successful `python_run` in this run;
+- a generated file belongs to a successful `python_run` in this run or a completed earlier turn in the same chat;
 - the worker still holds the lease and the run is not cancelled or expired.
 
 Unknown, out-of-scope and wrong-kind IDs return an error observation. The model
