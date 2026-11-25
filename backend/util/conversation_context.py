@@ -9,7 +9,7 @@ import re
 
 from backend.util.preparation_summary import token_count
 
-VERSION = 1
+VERSION = 2
 
 
 def turn_id(turn, meta=None):
@@ -112,7 +112,7 @@ def older_passages(query, history, budget=4000, top_k=8):
     """Rank paragraph windows, not whole answers followed by head/tail slices."""
     from backend.util.bm25_search import compute_bm25_scores
     chunks = []
-    for index, (question, answer) in enumerate(history[:-2]):
+    for index, (question, answer) in enumerate(history):
         text = f'User: {question}\nAssistant: {answer}'
         # Reuse the Unicode-safe source splitter with a much smaller target.
         from backend.util.source_context import windows
@@ -205,22 +205,26 @@ def build(state, query, *, doc_id=None, model, token_counter=None):
     history = [conversation_turn(r) for r in records]
     brief = state.get('conversation_brief', '')
     constraints = state.get('constraints', {})
-    overview = f'[Conversation brief]\n{brief}\n[Saved constraints]\n{json.dumps(constraints, ensure_ascii=False)}'
-    overview = compact(overview, 3900, model=model, token_counter=token_counter)
-    recent = history[-2:]
-    recent_text = '\n\n'.join(f'User: {q}\nAssistant: {a}' for q, a in recent)
-    recent_text = compact(recent_text, 7900, model=model, token_counter=token_counter)
-    older = older_passages(query, history, budget=3900)
-    # A brief can lag behind more than two exchanges. Cover the omitted middle
-    # explicitly, so every available exchange is represented in compact form.
-    coverage = state.get('conversation_brief_through')
+    brief = compact(brief, 3900, model=model, token_counter=token_counter)
+    recent_history = history[-2:]
+    recent_text = '\n\n'.join(f'User: {q}\nAssistant: {a}' for q, a in recent_history)
+    # Keep the last two turns verbatim. Compact only as a last-resort safety
+    # valve for pathological exchanges that would otherwise overflow.
+    compacted_recent = compact(recent_text, 7900, model=model, token_counter=token_counter)
+    recent = ([{'user': q, 'assistant': a} for q, a in recent_history]
+              if compacted_recent == recent_text else [{'summary': compacted_recent}])
     ids = [r['id'] for r in records]
+    coverage = state.get('conversation_brief_through')
     covered = ids.index(coverage) + 1 if coverage in ids else 0
-    uncovered = history[covered:max(covered, len(history) - 2)]
-    if uncovered:
-        missing = '\n\n'.join(f'User: {q}\nAssistant: {a}' for q, a in uncovered)
-        overview = compact(overview + '\n[Exchanges not covered by the brief]\n' + missing,
-                           3900, model=model, token_counter=token_counter)
+    # Legacy cumulative briefs may already include the recent turns. Do not
+    # send a brief that overlaps the verbatim recent window.
+    if brief and covered > max(0, len(history) - 2):
+        brief = ''
+    # Older turns are only those outside the verbatim recent window. The brief
+    # covers the prefix; BM25 is a fallback for any older turns it has not reached.
+    older_history = history[:-2]
+    uncovered = older_history[covered:]
+    older = older_passages(query, uncovered, budget=3900) if uncovered else ''
     previous, previous_documents = None, []
     if doc_id is not None:
         from backend.models import WorkspaceRun
@@ -238,19 +242,46 @@ def build(state, query, *, doc_id=None, model, token_counter=None):
             if previous_documents:
                 previous = prior.id
                 break
-    references = ('\n[Previous supporting document IDs]\n' +
-                  json.dumps([item['file_id'] for item in previous_documents])) if previous_documents else ''
-    # Reserve space for exact IDs rather than asking a summarizer to reproduce them.
-    overview = compact(overview, max(256, 3900 - token_count(references)), model=model, token_counter=token_counter)
-    text = ('[Conversation context explains references and preferences. Prior assistant statements are not source evidence; '
-            'use authorized original documents for factual support. Previous document IDs must still be in the current catalogue.]\n'
-            + overview + references + '\n[Recent exchanges]\n' + recent_text + '\n' + older)
-    if token_count(text) > 16000:
-        raise ValueError('Conversation context exceeds its token budget')
-    return {'version': VERSION, 'text': text,
-            'recent': [('Recent conversation', recent_text)] if recent_text else [],
+    return {'version': VERSION, 'brief': brief, 'constraints': constraints,
+            'recent': recent, 'older': older,
             'previous_workflow_id': previous, 'through': ids[-1] if ids else None}
 
+
+def render(conversation):
+    """Render a conversation snapshot for internal prompts and legacy payloads.
+
+    The controller receives the structured fields directly. Internal role calls
+    (analysis, writer, court format) still need one readable text block.
+    """
+    if not isinstance(conversation, dict):
+        return ''
+    # Legacy saved payloads carry only the pre-v2 text field.
+    if isinstance(conversation.get('text'), str) and not any(
+            key in conversation for key in ('brief', 'recent', 'older')):
+        return conversation['text']
+    parts = []
+    brief = conversation.get('brief') or ''
+    if brief:
+        parts.append('[Conversation brief]\n' + brief)
+    constraints = conversation.get('constraints') or {}
+    if constraints:
+        parts.append('[Saved constraints]\n' + json.dumps(constraints, ensure_ascii=False))
+    recent = conversation.get('recent') or []
+    lines = []
+    for item in recent:
+        if isinstance(item, dict):
+            if isinstance(item.get('summary'), str):
+                lines.append(item['summary'])
+            elif isinstance(item.get('user'), str) or isinstance(item.get('assistant'), str):
+                lines.append(f"User: {item.get('user', '')}\nAssistant: {item.get('assistant', '')}")
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            lines.append(f'User: {item[0]}\nAssistant: {item[1]}')
+    if lines:
+        parts.append('[Recent exchanges]\n' + '\n\n'.join(lines))
+    older = conversation.get('older') or ''
+    if older:
+        parts.append('[Older context]\n' + older)
+    return '\n\n'.join(parts)
 
 def for_request(state, data, query, *, doc_id, model, token_counter=None):
     # for_request() builds a bounded, durable snapshot of prior conversation for one workflow.
@@ -259,10 +290,9 @@ def for_request(state, data, query, *, doc_id, model, token_counter=None):
     context = service.current_execution()
     row = service.validate_execution() if context else None
     accepted = json.loads(row.data_json) if row else data
-    if accepted.get('_conversation_context_version') != VERSION:
-        return None
     # Clarification changes the current question, not the saved history snapshot.
-    if accepted.get('_conversation_context') is not None:
+    if (accepted.get('_conversation_context') is not None
+            and accepted.get('_conversation_context_version') == VERSION):
         return accepted['_conversation_context']
     basis = accepted.get('_conversation_basis')
     if basis is None:
@@ -279,6 +309,7 @@ def for_request(state, data, query, *, doc_id, model, token_counter=None):
         service.validate_execution(lock=True)
         accepted = json.loads(row.data_json)
         accepted['_conversation_context'] = result
+        accepted['_conversation_context_version'] = VERSION
         row.data_json = service.encode(accepted)
         service.db.session.commit()
     return result

@@ -322,7 +322,8 @@ Return JSON: {"brief": "...", "constraints": {"tone": null, "exclusions": [], "s
 def update_conversation_brief(current_brief: str, constraints: dict,
                                user_message: str, assistant_response: str,
                                model: str | None = None, token_counter=None,
-                               reasoning_effort: str | None = None, require_complete: bool = False) -> tuple[str, dict]:
+                               reasoning_effort: str | None = None, require_complete: bool = False,
+                               brief_exchange: tuple[str, str] | None = None) -> tuple[str, dict]:
     """Ask the LLM to update the rolling session brief and durable constraints.
 
     Phase 2 calls this after answer, create, edit, and revise branches, and smart search imports it for the same post-turn memory maintenance.
@@ -340,6 +341,25 @@ def update_conversation_brief(current_brief: str, constraints: dict,
     current_brief = compact(current_brief, 3900, model=model, token_counter=token_counter)
     constraints_str = compact(json.dumps(constraints) if constraints else "{}", 3900,
                               model=model, token_counter=token_counter)
+    if brief_exchange is None:
+        exchange_section = f"""LATEST EXCHANGE:
+User: {user_message}
+Assistant: {assistant_response}"""
+    elif brief_exchange[0]:
+        exchange_section = f"""BRIEF EXCHANGE (update the brief only from this):
+User: {brief_exchange[0]}
+Assistant: {brief_exchange[1]}
+
+LATEST EXCHANGE (use only to update constraints; do not add it to the brief):
+User: {user_message}
+Assistant: {assistant_response}"""
+    else:
+        exchange_section = f"""BRIEF EXCHANGE:
+No older exchange is eligible for the brief. Keep the current brief unchanged.
+
+LATEST EXCHANGE (use only to update constraints; do not add it to the brief):
+User: {user_message}
+Assistant: {assistant_response}"""
     prompt = f"""{BRIEF_UPDATE_PROMPT}
 
 CURRENT BRIEF:
@@ -348,9 +368,7 @@ CURRENT BRIEF:
 CURRENT CONSTRAINTS:
 {constraints_str}
 
-LATEST EXCHANGE:
-User: {user_message}
-Assistant: {assistant_response}"""
+{exchange_section}"""
 
     from backend.util.prepared_retrieval import request_tokens
     if request_tokens(prompt, BriefUpdateResult) > 40000:
@@ -388,6 +406,16 @@ Assistant: {assistant_response}"""
     return new_brief, new_constraints
 
 
+def brief_window(record_count: int, covered: int) -> tuple[int, bool]:
+    """Return the last older-turn index eligible for the brief.
+
+    The controller receives the last two turns verbatim, so only turns before
+    that window may enter the rolling brief.
+    """
+    target = record_count - 3
+    return target, target >= covered
+
+
 def _run_brief_update(data: dict) -> None:
     """Refresh the conversation brief/constraints without clobbering newer state.
 
@@ -412,38 +440,46 @@ def _run_brief_update(data: dict) -> None:
     records = available_turns(state, doc_id if durable else None)
     ids = [record['id'] for record in records]
     requested_turn = data.get('run_id')
-    target = next((i for i in range(len(records) - 1, -1, -1)
-                   if (records[i]['id'] == requested_turn if requested_turn else
-                       records[i]['turn'] == [data.get('user_message', ''), _clean_llm_response(data.get('assistant_response', ''))])), None)
-    if durable and target is None:
+    latest_target = next((i for i in range(len(records) - 1, -1, -1)
+                          if (records[i]['id'] == requested_turn if requested_turn else
+                              records[i]['turn'] == [data.get('user_message', ''), _clean_llm_response(data.get('assistant_response', ''))])), None)
+    if durable and latest_target is None:
         return  # Obsolete/unmatched messages cannot be called the latest exchange.
     covered = ids.index(baseline[0]) + 1 if baseline[0] in ids else 0
-    if target is not None and target < covered:
-        return  # A delayed background message must not move coverage backward.
-    pending = [conversation_turn(record) for record in records[covered:target + 1]] if target is not None else [
-        (data.get('user_message', ''), data.get('assistant_response', ''))]
+    # The controller receives the last two turns verbatim. Only summarize a
+    # turn after it has left that recent window, so the brief and recent fields
+    # never overlap.
+    brief_target, brief_eligible = brief_window(len(records), covered)
+    brief_pending = ([conversation_turn(record) for record in records[covered:brief_target + 1]]
+                     if brief_eligible else [])
+    latest_exchange = (conversation_turn(records[latest_target]) if latest_target is not None else
+                       (data.get('user_message', ''), data.get('assistant_response', '')))
+    if brief_pending:
+        if len(brief_pending) > 1:
+            text = '\n\n'.join(f'User: {q}\nAssistant: {a}' for q, a in brief_pending)
+            brief_exchange = ('Update from these consecutive complete exchanges:', text)
+        else:
+            brief_exchange = brief_pending[0]
+    else:
+        brief_exchange = ('', '')
     if durable:
         db.session.commit()  # Never keep the state read transaction over provider I/O.
     new_brief, new_constraints = baseline[1], baseline[2]
-    if len(pending) > 1:
-        # Catch up several short exchanges in one call, not one call per turn.
-        from backend.util.source_context import windows
-        text = '\n\n'.join(f'User: {q}\nAssistant: {a}' for q, a in pending)
-        pending = [('Update from these consecutive complete exchanges:', text[p['start']:p['end']])
-                   for p in windows(text, 0, len(text), 24000)]
-    for question, answer in pending:
-        with account_execution(owner_id):
-            new_brief, new_constraints = update_conversation_brief(
-                new_brief, new_constraints, question, answer,
-                model=utility['model'], reasoning_effort=utility['effort'], require_complete=True)
+    with account_execution(owner_id):
+        updated_brief, new_constraints = update_conversation_brief(
+            baseline[1], baseline[2], latest_exchange[0], latest_exchange[1],
+            model=utility['model'], reasoning_effort=utility['effort'],
+            require_complete=True, brief_exchange=brief_exchange)
+    if brief_pending:
+        new_brief = updated_brief
     latest_state = load_state_from_memory(memory)
     if (latest_state.get('conversation_brief_through'), latest_state.get('conversation_brief', ''),
             latest_state.get('constraints', {})) != baseline:
         return  # Another update won; leave uncovered exchanges for the next update/request.
     latest_state['conversation_brief'] = new_brief
     latest_state['constraints'] = new_constraints
-    if target is not None:
-        latest_state['conversation_brief_through'] = ids[target]
+    if brief_eligible:
+        latest_state['conversation_brief_through'] = ids[brief_target]
     if durable:
         from backend.models import TextEntry
         # Lock only auxiliary metadata; draft and turns have their own stores.
@@ -460,8 +496,8 @@ def _run_brief_update(data: dict) -> None:
         if (actual.get('conversation_brief_through'), actual.get('conversation_brief', ''), actual.get('constraints', {})) != baseline:
             return
         actual['conversation_brief'], actual['constraints'] = new_brief, new_constraints
-        if target is not None:
-            actual['conversation_brief_through'] = ids[target]
+        if brief_eligible:
+            actual['conversation_brief_through'] = ids[brief_target]
         require_enabled_account(owner_id)
         db.session.query(TextEntry).filter(TextEntry.id == entry.id, TextEntry.content == original).update(
             {'content': json.dumps(actual)}, synchronize_session=False)

@@ -157,7 +157,8 @@ def submit(user_id, data):
     data['conversation_id'] = data['chat_thread_id'] = chat.public_id
     data['draft_document_id'] = document.public_id
     data['_source_context_version'] = 1
-    data['_conversation_context_version'] = 1
+    from backend.util import conversation_context
+    data['_conversation_context_version'] = conversation_context.VERSION
     row = Workflow(id=workflow_id, user_id=user_id, chat_thread_id=draft_id, active_chat_thread_id=draft_id, draft_document_id=document.id, base_draft_version=document.draft_version, status='running', phase='agent', data_json=encode(data), draft_hash=fingerprint(draft_value(draft_id)), evidence_budget=int(current_app.config.get('WORKSPACE_EVIDENCE_TOKENS', 64000)), created_at=now(), updated_at=now(), last_progress_at=now(), deadline=now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600))))
     db.session.add(row)
     prepare_agent_dispatch(row)

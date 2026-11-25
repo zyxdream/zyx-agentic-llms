@@ -459,3 +459,52 @@ def test_generated_file_from_earlier_turn_is_readable_in_same_chat(agent, monkey
         'artifact_id': 'wf_prior_foreign-file', 'ranges': [], 'start': 0, 'end': None})
     denied = last_result(agent)
     assert denied['error'] and 'unavailable' in denied['message'].lower()
+
+
+def test_prior_turn_file_use_produces_compact_catalogue_cards(agent, monkeypatch):
+    text_id = add_input(agent, monkeypatch, 'interview-notes.txt',
+                        b'The witness described the delivery sequence.')
+    csv_id = add_input(agent, monkeypatch, 'payments.csv',
+                       b'Month,Payment\n2026-01,5000\n')
+    now = service.now()
+
+    def prior_run(run_id):
+        return WorkspaceRun(
+            id=run_id, user_id=agent.user_id, chat_thread_id=agent.chat_thread_id,
+            active_chat_thread_id=None, draft_document_id=agent.draft_document_id,
+            status='completed', phase='finalize', data_json='{}', payload_json='{}',
+            result_json='{}', expected_task_id=None, dispatch_pending=False, attempts=1,
+            lease_token=None, lease_until=None, draft_hash='prior', evidence_budget=64000,
+            last_progress_at=now, created_at=now, updated_at=now,
+            deadline=now + timedelta(hours=1), base_draft_version=0)
+
+    def prior_step(run_id, step_id):
+        return AgentStep(id=step_id, run_id=run_id, sequence=0, kind='tool',
+                         name='read_sources', arguments_json='{}', result_json='{}',
+                         state='ready', created_at=now, updated_at=now)
+
+    run = prior_run('wf_catalogue_prior')
+    db.session.add_all([
+        run,
+        prior_step(run.id, 'wf_catalogue_prior-step'),
+        AgentArtifact(id='wf_catalogue_prior-source', run_id=run.id,
+                      step_id='wf_catalogue_prior-step', kind='source',
+                      content_json=json.dumps({'references': [{'file_id': text_id}]}),
+                      created_at=now),
+        AgentArtifact(id='wf_catalogue_prior-execution', run_id=run.id,
+                      step_id='wf_catalogue_prior-step', kind='python_execution',
+                      content_json=json.dumps({'references': [{'file_id': csv_id}]}),
+                      created_at=now),
+    ])
+    db.session.commit()
+
+    cards = {card['file_id']: card for card in documents(agent)}
+    assert cards[text_id]['previously_read'] is True
+    assert set(cards[text_id]['coverage']) == {'status', 'gap_count'}
+    assert 'preview' not in cards[text_id]['metadata']
+    assert cards[csv_id]['previously_used'] is True
+    assert 'spreadsheet' in cards[csv_id]['metadata']
+    unseen = next(card for card in cards.values()
+                  if card['file_id'] not in {text_id, csv_id})
+    assert 'previously_read' not in unseen
+    assert 'previously_used' not in unseen

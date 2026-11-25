@@ -121,6 +121,13 @@ The controller input is assembled in a fixed order:
 6. Remaining saved step groups, oldest first: each model call, its arguments,
    and the matching tool result.
 
+Conversation context uses a structured split: a brief for turns older than the
+most recent two, the last two turns verbatim, saved constraints, and an optional
+BM25 fallback for older turns the brief has not covered. The brief never
+overlaps the recent two turns. Document cards keep full navigation detail for
+unseen files; files already read, analyzed or used in a prior completed turn
+receive compact text or spreadsheet navigation cards.
+
 Tool schemas are generated per run. `complete_task` additionally receives the
 current citation-review items and evidence IDs so the model can select real IDs
 rather than guess. If an enum would exceed provider limits, the schema falls

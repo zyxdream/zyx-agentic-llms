@@ -660,6 +660,7 @@ class Operations:
         """
         from backend.ai.base import chat_completion
         from backend.util.agent_context import clarifications
+        from backend.util import conversation_context
         materials, material_uses, resolution = self.selected_materials(args)
         analysis = self.model_setting('analysis')  # Logic-heavy evidence assessment.
         # This separate LLM call writes findings; the application saves them below.
@@ -667,7 +668,7 @@ class Operations:
         try:
             result = chat_completion('Assignment:\n' + self.data['query'] + '\nOperation:\n' + args.instructions
                 + '\nUser clarifications:\n' + service.encode(clarifications(self.row, self.step.sequence))
-                + '\nConversation context:\n' + self.context['conversation']['text']
+                + '\nConversation context:\n' + conversation_context.render(self.context['conversation'])
                 + '\nMaterials (source evidence and prior generated work are labeled):\n' + service.encode(materials),
                 model=analysis['model'], reasoning_effort=analysis['effort'],
                 sys_prompt='Analyze the requested materials. Preserve qualifications, conflicting evidence, and extraction limitations. '
@@ -695,7 +696,7 @@ class Operations:
         Save a draft candidate for the controller to inspect or publish later.
         """
         from backend.workspace import state as workspace_state
-        from backend.util import document_drafts
+        from backend.util import document_drafts, conversation_context
         from backend.util.agent_context import clarifications
 
         base = working_draft.edit_target(self.row, None if create else args.target, create=create)
@@ -750,7 +751,7 @@ class Operations:
             service.before_call()
             settings['court'] = document_drafts.resolve_court_settings(
                 {'title': written.title, 'markdown': written.markdown}, constraints=self.state.get('constraints'),
-                conversation=self.context['conversation'].get('text', ''),
+                conversation=conversation_context.render(self.context['conversation']),
                 instructions=self.data['query'] + '\n' + args.instructions,
                 model=court_format['model'], reasoning_effort=court_format['effort'])
         if workspace_revision and written.markdown == target['markdown'] and written.title == target.get('title', '') and settings == (target.get('export_settings') or {}):
