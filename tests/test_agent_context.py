@@ -447,3 +447,51 @@ def test_controller_input_uses_single_system_and_session_prefix(context_row):
     observed = agent_context.prepare_input(context_row, {'model': 'unregistered-test-model'})
     assert sum(1 for item in observed if item.get('role') == 'system') == 1
     assert any(item.get('content', '').startswith('<current_state>') for item in observed)
+
+
+def test_v2_benchmark_layout_uses_single_json_context(agent, app, monkeypatch):
+    app.config['PROMPT_LAYOUT_BENCHMARK'] = True
+    data = json.loads(agent.data_json)
+    data['prompt_layout'] = 'v2'
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    choose(monkeypatch, 'list_documents', {})
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'continued': True}
+    messages = json.loads(agent.payload_json)['agent_context']['input']
+    assert len(messages) == 2
+    assert messages[0]['role'] == 'system'
+    assert messages[1]['role'] == 'user' and messages[1]['content'].startswith('{')
+    observed = agent_context.prepare_input(agent, {'model': 'unregistered-test-model'})
+    assert sum(1 for item in observed if item.get('role') == 'system') == 2
+    assert any(item.get('content', '').startswith('Application working-draft state') for item in observed)
+
+
+def test_benchmark_layout_is_ignored_without_flag(agent, app, monkeypatch):
+    app.config['PROMPT_LAYOUT_BENCHMARK'] = False
+    data = json.loads(agent.data_json)
+    data['prompt_layout'] = 'v2'
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    choose(monkeypatch, 'list_documents', {})
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'continued': True}
+    messages = json.loads(agent.payload_json)['agent_context']['input']
+    assert len(messages) > 2
+    assert messages[1]['content'].startswith('<project_context>')
+
+
+def test_v3_benchmark_summary_off_keeps_default_notice(agent, app, monkeypatch):
+    app.config['PROMPT_LAYOUT_BENCHMARK'] = True
+    data = json.loads(agent.data_json)
+    data['prompt_layout'] = 'v3'
+    data['project_summary'] = 'off'
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    choose(monkeypatch, 'list_documents', {})
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'continued': True}
+    content = json.loads(agent.payload_json)['agent_context']['input'][1]['content']
+    project = json.loads(content.split('\n', 1)[1].rsplit('\n', 1)[0])
+    assert project['summary'] == ''
+    assert 'disabled' in project['notice']

@@ -16,6 +16,7 @@ const { chromium } = require(path.join(ROOT, 'frontend/node_modules/playwright')
 const RUN = path.resolve(process.argv[2]);
 const ACTION = process.argv[3] || 'run';
 const FILTER = process.argv[4];
+const REP_FILTER = process.argv[5];
 const CFG = JSON.parse(fs.readFileSync(path.join(RUN, 'scenarios.json'), 'utf8'));
 const INFO = JSON.parse(fs.readFileSync(path.join(RUN, 'controlled-browser.json'), 'utf8'));
 let state = JSON.parse(fs.readFileSync(path.join(RUN, 'state.json'), 'utf8'));
@@ -170,11 +171,27 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
       const received = page.waitForResponse(
         response => response.url().includes('/conversations/' + chat.chat_id + '/runs')
           && response.request().method() === 'POST', { timeout: 60000 });
-      await send.click();
-      const response = await received;
-      const value = await response.json();
-      if (response.status() !== 202) throw Error('Submission failed: ' + JSON.stringify(value));
-      turn.run_id = value.run_id;
+      let routePattern = null;
+      let routeHandler = null;
+      if (spec.payload) {
+        routePattern = '**/conversations/*/runs';
+        routeHandler = async route => {
+          if (route.request().method() !== 'POST') return route.continue();
+          let body = {};
+          try { body = JSON.parse(route.request().postData() || '{}'); } catch {}
+          await route.continue({ postData: JSON.stringify({ ...body, ...spec.payload }) });
+        };
+        await page.route(routePattern, routeHandler);
+      }
+      try {
+        await send.click();
+        const response = await received;
+        const value = await response.json();
+        if (response.status() !== 202) throw Error('Submission failed: ' + JSON.stringify(value));
+        turn.run_id = value.run_id;
+      } finally {
+        if (routePattern) await page.unroute(routePattern, routeHandler);
+      }
       turn.admitted_at = new Date().toISOString();
       save();
       log({ event: 'submitted', turn: turn.id, project: project.id, conversation, run_id: turn.run_id });
@@ -229,7 +246,8 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
     }
     await ready(project);
     if (ACTION === 'prepare') continue;
-    const conversations = [...new Set(spec.turns.map(turn => turn.conversation))];
+    const conversations = [...new Set(spec.turns.map(turn => turn.conversation))]
+      .filter(name => !REP_FILTER || name === REP_FILTER);
     for (const conversation of conversations) {
       if (!project.chats[conversation]) await createChat(project, conversation);
       let failed = false;

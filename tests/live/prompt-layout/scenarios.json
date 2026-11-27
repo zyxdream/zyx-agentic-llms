@@ -1,0 +1,313 @@
+{
+  "schema_version": 1,
+  "suite": "prompt-layout",
+  "input_root": "tests/live/excel-damages/fixtures",
+  "projects": [
+    {
+      "id": "baseline",
+      "title": "baseline prompt layout",
+      "documents": [
+        "Damages Model.xlsx",
+        "payments.csv",
+        "client-email.txt",
+        "expert-notes.txt"
+      ],
+      "turns": [
+        {
+          "id": "baseline-rep1-E1",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep1-E2",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep1-E3",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep2-E1",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep2-E2",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep2-E3",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep3-E1",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep3-E2",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "baseline-rep3-E3",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v2",
+            "project_summary": "off"
+          }
+        }
+      ]
+    },
+    {
+      "id": "layout",
+      "title": "layout prompt layout",
+      "documents": [
+        "Damages Model.xlsx",
+        "payments.csv",
+        "client-email.txt",
+        "expert-notes.txt"
+      ],
+      "turns": [
+        {
+          "id": "layout-rep1-E1",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep1-E2",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep1-E3",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep2-E1",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep2-E2",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep2-E3",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep3-E1",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep3-E2",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        },
+        {
+          "id": "layout-rep3-E3",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "off"
+          }
+        }
+      ]
+    },
+    {
+      "id": "project",
+      "title": "project prompt layout",
+      "documents": [
+        "Damages Model.xlsx",
+        "payments.csv",
+        "client-email.txt",
+        "expert-notes.txt"
+      ],
+      "turns": [
+        {
+          "id": "project-rep1-E1",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep1-E2",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep1-E3",
+          "conversation": "rep-1",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep2-E1",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep2-E2",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep2-E3",
+          "conversation": "rep-2",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep3-E1",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "c25f2a1a04e8875be0857d1e977474cbeabe0f7e2b7d4ffca8fcb3f4a78a3d08",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep3-E2",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "ca9963606bb6dcf4e51acd7a03a28581e0004d7c6a636d6a1c7f4f3677df8793",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        },
+        {
+          "id": "project-rep3-E3",
+          "conversation": "rep-3",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "2da15d7f7e252d85dce9f514c435e8e0f0de41d955f65b234f6dd07dd302f954",
+          "payload": {
+            "prompt_layout": "v3",
+            "project_summary": "on"
+          }
+        }
+      ]
+    }
+  ]
+}

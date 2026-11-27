@@ -211,6 +211,7 @@ def initialize(row):
     from backend.util.agent_catalogue import document_sections, generated_files
     from backend.workspace import project_context as project_context_state
     from xml.sax.saxutils import escape
+    from flask import current_app
     data = json.loads(row.data_json)
     state = workspace_state.load_state_from_memory(DBMemory(db, row.chat_thread_id))
     utility = model_settings.run_model_setting(data, 'utility')
@@ -239,6 +240,13 @@ def initialize(row):
     from backend.domains.legal.authority_research import catalogue as research_catalogue
     authority = research_catalogue(row)
     generated = generated_files(row)
+    benchmark = bool(current_app.config.get('PROMPT_LAYOUT_BENCHMARK'))
+    layout = data.get('prompt_layout') if benchmark else None
+    summary_mode = data.get('project_summary') if benchmark else None
+    if summary_mode == 'off':
+        project = {**project, 'summary': '', 'status': 'empty',
+                   'notice': 'Project summary disabled for this benchmark arm.'}
+    current_date = datetime.now(timezone.utc).date().isoformat()
     session_parts = ['<session_memory>', '<earlier_chat_documents>',
                      escape(service.encode(sections['earlier_chat_documents'])),
                      '</earlier_chat_documents>', '<generated_files>',
@@ -291,16 +299,41 @@ def initialize(row):
                            'complete': complete == 'true'},
         'recent': recent, 'current_attachments': sections['current_attachments'],
         'documents': sections['documents'], 'current_draft': current_draft,
-        'current_date': datetime.now(timezone.utc).date().isoformat(),
+        'current_date': current_date,
         'chat_thread_id': state.get('chat_thread_id'),
         'draft_document_id': state.get('draft_document_id'),
     }
+    if layout == 'v2':
+        recent_text = '\n\n'.join(
+            f"User: {item.get('user') or ''}\nAssistant: {item.get('assistant') or ''}"
+            for item in recent if isinstance(item, dict) and 'summary' not in item)
+        legacy_conversation = {
+            'version': 2, 'text': ('[Conversation brief]\n' + (brief or '') +
+                                    '\n[Recent exchanges]\n' + recent_text).strip(),
+            'recent': [('Recent conversation', recent_text)] if recent_text else [],
+            'previous_workflow_id': conversation.get('previous_workflow_id'),
+            'through': conversation.get('through')}
+        legacy_content = {
+            'assignment': data['query'], 'authority_research': authority,
+            'chat_thread_id': state.get('chat_thread_id'), 'conversation': legacy_conversation,
+            'current_date': current_date, 'current_draft': current_draft,
+            'documents': sections['documents'], 'draft_mode': data.get('draft_mode'),
+            'generated_files': generated, 'selected_section': data.get('selected_section')}
+        messages = [{'role': 'system', 'content': system_instructions()},
+                    {'role': 'user', 'content': service.encode(legacy_content)}]
+        context_snapshot = {
+            'assignment': data['query'], 'conversation': legacy_conversation,
+            'documents': sections['documents'], 'generated_files': generated,
+            'current_draft': current_draft, 'current_date': current_date,
+            'chat_thread_id': state.get('chat_thread_id'),
+            'draft_document_id': state.get('draft_document_id')}
     row = service.validate_execution(lock=True)
     row.payload_json = service.encode({'agent_context': {
         'working_candidate_id': None, 'state': saved_state, 'conversation': conversation,
-        'current_date': context_snapshot['current_date'],
+        'current_date': current_date,
         'current_draft': current_draft, 'selected_section': data.get('selected_section'),
-        'draft_mode': data.get('draft_mode'), 'context': context_snapshot, 'input': messages}})
+        'draft_mode': data.get('draft_mode'), 'context': context_snapshot,
+        'prompt_layout': layout or 'v3', 'input': messages}})
     row.phase = 'agent'
     db.session.commit()
 

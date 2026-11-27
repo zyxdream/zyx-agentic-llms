@@ -121,6 +121,9 @@ def submit(user_id, data):
     lock_project(chat.projectId, user_id)
     validate_snapshot(user_id, draft_id, data['document_snapshot'])
     data = {k: v for (k, v) in data.items() if not k.startswith('_')}
+    if not current_app.config.get('PROMPT_LAYOUT_BENCHMARK'):
+        data.pop('prompt_layout', None)
+        data.pop('project_summary', None)
     data['user_id'] = user_id
     if not isinstance(data.get('query'), str) or not data['query'].strip():
         raise ValueError('Enter a prompt before sending')

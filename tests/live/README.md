@@ -140,6 +140,29 @@ node tests/live/suite_browser.cjs /absolute/path/to/new-run run
 The current parser supports `.xlsx` and `.csv`, not `.eml`/`.msg` attachment
 extraction. The email is a text file plus separate workbook/CSV attachments.
 
+### 6. Prompt-layout benchmark
+
+Pack: `tests/live/prompt-layout/`
+Entry: scripted browser runner against the signed-in browser.
+Inputs: the same four synthetic Excel-damages files.
+
+Three arms: v2 single-JSON baseline, v3 session-memory layout without project
+summary, and v3 layout with project summary. Each arm has three repetitions of
+E1/E2/E3. The backend honors `prompt_layout` and `project_summary` only when
+`ZYX_PROMPT_LAYOUT_BENCHMARK=1` is set in `.env`.
+
+```sh
+.venv/bin/python tests/live/suite_prepare.py tests/live/prompt-layout --label prompt-layout --cdp-port 64954
+node tests/live/suite_browser.cjs /absolute/path/to/new-run prepare
+# enable the benchmark switch and start the proxy before running
+node tests/live/suite_browser.cjs /absolute/path/to/new-run run
+.venv/bin/python tests/live/prompt-layout/collect.py --run /absolute/path/to/new-run --raw /absolute/path/to/proxy.jsonl --out /absolute/path/to/report
+```
+
+Use the optional fifth argument to run one repetition, for example
+`run baseline rep-1`. Keep the existing Excel suite as the acceptance/regression
+test; this pack is for paired measurement, not acceptance.
+
 ## Recorded baselines
 
 Run evidence lives under the gitignored `artifacts/` directory. The paths, run
@@ -152,6 +175,7 @@ compared without keeping the artifacts in Git.
 | Waymo / Uber drafting | `artifacts/live-drafting-waymo-20261114-165411` | `66f6274` plus then-uncommitted changes; source-tree ID `bbdeca3b…` | openai `gpt-6-luna`, medium | 7/7 scenarios, 10/10 turns; one recovered Python tool error; all outputs and DOCX downloads verified |
 | Live legal acceptance | `artifacts/live-legal-20261113` | `f4e933b` plus a then-uncommitted transport fix | openai `gpt-6-luna`, medium | 3 matters plus one revision; 4/4 runs completed after the transport fix; 44 files uploaded |
 | Case Record mixed-matter | `artifacts/case-record-mixed-matter-role-settings-20261120-115952` | `f4422b6` plus then-uncommitted live-suite tooling and macOS worker fix | role settings: Sol medium controller/writer/verifier; luna medium preparation/research/search/utility | 10/10 prompts completed; 0 tool errors; 0 retries; 13 source docs, 6 held out |
+| Prompt layout | `artifacts/prompt-layout-prompt-layout-smoke-20261127-002707` | current working tree | role settings; three arms × one smoke repetition | 9/9 turns; baseline 403,289 input / 315.8 s; layout 360,616 / 296.8 s; project 314,737 / 266.2 s; all quality checks passed |
 | Excel damages | `artifacts/excel-damages-role-settings-r2-20261120-120433` | `f4422b6` plus then-uncommitted live-suite tooling and macOS worker fix | same role settings | 3/3 turns completed; 0 tool errors; original $543,083.46 → revised $385,657.29; variance −$157,426.17 |
 
 Baseline turn IDs in the r2 run (projects 38, 39 and 40):

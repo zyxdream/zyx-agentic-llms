@@ -52,6 +52,7 @@ def app_settings():
         'DOCUMENT_PREPARATION_SOURCE_DIR':str(ROOT/'instance/workspace/sources'),
         'AGENT_PYTHON_STORAGE_DIR':str(ROOT/'instance/workspace/python'),
         'DOCUMENT_EXPORT_STORAGE_DIR':str(ROOT/'instance/workspace/exports'),
+        'PROMPT_LAYOUT_BENCHMARK': os.environ.get('ZYX_PROMPT_LAYOUT_BENCHMARK') == '1',
         'WORKSPACE_DOCUMENT_EXPORT_DIR':str(ROOT/'instance/workspace/exports'),
         'PUBLIC_APP_URL':app_url,'MAX_CONTENT_LENGTH':None,
         'CORS_ALLOWED_ORIGINS':[app_url,f'http://127.0.0.1:{frontend_port}'],
