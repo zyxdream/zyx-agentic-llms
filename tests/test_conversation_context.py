@@ -1,12 +1,13 @@
-"""Conversation v2 structure: strict brief/recent separation and legacy rendering."""
+"""Conversation v3: brief plus verbatim recent turns, no older-passage injection."""
 import json
 
 from backend.util import conversation_context as cc
 from backend.workspace.state import brief_window
 
 
-def record(index):
-    return {'id': f'r{index}', 'turn': [f'q{index}', f'a{index}'], 'meta': {}}
+def record(index, files=None):
+    meta = {'prompt_attachments': files or []}
+    return {'id': f'r{index}', 'turn': [f'q{index}', f'a{index}'], 'meta': meta}
 
 
 def identity_compact(text, budget, **kwargs):
@@ -17,64 +18,95 @@ def test_brief_covers_only_turns_older_than_recent_two(monkeypatch):
     records = [record(0), record(1), record(2)]
     monkeypatch.setattr(cc, 'available_turns', lambda *args, **kwargs: records)
     monkeypatch.setattr(cc, 'compact', identity_compact)
-    monkeypatch.setattr(cc, 'older_passages', lambda *args, **kwargs: 'unexpected')
     state = {'conversation_brief': 'summary of turn 0',
-             'constraints': {'tone': 'neutral'},
              'conversation_brief_through': 'r0'}
     result = cc.build(state, 'query', doc_id=None, model='test')
-    assert result['version'] == 2
+    assert result['version'] == 3
     assert result['brief'] == 'summary of turn 0'
-    assert result['recent'] == [{'user': 'q1', 'assistant': 'a1'},
-                                {'user': 'q2', 'assistant': 'a2'}]
-    assert result['older'] == ''
-    assert 'text' not in result
+    assert result['recent'] == [{'user': 'q1', 'assistant': 'a1', 'files': []},
+                                {'user': 'q2', 'assistant': 'a2', 'files': []}]
+    assert result['brief_through'] == 'r0'
+    assert result['older_count'] == 1
+    assert result['complete'] is True
+    assert 'text' not in result and 'constraints' not in result and 'older' not in result
 
 
-def test_two_turns_produce_empty_brief_and_older(monkeypatch):
+def test_two_turns_produce_empty_brief_and_no_older_context(monkeypatch):
     records = [record(0), record(1)]
     monkeypatch.setattr(cc, 'available_turns', lambda *args, **kwargs: records)
     monkeypatch.setattr(cc, 'compact', identity_compact)
-    monkeypatch.setattr(cc, 'older_passages', lambda *args, **kwargs: 'unexpected')
-    result = cc.build({'conversation_brief': '', 'constraints': {},
-                       'conversation_brief_through': None}, 'query', doc_id=None, model='test')
+    result = cc.build({'conversation_brief': '', 'conversation_brief_through': None},
+                      'query', doc_id=None, model='test')
     assert result['brief'] == ''
-    assert result['older'] == ''
-    assert result['recent'] == [{'user': 'q0', 'assistant': 'a0'},
-                                {'user': 'q1', 'assistant': 'a1'}]
+    assert result['recent'] == [{'user': 'q0', 'assistant': 'a0', 'files': []},
+                                {'user': 'q1', 'assistant': 'a1', 'files': []}]
+    assert result['older_count'] == 0
+    assert result['complete'] is True
+    assert 'older' not in result
 
 
-def test_older_fallback_only_covers_uncovered_older_turns(monkeypatch):
+def test_recent_turns_keep_lightweight_file_refs(monkeypatch):
+    records = [record(0, [{'file_id': 'f1', 'name': 'contract.pdf'}]),
+               record(1, [{'file_id': 'f2', 'name': 'ledger.xlsx'}])]
+    monkeypatch.setattr(cc, 'available_turns', lambda *args, **kwargs: records)
+    monkeypatch.setattr(cc, 'compact', identity_compact)
+    result = cc.build({'conversation_brief': '', 'conversation_brief_through': None},
+                      'query', doc_id=None, model='test')
+    assert result['recent'][0]['files'] == [{'id': 'f1', 'name': 'contract.pdf'}]
+    assert result['recent'][1]['files'] == [{'id': 'f2', 'name': 'ledger.xlsx'}]
+
+
+def test_stale_brief_is_marked_incomplete(monkeypatch):
     records = [record(0), record(1), record(2)]
     monkeypatch.setattr(cc, 'available_turns', lambda *args, **kwargs: records)
     monkeypatch.setattr(cc, 'compact', identity_compact)
-    calls = []
-
-    def older(query, history, **kwargs):
-        calls.append(history)
-        return 'older passage'
-
-    monkeypatch.setattr(cc, 'older_passages', older)
-    result = cc.build({'conversation_brief': 'summary of turn 0',
-                       'constraints': {}, 'conversation_brief_through': 'r0'},
+    result = cc.build({'conversation_brief': '', 'conversation_brief_through': None},
                       'query', doc_id=None, model='test')
-    assert calls == []
-    assert result['older'] == ''
+    assert result['brief'] == ''
+    assert result['brief_through'] is None
+    assert result['older_count'] == 1
+    assert result['complete'] is False
 
 
-def test_render_supports_v2_and_legacy_payloads():
+def test_render_supports_v3_and_legacy_payloads():
     legacy = {'text': 'legacy conversation'}
     assert cc.render(legacy) == 'legacy conversation'
-    conversation = {'brief': 'older summary', 'constraints': {'tone': 'neutral'},
-                    'recent': [{'user': 'q1', 'assistant': 'a1'},
-                               {'user': 'q2', 'assistant': 'a2'}],
-                    'older': 'older passage'}
+    conversation = {'brief': 'older summary',
+                    'recent': [{'user': 'q1', 'assistant': 'a1', 'files': [{'id': 'f1'}]},
+                               {'user': 'q2', 'assistant': 'a2', 'files': []}]}
     rendered = cc.render(conversation)
     assert '[Conversation brief]\nolder summary' in rendered
-    assert '[Saved constraints]' in rendered and 'neutral' in rendered
     assert '[Recent exchanges]' in rendered
     assert 'User: q1\nAssistant: a1' in rendered
     assert 'User: q2\nAssistant: a2' in rendered
-    assert '[Older context]\nolder passage' in rendered
+    assert 'Saved constraints' not in rendered
+
+
+def test_for_request_rebuilds_old_context_version(monkeypatch):
+    calls = []
+
+    def build(state, query, **kwargs):
+        calls.append((state, query))
+        return {'version': 3, 'brief': '', 'recent': [], 'brief_through': None,
+                'complete': True, 'older_count': 0,
+                'previous_workflow_id': None, 'through': None}
+
+    monkeypatch.setattr(cc, 'build', build)
+    data = {'_conversation_context_version': 2,
+            '_conversation_context': {'text': 'old shape'},
+            '_conversation_basis': {'conversation_brief': '',
+                                    'conversation_brief_through': None}}
+    result = cc.for_request({}, data, 'query', doc_id=None, model='test')
+    assert result['version'] == 3
+    assert calls and calls[0][1] == 'query'
+
+
+def test_for_request_reuses_current_context_version():
+    cached = {'version': 3, 'brief': 'cached', 'recent': [], 'brief_through': None,
+              'complete': True, 'older_count': 0,
+              'previous_workflow_id': None, 'through': None}
+    data = {'_conversation_context_version': 3, '_conversation_context': cached}
+    assert cc.for_request({}, data, 'query', doc_id=None, model='test') is cached
 
 
 def test_brief_window_excludes_recent_two_turns():
@@ -83,57 +115,3 @@ def test_brief_window_excludes_recent_two_turns():
     assert brief_window(3, 0) == (0, True)
     assert brief_window(4, 1) == (1, True)
     assert brief_window(4, 2) == (1, False)
-
-
-def test_for_request_rebuilds_old_context_version(monkeypatch):
-    calls = []
-    def build(state, query, **kwargs):
-        calls.append((state, query))
-        return {'version': 2, 'brief': '', 'constraints': {}, 'recent': [],
-                'older': '', 'previous_workflow_id': None, 'through': None}
-    monkeypatch.setattr(cc, 'build', build)
-    data = {'_conversation_context_version': 1,
-            '_conversation_context': {'text': 'old shape'},
-            '_conversation_basis': {'conversation_brief': '', 'constraints': {},
-                                    'conversation_brief_through': None}}
-    result = cc.for_request({}, data, 'query', doc_id=None, model='test')
-    assert result['version'] == 2
-    assert calls and calls[0][1] == 'query'
-
-
-def test_for_request_reuses_current_context_version():
-    cached = {'version': 2, 'brief': 'cached', 'constraints': {}, 'recent': [],
-              'older': '', 'previous_workflow_id': None, 'through': None}
-    data = {'_conversation_context_version': 2, '_conversation_context': cached}
-    assert cc.for_request({}, data, 'query', doc_id=None, model='test') is cached
-
-
-def test_older_fallback_receives_only_uncovered_older_turns(monkeypatch):
-    records = [record(0), record(1), record(2), record(3)]
-    monkeypatch.setattr(cc, 'available_turns', lambda *args, **kwargs: records)
-    monkeypatch.setattr(cc, 'compact', identity_compact)
-    calls = []
-
-    def older(query, history, **kwargs):
-        calls.append(history)
-        return 'older passage'
-
-    monkeypatch.setattr(cc, 'older_passages', older)
-    result = cc.build({'conversation_brief': 'summary of turn 0',
-                       'constraints': {}, 'conversation_brief_through': 'r0'},
-                      'query', doc_id=None, model='test')
-    assert calls == [[('q1', 'a1')]]
-    assert result['older'] == 'older passage'
-    assert result['recent'] == [{'user': 'q2', 'assistant': 'a2'},
-                                {'user': 'q3', 'assistant': 'a3'}]
-
-
-def test_legacy_brief_covering_recent_turns_is_dropped(monkeypatch):
-    records = [record(0), record(1), record(2)]
-    monkeypatch.setattr(cc, 'available_turns', lambda *args, **kwargs: records)
-    monkeypatch.setattr(cc, 'compact', identity_compact)
-    monkeypatch.setattr(cc, 'older_passages', lambda *args, **kwargs: '')
-    result = cc.build({'conversation_brief': 'legacy cumulative brief',
-                       'constraints': {}, 'conversation_brief_through': 'r2'},
-                      'query', doc_id=None, model='test')
-    assert result['brief'] == ''

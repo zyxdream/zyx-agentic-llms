@@ -12,7 +12,7 @@ from backend.workspace import state as everything
 from backend.ai import agent_tools, base
 from backend.ai.token_budget import ContextBudgetExceeded
 from backend.database import db
-from backend.models import AgentArtifact, AgentStep, TextEntry
+from backend.models import AgentArtifact, AgentStep, ConversationTurn, TextEntry
 from backend.util import workspace_service as service, document_preparation as prep, conversation_context
 from backend.util import document_drafts
 from tests.test_document_preparation import app, admit, receive, run
@@ -149,7 +149,7 @@ def test_document_versions_and_saved_material_ids_remain_distinct(agent, monkeyp
     assert document['file_id'] == file_id
     assert document['prepared_artifact_id'] == prepared_id
     assert 'artifact_id' not in document
-    initial_input = json.loads(json.loads(agent.payload_json)['agent_context']['input'][1]['content'])
+    initial_input = json.loads(agent.payload_json)['agent_context']['context']
     assert initial_input['documents'][0]['prepared_artifact_id'] == prepared_id
     assert 'artifact_id' not in initial_input['documents'][0]
     assert json.loads(agent.data_json)['document_snapshot']['files'][0] == accepted
@@ -842,3 +842,24 @@ def test_controller_has_no_fifty_call_cutoff(agent, monkeypatch):
         assert tick(agent) == {'continued': True}
     assert tasks.steps(agent).filter_by(kind='tool', state='ready').count() == 51
     assert agent.status == 'running'
+
+
+def test_search_chat_history_excludes_recent_two_turns(agent, monkeypatch):
+    now = service.now()
+    turns = []
+    for index, text in enumerate(('alpha older one', 'beta older two',
+                                  'alpha recent three', 'gamma recent four')):
+        turn = ConversationTurn(id=f'turn-{index}', chat_thread_id=agent.chat_thread_id,
+                                run_id=None, position=index, user_text=text,
+                                assistant_text=f'answer {index}', metadata_json='{}',
+                                created_at=now)
+        turns.append(turn)
+    db.session.add_all(turns)
+    db.session.commit()
+
+    operation(agent, monkeypatch, 'search_chat_history', {'query': 'alpha', 'limit': 5})
+    result = last_result(agent)
+    ids = {match['turn_id'] for match in result['matches']}
+    assert 'turn-0' in ids
+    assert 'turn-2' not in ids and 'turn-3' not in ids
+    assert result['searched_turns'] == 2

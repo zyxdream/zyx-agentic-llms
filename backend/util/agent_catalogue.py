@@ -78,7 +78,7 @@ def _prior_file_use(row):
     return read_files, analyzed_files, used_files
 
 
-def _compact_card(card, *, spreadsheet):
+def _compact_card(card, *, spreadsheet, read=False, used=False):
     """Keep identity, coverage and identifying summary; drop verbose preparation detail."""
     compact = {key: card.get(key) for key in (
         'file_id', 'filename', 'relative_path', 'scope', 'current', 'generation',
@@ -133,8 +133,9 @@ def _compact_card(card, *, spreadsheet):
         }
         if source.get('sheets_omitted'):
             compact_metadata['spreadsheet']['sheets_omitted'] = source['sheets_omitted']
-        compact['previously_used'] = True
-    else:
+        if used or card.get('previously_used'):
+            compact['previously_used'] = True
+    elif read or card.get('previously_read'):
         compact['previously_read'] = True
     compact['metadata'] = compact_metadata
     return compact
@@ -165,8 +166,11 @@ def documents(row):
         card['prepared_artifact_id'] = card.pop('artifact_id')
         spreadsheet = (str(card.get('filename') or '').lower().endswith(('.xlsx', '.csv')) or
                        (metadata.get('document_kind') == 'spreadsheet'))
-        if entry['file_id'] in seen:
-            card = _compact_card(card, spreadsheet=spreadsheet)
+        current_attachment = entry.get('scope') == 'chat' and entry.get('current')
+        if entry['file_id'] in seen and not current_attachment:
+            card = _compact_card(card, spreadsheet=spreadsheet,
+                                 read=entry['file_id'] in (read_files | analyzed_files),
+                                 used=entry['file_id'] in used_files)
         while token_count(card) > CARD_TOKENS and _shrink(card):
             pass
         result.append(card)
@@ -175,6 +179,22 @@ def documents(row):
         if not any(_shrink(card) for card in sorted(result, key=token_count, reverse=True)):
             break
     return result
+
+
+def document_sections(row):
+    """Group the controller-facing catalogue without changing the flat tool view."""
+    cards = documents(row)
+    sections = {'documents': cards, 'project_documents': [], 'current_attachments': [], 'earlier_chat_documents': []}
+    for card in cards:
+        spreadsheet = (str(card.get('filename') or '').lower().endswith(('.xlsx', '.csv')) or
+                       ((card.get('metadata') or {}).get('document_kind') == 'spreadsheet'))
+        if card.get('scope') == 'matter':
+            sections['project_documents'].append(_compact_card(card, spreadsheet=spreadsheet))
+        elif card.get('scope') == 'chat' and card.get('current'):
+            sections['current_attachments'].append(card)
+        else:
+            sections['earlier_chat_documents'].append(_compact_card(card, spreadsheet=spreadsheet))
+    return sections
 
 
 def generated_files(row, limit=20):

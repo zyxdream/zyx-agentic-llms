@@ -185,9 +185,21 @@ def prepare_input(row, request):
     The full step history remains saved in SQL.
     """
     from backend.util import working_draft
+    from xml.sax.saxutils import escape
     current_work = working_draft.describe(row)
     context = json.loads(row.payload_json)['agent_context']
-    initial = [*context['input'], {'role': 'system', 'content': 'Application working-draft state (authoritative over history and summaries):\n' + service.encode(current_work)}]
+    current_draft = context.get('current_draft') or {}
+    if not current_draft:
+        try:
+            current_draft = json.loads(context['input'][1]['content']).get('current_draft', {})
+        except (IndexError, TypeError, ValueError):
+            current_draft = {}
+    state_value = {'current_date': context.get('current_date'), 'current_draft': current_draft,
+                   'selected_section': context.get('selected_section'),
+                   'draft_mode': context.get('draft_mode'),
+                   'working_draft_state': current_work}
+    initial = [*context['input'], {'role': 'user', 'content':
+        '<current_state>\n' + escape(service.encode(state_value)) + '\n</current_state>'}]
     checkpoint = context.get('working_context') or {}
     summary, through = checkpoint.get('summary', ''), checkpoint.get('through_sequence', -1)
     groups = _groups(row, through)

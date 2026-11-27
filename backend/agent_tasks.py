@@ -199,31 +199,108 @@ def dispatch(row, *, task_id=None, recover=False):
 def initialize(row):
     """Prepare and save the first controller context for this user request.
 
-    It includes the assignment, conversation, document catalogue, editor summary
-    and prior legal research so the LLM can choose what to investigate.
+    The controller receives a single policy message, project context, session
+    memory, the verbatim recent turns, the current assignment and attachments,
+    then the authoritative current state added by prepare_input().
     """
     if row.payload_json:
         return
     from backend.workspace import state as workspace_state
     from backend.util import conversation_context
     from backend.util.db import DBMemory
+    from backend.util.agent_catalogue import document_sections, generated_files
+    from backend.workspace import project_context as project_context_state
+    from xml.sax.saxutils import escape
     data = json.loads(row.data_json)
     state = workspace_state.load_state_from_memory(DBMemory(db, row.chat_thread_id))
-    # Utility role: conversation context and its compaction.
     utility = model_settings.run_model_setting(data, 'utility')
-    conversation = conversation_context.for_request(state, data, data['query'], doc_id=row.chat_thread_id, model=utility['model'])
-    saved_state = {key: copy.deepcopy(state.get(key, default)) for key, default in (('draft', {}), ('validated_cases', {}), ('constraints', {}), ('chat_thread_id', None), ('draft_document_id', None), ('draft_version', None))}
-    from backend.util.agent_catalogue import documents, generated_files
-    catalogue = documents(row)
-    content = {'assignment': data['query'], 'conversation': conversation, 'documents': catalogue,
-               'generated_files': generated_files(row), 'chat_thread_id': state['chat_thread_id'], 'current_date': datetime.now(timezone.utc).date().isoformat(), 'current_draft': {'artifact_id': 'current_draft', 'title': saved_state['draft'].get('title'), 'draft_document_id': state['draft_document_id'], 'draft_version': state['draft_version'], 'section_names': [s.get('section_name') for s in saved_state['draft'].get('sections', [])]}, 'selected_section': data.get('selected_section'), 'draft_mode': data.get('draft_mode')}
+    conversation = conversation_context.for_request(state, data, data['query'],
+                                                     doc_id=row.chat_thread_id, model=utility['model']) or {
+        'version': conversation_context.VERSION, 'brief': '', 'recent': [],
+        'brief_through': None, 'complete': True, 'older_count': 0,
+        'previous_workflow_id': None, 'through': None}
+    saved_state = {key: copy.deepcopy(state.get(key, default)) for key, default in (
+        ('draft', {}), ('validated_cases', {}), ('constraints', {}),
+        ('chat_thread_id', None), ('draft_document_id', None), ('draft_version', None))}
+    sections = document_sections(row)
+    chat = db.session.get(ChatThread, row.chat_thread_id)
+    project = (project_context_state.payload(chat.projectId)
+               if chat is not None and chat.projectId else project_context_state.empty_payload())
+    project['documents'] = sections['project_documents']
+    current_draft = {'artifact_id': 'current_draft', 'title': saved_state['draft'].get('title'),
+                     'draft_document_id': state['draft_document_id'],
+                     'draft_version': state['draft_version'],
+                     'section_names': [s.get('section_name') for s in saved_state['draft'].get('sections', [])]}
     from backend.util.document_drafts import is_markdown_draft
     if is_markdown_draft(saved_state['draft']):
-        content['current_draft'].update(source_format='markdown', format_version=2, revision_id=saved_state['draft'].get('revision_id'), characters=len(saved_state['draft']['markdown']))
+        current_draft.update(source_format='markdown', format_version=2,
+                             revision_id=saved_state['draft'].get('revision_id'),
+                             characters=len(saved_state['draft']['markdown']))
     from backend.domains.legal.authority_research import catalogue as research_catalogue
-    content['authority_research'] = research_catalogue(row)
+    authority = research_catalogue(row)
+    generated = generated_files(row)
+    session_parts = ['<session_memory>', '<earlier_chat_documents>',
+                     escape(service.encode(sections['earlier_chat_documents'])),
+                     '</earlier_chat_documents>', '<generated_files>',
+                     escape(service.encode(generated)), '</generated_files>']
+    if authority:
+        session_parts += ['<authority_research>', escape(service.encode(authority)),
+                          '</authority_research>']
+    brief = conversation.get('brief') or ''
+    through = conversation.get('brief_through') or ''
+    complete = 'true' if conversation.get('complete', True) else 'false'
+    session_parts += [f'<conversation_brief through="{escape(through)}" complete="{complete}">',
+                      escape(brief) if brief else 'No earlier turns are summarized.',
+                      'Note: Use search_chat_history if specific details from earlier turns are needed.',
+                      '</conversation_brief>', '</session_memory>']
+    recent_parts = []
+    recent = conversation.get('recent') or []
+    for index, item in enumerate(recent):
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get('summary'), str):
+            recent_parts.append(f'<turn id="T-{len(recent) - index}">')
+            recent_parts.append(escape(item['summary']))
+            recent_parts.append('</turn>')
+            continue
+        label = 'T-2' if len(recent) == 2 and index == 0 else 'T-1' if index == len(recent) - 1 else f'T-{len(recent) - index}'
+        recent_parts.append(f'<turn id="{label}">')
+        recent_parts.append('<user>' + escape(item.get('user') or '') + '</user>')
+        recent_parts.append('<assistant>' + escape(item.get('assistant') or '') + '</assistant>')
+        for ref in item.get('files') or []:
+            attrs = ' '.join(f'{key}="{escape(str(value))}"' for key, value in ref.items())
+            recent_parts.append(f'<file_ref {attrs}/>')
+        recent_parts.append('</turn>')
+    assignment_parts = ['<current_assignment>', escape(data['query']), '</current_assignment>',
+                        '<current_attachments>',
+                        escape(service.encode(sections['current_attachments'])),
+                        '</current_attachments>']
+    messages = [
+        {'role': 'system', 'content': system_instructions()},
+        {'role': 'user', 'content': '<project_context>\n' + escape(service.encode(project)) + '\n</project_context>'},
+        {'role': 'user', 'content': '\n'.join(session_parts)},
+    ]
+    if recent_parts:
+        messages.append({'role': 'user', 'content': '\n'.join(recent_parts)})
+    messages.append({'role': 'user', 'content': '\n'.join(assignment_parts)})
+    context_snapshot = {
+        'assignment': data['query'], 'project_context': project,
+        'session_memory': {'earlier_chat_documents': sections['earlier_chat_documents'],
+                           'generated_files': generated, 'authority_research': authority,
+                           'conversation_brief': brief, 'brief_through': through,
+                           'complete': complete == 'true'},
+        'recent': recent, 'current_attachments': sections['current_attachments'],
+        'documents': sections['documents'], 'current_draft': current_draft,
+        'current_date': datetime.now(timezone.utc).date().isoformat(),
+        'chat_thread_id': state.get('chat_thread_id'),
+        'draft_document_id': state.get('draft_document_id'),
+    }
     row = service.validate_execution(lock=True)
-    row.payload_json = service.encode({'agent_context': {'working_candidate_id': None, 'state': saved_state, 'conversation': conversation or {'text': ''}, 'input': [{'role': 'system', 'content': system_instructions()}, {'role': 'user', 'content': service.encode(content)}]}})
+    row.payload_json = service.encode({'agent_context': {
+        'working_candidate_id': None, 'state': saved_state, 'conversation': conversation,
+        'current_date': context_snapshot['current_date'],
+        'current_draft': current_draft, 'selected_section': data.get('selected_section'),
+        'draft_mode': data.get('draft_mode'), 'context': context_snapshot, 'input': messages}})
     row.phase = 'agent'
     db.session.commit()
 

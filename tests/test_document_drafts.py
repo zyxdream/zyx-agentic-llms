@@ -122,7 +122,7 @@ def test_published_markdown_is_discoverable_and_readable_in_next_assignment(agen
     monkeypatch.setattr(base, 'responses_completion', lambda request: requests.append(request) or call('read_sources',
         {'artifact_id': 'current_draft', 'ranges': [], 'start': 0, 'end': None}))
     tick(next_run)
-    summary = json.loads(requests[0]['input'][1]['content'])['current_draft']
+    summary = json.loads(next_run.payload_json)['agent_context']['context']['current_draft']
     assert summary['source_format'] == 'markdown' and summary['revision_id'] == revision
     tick(next_run)
     assert json.loads(last_result(next_run)['text'])['draft']['markdown'] == SOURCE

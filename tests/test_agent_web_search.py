@@ -176,7 +176,7 @@ def test_controller_context_supplies_current_utc_date_and_available_search(no_do
     before = datetime.now(timezone.utc).date().isoformat()
     operation(no_documents, monkeypatch, 'web_search', {'query': QUERY})
     after = datetime.now(timezone.utc).date().isoformat()
-    initial = json.loads(json.loads(no_documents.payload_json)['agent_context']['input'][1]['content'])
+    initial = json.loads(no_documents.payload_json)['agent_context']['context']
     assert initial['current_date'] in {before, after}
     assert initial['documents'] == []
     guidance = ' '.join(agent_tasks.system_instructions().lower().split())

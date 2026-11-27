@@ -110,7 +110,7 @@ def test_first_call_and_rediscovery_share_all_file_cards(agent, monkeypatch):
         return call('list_documents', {})
     monkeypatch.setattr(base, 'responses_completion', model)
     assert tick(agent) == {'continued': True}
-    initial = json.loads(captured[0]['input'][1]['content'])
+    initial = json.loads(agent.payload_json)['agent_context']['context']
     cards = {item['file_id']: item for item in initial['documents']}
     assert set(cards) == {item['file_id'] for item in json.loads(agent.data_json)['document_snapshot']['files']}
     assert cards[first]['relative_path'] == 'Invoices/ledger.csv'
@@ -463,9 +463,9 @@ def test_generated_file_from_earlier_turn_is_readable_in_same_chat(agent, monkey
 
 def test_prior_turn_file_use_produces_compact_catalogue_cards(agent, monkeypatch):
     text_id = add_input(agent, monkeypatch, 'interview-notes.txt',
-                        b'The witness described the delivery sequence.')
+                        b'The witness described the delivery sequence.', scope='matter')
     csv_id = add_input(agent, monkeypatch, 'payments.csv',
-                       b'Month,Payment\n2026-01,5000\n')
+                       b'Month,Payment\n2026-01,5000\n', scope='matter')
     now = service.now()
 
     def prior_run(run_id):

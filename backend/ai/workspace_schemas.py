@@ -84,6 +84,10 @@ class BriefUpdateResult(_StructuredResult):
     constraints: BriefConstraints
 
 
+class ProjectContextResult(_StructuredResult):
+    summary: str
+
+
 class PreserveOriginalTargetResult(_StructuredResult):
     edit_scope: Literal[
         "targeted_blocks",

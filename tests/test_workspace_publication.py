@@ -165,7 +165,7 @@ def test_admission_pins_document_and_controller_receives_public_identities(agent
     choose(monkeypatch, 'complete_task', {'response': 'Answer only.', 'candidate_id': None})
     tick(agent)
     context = json.loads(agent.payload_json)['agent_context']
-    user_input = json.loads(context['input'][1]['content'])
+    user_input = context['context']
     assert user_input['chat_thread_id'] == 'draft-1'
     assert user_input['current_draft']['draft_document_id'] == document.public_id
     assert context['state']['draft_document_id'] == document.public_id

@@ -9,7 +9,7 @@ import re
 
 from backend.util.preparation_summary import token_count
 
-VERSION = 2
+VERSION = 3
 
 
 def turn_id(turn, meta=None):
@@ -200,19 +200,45 @@ def compact(text, budget, *, model, token_counter=None):
     return summary
 
 
+def _turn_file_refs(meta):
+    refs = []
+    seen = set()
+
+    def add(file_id, name=None, path=None):
+        if not file_id or file_id in seen:
+            return
+        seen.add(file_id)
+        refs.append({key: value for key, value in
+                     (('id', file_id), ('name', name), ('path', path)) if value})
+
+    for item in (meta.get('prompt_attachments') or meta.get('promptAttachments') or []):
+        if isinstance(item, dict):
+            add(item.get('file_id') or item.get('name'), item.get('name') or item.get('filename'),
+                item.get('relative_path') or item.get('path'))
+    for item in ((meta.get('document_scope') or {}).get('files') or []):
+        if isinstance(item, dict):
+            add(item.get('file_id'), item.get('filename'), item.get('relative_path'))
+    for item in (meta.get('output_files') or []):
+        if isinstance(item, dict):
+            add(item.get('file_id'), item.get('filename'))
+    return refs
+
+
 def build(state, query, *, doc_id=None, model, token_counter=None):
     records = available_turns(state, doc_id)
     history = [conversation_turn(r) for r in records]
-    brief = state.get('conversation_brief', '')
-    constraints = state.get('constraints', {})
-    brief = compact(brief, 3900, model=model, token_counter=token_counter)
-    recent_history = history[-2:]
+    brief = compact(state.get('conversation_brief', ''), 3900, model=model, token_counter=token_counter)
+    recent_records = records[-2:]
+    recent_history = [conversation_turn(record) for record in recent_records]
     recent_text = '\n\n'.join(f'User: {q}\nAssistant: {a}' for q, a in recent_history)
     # Keep the last two turns verbatim. Compact only as a last-resort safety
     # valve for pathological exchanges that would otherwise overflow.
     compacted_recent = compact(recent_text, 7900, model=model, token_counter=token_counter)
-    recent = ([{'user': q, 'assistant': a} for q, a in recent_history]
-              if compacted_recent == recent_text else [{'summary': compacted_recent}])
+    if compacted_recent == recent_text:
+        recent = [{'user': q, 'assistant': a, 'files': _turn_file_refs(record.get('meta') or {})}
+                  for (q, a), record in zip(recent_history, recent_records)]
+    else:
+        recent = [{'summary': compacted_recent}]
     ids = [r['id'] for r in records]
     coverage = state.get('conversation_brief_through')
     covered = ids.index(coverage) + 1 if coverage in ids else 0
@@ -220,11 +246,6 @@ def build(state, query, *, doc_id=None, model, token_counter=None):
     # send a brief that overlaps the verbatim recent window.
     if brief and covered > max(0, len(history) - 2):
         brief = ''
-    # Older turns are only those outside the verbatim recent window. The brief
-    # covers the prefix; BM25 is a fallback for any older turns it has not reached.
-    older_history = history[:-2]
-    uncovered = older_history[covered:]
-    older = older_passages(query, uncovered, budget=3900) if uncovered else ''
     previous, previous_documents = None, []
     if doc_id is not None:
         from backend.models import WorkspaceRun
@@ -242,8 +263,12 @@ def build(state, query, *, doc_id=None, model, token_counter=None):
             if previous_documents:
                 previous = prior.id
                 break
-    return {'version': VERSION, 'brief': brief, 'constraints': constraints,
-            'recent': recent, 'older': older,
+    older_count = max(0, len(history) - 2)
+    brief_through = coverage if coverage in ids else None
+    complete = covered >= older_count
+    return {'version': VERSION, 'brief': brief, 'recent': recent,
+            'brief_through': brief_through, 'complete': complete,
+            'older_count': older_count,
             'previous_workflow_id': previous, 'through': ids[-1] if ids else None}
 
 
@@ -255,17 +280,14 @@ def render(conversation):
     """
     if not isinstance(conversation, dict):
         return ''
-    # Legacy saved payloads carry only the pre-v2 text field.
+    # Legacy saved payloads carry only the pre-v3 text field.
     if isinstance(conversation.get('text'), str) and not any(
-            key in conversation for key in ('brief', 'recent', 'older')):
+            key in conversation for key in ('brief', 'recent')):
         return conversation['text']
     parts = []
     brief = conversation.get('brief') or ''
     if brief:
         parts.append('[Conversation brief]\n' + brief)
-    constraints = conversation.get('constraints') or {}
-    if constraints:
-        parts.append('[Saved constraints]\n' + json.dumps(constraints, ensure_ascii=False))
     recent = conversation.get('recent') or []
     lines = []
     for item in recent:
@@ -278,9 +300,6 @@ def render(conversation):
             lines.append(f'User: {item[0]}\nAssistant: {item[1]}')
     if lines:
         parts.append('[Recent exchanges]\n' + '\n\n'.join(lines))
-    older = conversation.get('older') or ''
-    if older:
-        parts.append('[Older context]\n' + older)
     return '\n\n'.join(parts)
 
 def for_request(state, data, query, *, doc_id, model, token_counter=None):
@@ -296,8 +315,8 @@ def for_request(state, data, query, *, doc_id, model, token_counter=None):
         return accepted['_conversation_context']
     basis = accepted.get('_conversation_basis')
     if basis is None:
-        basis = {key: state.get(key, {} if key == 'constraints' else '')
-                 for key in ('conversation_brief', 'constraints', 'conversation_brief_through')}
+        basis = {key: state.get(key, '')
+                 for key in ('conversation_brief', 'conversation_brief_through')}
         if row:
             service.validate_execution(lock=True)
             accepted = json.loads(row.data_json)

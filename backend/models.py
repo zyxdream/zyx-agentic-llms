@@ -32,6 +32,17 @@ class Project(db.Model):
     def __repr__(self):
         return f'<user id={self.id}, project name={self.name}, date created={self.date}>'
 
+class ProjectContext(db.Model):
+    """Project-level summary and source revision shared across chats."""
+    __tablename__ = 'project_contexts'
+    project_id = db.Column(db.Integer, db.ForeignKey('projects.id', ondelete='CASCADE'), primary_key=True)
+    summary = db.Column(Text().with_variant(LONGTEXT(), 'mysql'), nullable=True)
+    document_count = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    source_revision = db.Column(db.String(64), nullable=True)
+    status = db.Column(db.String(20), nullable=False, default='empty', server_default='empty')
+    error = db.Column(db.String(1000), nullable=True)
+    updated_at = db.Column(db.DateTime(timezone=True), default=func.now(), onupdate=func.now())
+
 class ChatThread(db.Model):
     """A project-owned conversation/container; document content has its own identity."""
     __tablename__ = 'chat_threads'

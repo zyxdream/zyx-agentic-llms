@@ -184,7 +184,7 @@ def test_general_controller_inspects_result_then_completes_without_required_revi
     uses=[{'artifact_id':material,'purpose':'Use this material according to the original user request.'}]
     chosen=[];writer_calls=[]
     def decide(model_request):
-        original=json.loads(model_request['input'][1]['content'])
+        original=json.loads(agent.payload_json)['agent_context']['context']
         assert original['assignment']==assignment
         chosen.append(model_request)
         if len(chosen)==1:

@@ -64,7 +64,7 @@ def app_settings():
             'task_ignore_result':True,'result_expires':25200,
             'broker_transport_options':{'global_keyprefix':prefix+':'},
             'result_backend_transport_options':{'global_keyprefix':prefix+':'},
-            'include':['backend.agent_tasks','backend.workspace.execution','backend.document_preparation_tasks','backend.workspace.state'],
+            'include':['backend.agent_tasks','backend.workspace.execution','backend.document_preparation_tasks','backend.workspace.state','backend.workspace.project_context'],
         },
     }
     if E2E_MODE:settings.update(TESTING=True,E2E_CELERY_QUEUE=queue,E2E_REDIS_URL=redis_url)

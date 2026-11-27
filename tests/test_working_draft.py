@@ -92,7 +92,7 @@ def test_read_verify_and_context_resolve_current_head_without_selecting_old_cand
     assert json.loads(last_result(agent)['text'])['draft']['title'] == 'Original'
     from backend.util import agent_context
     observed = agent_context.prepare_input(agent, {'model': 'unregistered-test-model'})
-    authoritative = next(item['content'] for item in observed if item.get('content', '').startswith('Application working-draft state ('))
+    authoritative = next(item['content'] for item in observed if item.get('content', '').startswith('<current_state>'))
     assert second in authoritative and '"resolved_target": "' + second in authoritative
 
 

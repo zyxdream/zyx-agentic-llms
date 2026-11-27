@@ -78,6 +78,8 @@ def project(project_id):
         value.name=name_input()
         conflict=commit_project_name()
         if conflict:return conflict
+        from backend.workspace.project_context import enqueue as enqueue_project_context
+        enqueue_project_context(project_id)
     return project_view(value)
 
 @bp.route('/projects/<int:project_id>/conversations', methods=['GET','POST'])

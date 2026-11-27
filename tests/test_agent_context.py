@@ -101,7 +101,7 @@ def completed_bytes(row):
 def test_small_history_is_exact_replay_without_compaction(context_row):
     expected = raw_history(context_row)
     result = prepare(context_row)
-    assert [item for item in result if not item.get('content', '').startswith('Application working-draft state (')] == expected
+    assert [item for item in result if not item.get('content', '').startswith('<current_state>')] == expected
     assert checkpoint(context_row) is None
 
 
@@ -111,7 +111,7 @@ def test_unregistered_model_preserves_replay_without_estimating(context_row, mon
     request = {**request_for(row), 'model': 'unregistered-context-model'}
     monkeypatch.setattr(agent_context, 'estimate_text_request', lambda *a, **kw: pytest.fail('Unregistered model was estimated'))
     result = prepare(row, request)
-    assert [item for item in result if not item.get('content', '').startswith('Application working-draft state (')] == raw_history(row)
+    assert [item for item in result if not item.get('content', '').startswith('<current_state>')] == raw_history(row)
     assert checkpoint(row) is None
 
 
@@ -189,7 +189,7 @@ def test_compacted_clarification_and_original_assignment_remain_verbatim(context
     result = prepare(row)
     assert result[:len(original)] == original
     assert all(item.get('role') not in ('system', 'developer') or
-               item.get('content', '').startswith('Application working-draft state (')
+               item.get('content', '').startswith('<current_state>')
                for item in result[len(original):])
     contents = '\n'.join(item.get('content', '') for item in result if isinstance(item.get('content'), str))
     assert question in contents and answer in contents
@@ -411,7 +411,7 @@ def test_authoritative_working_head_survives_compaction_and_reload(context_row, 
     token = claim(row)
     result = prepare(row, token=token)
     assert checkpoint(row)
-    message = next(item['content'] for item in result if item.get('content', '').startswith('Application working-draft state ('))
+    message = next(item['content'] for item in result if item.get('content', '').startswith('<current_state>'))
     assert 'latest-exact-candidate' in message
     db.session.expire_all()
     result = prepare(row, token=token)
@@ -435,3 +435,15 @@ def test_compaction_retains_material_purposes_and_outstanding_user_checks(contex
     db.session.expire_all()
     restored=prepare(row,token=token)
     assert 'verify the new figures' in json.dumps(restored)
+
+
+def test_controller_input_uses_single_system_and_session_prefix(context_row):
+    messages = json.loads(context_row.payload_json)['agent_context']['input']
+    assert sum(1 for item in messages if item.get('role') == 'system') == 1
+    assert messages[1]['content'].startswith('<project_context>')
+    assert messages[2]['content'].startswith('<session_memory>')
+    assert not any(item.get('content', '').startswith('<turn') for item in messages)
+    assert any('<current_assignment>' in item.get('content', '') for item in messages)
+    observed = agent_context.prepare_input(context_row, {'model': 'unregistered-test-model'})
+    assert sum(1 for item in observed if item.get('role') == 'system') == 1
+    assert any(item.get('content', '').startswith('<current_state>') for item in observed)

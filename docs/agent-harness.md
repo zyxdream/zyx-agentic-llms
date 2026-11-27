@@ -85,9 +85,9 @@ stateDiagram-v2
    publishes the task. The request is durable before any provider call.
 2. **Claim.** A worker conditionally claims the run by writing a lease token and
    expiry. Only one worker may own the run at a time.
-3. **Initialize.** The first claim builds the initial controller context:
-   assignment, conversation context, document catalogue, current draft summary
-   and saved legal-research catalogue.
+3. **Initialize.** The first claim builds the controller messages: project
+   context, session memory, verbatim recent turns, the current assignment and
+   its attachments, and current draft state.
 4. **Decide.** The controller receives the compacted history and the tool
    schemas. Its chosen calls are saved as `queued` tool steps.
 5. **Execute.** A later claim executes the first pending step. Arguments are
@@ -107,37 +107,45 @@ keeps worker time bounded and makes retries and inspection straightforward.
 
 ## What the controller sees
 
-The controller input is assembled in a fixed order:
+The controller input uses dedicated messages rather than one large JSON blob:
 
-1. System instructions: role, available tools, source-as-data rule, drafting and
-   verification expectations, spreadsheet and file-delivery rules, legal
-   research guidance.
-2. The initial user context: assignment, conversation, document catalogue,
-   current draft metadata, saved legal-research catalogue, current date.
-3. A system message with the **authoritative current working-draft state**,
-   which overrides history and summaries.
-4. Pinned user clarifications, when any exist.
-5. A generated working-notes block, when older history has been compacted.
-6. Remaining saved step groups, oldest first: each model call, its arguments,
+1. **System policy.** One system message with role, tool guidance, source-as-data
+   rules, working-draft rules and legal/Excel policy. The policy states that
+   `<current_state>` is authoritative application state.
+2. **Project context.** Project name, project summary and compact project
+   document cards. An empty project receives a default notice.
+3. **Session memory.** Earlier chat document cards, generated files from prior
+   completed turns, saved legal-research catalogue, and the conversation brief
+   for turns older than T-2. The brief carries durable key notes and points to
+   `search_chat_history` for specific older-turn details.
+4. **Recent turns.** T-2 and T-1 verbatim, with lightweight `<file_ref>` entries.
+5. **Current assignment.** The current query in `<current_assignment>`, followed
+   immediately by full cards for current chat attachments.
+6. **Current state.** A user message containing current date, current draft
+   metadata and the authoritative working-draft state.
+7. Pinned user clarifications, when any exist.
+8. A generated working-notes block, when older history has been compacted.
+9. Remaining saved step groups, oldest first: each model call, its arguments,
    and the matching tool result.
 
-Conversation context uses a structured split: a brief for turns older than the
-most recent two, the last two turns verbatim, saved constraints, and an optional
-BM25 fallback for older turns the brief has not covered. The brief never
-overlaps the recent two turns. Document cards keep full navigation detail for
-unseen files; files already read, analyzed or used in a prior completed turn
-receive compact text or spreadsheet navigation cards.
+Project-level documents, earlier chat documents and generated files each appear
+exactly once. Current attachments use full cards; earlier and project documents
+use compact cards. Files already read, analyzed or used in a prior completed
+turn are compacted; unseen files keep full navigation detail in the flat
+`list_documents` view.
 
-Tool schemas are generated per run. `complete_task` additionally receives the
-current citation-review items and evidence IDs so the model can select real IDs
-rather than guess. If an enum would exceed provider limits, the schema falls
-back to execution-time validation and logs that explicitly.
+Tool schemas are generated per run and remain a separate top-level `tools`
+field. `complete_task` additionally receives the current citation-review items
+and evidence IDs so the model can select real IDs rather than guess. If an enum
+would exceed provider limits, the schema falls back to execution-time validation
+and logs that explicitly.
 
 ## Tools
 
 | Group | Tool | Output |
 | --- | --- | --- |
 | Context | `list_documents` | Authorized files, versions, scopes, extraction gaps, saved research, generated files from earlier completed turns, and citation checklist |
+| Context | `search_chat_history` | Compact snippets and turn IDs from completed earlier chat turns, excluding the most recent two |
 | Context | `search_sources` | Passage ranges in prepared originals |
 | Context | `read_sources` | Exact original ranges or saved artifacts, pageable by character offset |
 | Context | `web_search` | Generated search summary plus observed links (not full page text) |

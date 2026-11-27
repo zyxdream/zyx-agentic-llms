@@ -515,7 +515,11 @@ def cancel_document(doc):
         doc.uploaded_file_id = None
         if file:
             db.session.delete(file)
+    group = db.session.get(UploadGroup, doc.group_id) if doc.group_id else None
     db.session.commit()
+    if group is not None and group.chat_thread_id is None:
+        from backend.workspace.project_context import enqueue as enqueue_project_context
+        enqueue_project_context(group.project_id)
     return document_view(doc)
 
 

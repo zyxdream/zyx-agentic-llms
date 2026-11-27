@@ -219,9 +219,12 @@ def prepare_document(self, document_id, generation):
         doc.lease_token = doc.lease_until = None
         doc.error_code = doc.error_message = None
         db.session.commit()
+        group = db.session.get(UploadGroup, doc.group_id)
+        if group is not None and group.chat_thread_id is None:
+            from backend.workspace.project_context import enqueue as enqueue_project_context
+            enqueue_project_context(group.project_id)
         # Preserve completion fields used by clients of the legacy upload routes.
         chunk_count = DocumentChunk.query.filter_by(uploaded_file_id=file.id).count()
-        group = db.session.get(UploadGroup, doc.group_id)
         from backend.util.document_preparation import _canonical_filter
         from sqlalchemy import func
         total_pages = db.session.query(func.coalesce(func.sum(UploadedFiles.page_count), 0)).filter(

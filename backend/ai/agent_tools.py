@@ -127,6 +127,11 @@ class Complete(Arguments):
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
 
 
+class SearchChatHistory(Arguments):
+    query: str = Field(min_length=1, description='Keywords or a short question about earlier completed turns in this chat.')
+    limit: int = Field(ge=1, le=10, description='Maximum number of turn snippets to return; choose 5 normally.')
+
+
 class PythonRun(Arguments):
     code: str = Field(min_length=1, description=(
         'Python script. input_paths maps selected original file IDs to read-only path strings. '
@@ -195,6 +200,7 @@ class ReadAuthority(Arguments):
 # Each tool name maps to its input validator and model-facing description.
 # The same name identifies the Python method on Operations below.
 TOOL_TYPES = {
+    'search_chat_history': (SearchChatHistory, 'Search completed earlier turns in this chat, excluding the most recent two already in context. Returns compact turn snippets, turn IDs and file references; use read_sources for exact file text.'),
     'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run.'),
     'search_sources': (Search, 'Search original passages with existing relevance retrieval. Returns ranges, not exhaustive coverage; read_sources reads them.'),
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. Use legal-research tools for citation review or support for legal propositions.'),
@@ -526,6 +532,36 @@ class Operations:
         if uid not in {entry['file_id'] for entry in self.snapshot['files']}:
             raise ValueError('Document ID is outside this assignment. Use list_documents for available IDs.')
         return source_context.document(self.snapshot, uid)
+
+    def search_chat_history(self, args):
+        from backend.util import conversation_context
+        from backend.util.bm25_search import compute_bm25_scores
+        from backend.util.source_context import windows
+        records = conversation_context.available_turns(self.state, doc_id=self.row.chat_thread_id)
+        older = records[:-2]
+        chunks = []
+        for record in older:
+            question, answer = conversation_context.conversation_turn(record)
+            text = f'User: {question}\nAssistant: {answer}'
+            files = conversation_context._turn_file_refs(record.get('meta') or {})
+            for span in windows(text, 0, len(text), 700):
+                chunks.append({'turn_id': record['id'], 'content': text[span['start']:span['end']],
+                               'start': span['start'], 'end': span['end'], 'files': files})
+        keywords = [word for word in args.query.casefold().split() if word]
+        hits = compute_bm25_scores(chunks, keywords) if chunks and keywords else chunks
+        matches = []
+        seen = set()
+        for hit in hits:
+            identity = (hit['turn_id'], hit['start'])
+            if identity in seen:
+                continue
+            seen.add(identity)
+            matches.append({'turn_id': hit['turn_id'], 'start': hit['start'], 'end': hit['end'],
+                            'snippet': hit['content'], 'files': hit.get('files') or []})
+            if len(matches) >= args.limit:
+                break
+        return {'matches': matches, 'searched_turns': len(older),
+                'note': 'Snippets only; use read_sources for exact file text.' if matches else 'No matching earlier turns.'}
 
     def list_documents(self, args):
         from backend.util.agent_catalogue import documents, generated_files
