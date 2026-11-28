@@ -11,9 +11,8 @@ from pathlib import Path
 import re
 import subprocess
 from zipfile import ZipFile
-from lxml import etree as ET
 
-PARSER_VERSION = 'attachment-blocks-v3'
+PARSER_VERSION = 'attachment-blocks-v4'
 
 
 class WorkPending(Exception):
@@ -66,25 +65,29 @@ def extraction_warning(extraction):
     return None
 
 
-def manifest_from_blocks(items, *, outcomes=None, gaps=None, verified=True):
-    blocks, parts, offset, heading_path, previous_part = [], [], 0, [], None
+def manifest_from_blocks(items, *, outcomes=None, gaps=None, verified=True,
+                         separator='\n\n', preserve_empty=False):
+    blocks, parts, separators, offset, heading_stack, previous_part = [], [], [], 0, [], None
     for item in items:
         material = item.get('text', '')
-        if not material.strip():
+        if not preserve_empty and not material.strip():
             continue
         if item.get('part') != previous_part:
-            heading_path = []
+            heading_stack = []
             previous_part = item.get('part')
-        if parts:
-            parts.append('\n\n')
-            offset += 2
+        before = item.get('separator_before', separator)
+        if blocks and before:
+            separators.append({'start': offset, 'end': offset + len(before)})
+            parts.append(before)
+            offset += len(before)
         heading = item.get('heading')
         if heading:
-            level = max(1, min(6, item.get('level', 1)))
-            heading_path = heading_path[:level - 1] + [heading]
+            level = max(1, min(9, item.get('level', 1)))
+            heading_stack = [(rank, title) for rank, title in heading_stack if rank < level]
+            heading_stack.append((level, heading))
         block = {k: v for k, v in item.items() if k != 'text'}
         block.update(id=f'b{len(blocks) + 1:06d}', start=offset, end=offset + len(material),
-                     heading_path=list(heading_path))
+                     heading_path=[title for _, title in heading_stack])
         blocks.append(block)
         parts.append(material)
         offset += len(material)
@@ -96,8 +99,11 @@ def manifest_from_blocks(items, *, outcomes=None, gaps=None, verified=True):
     extraction = {'status': 'partial' if gaps and verified else 'unverified' if not verified else 'complete',
                   'outcomes': outcomes or [], 'gaps': gaps}
     extraction['gap_fingerprint'] = fingerprint(extraction) if gaps else None
-    return {'parser_version': PARSER_VERSION, 'text': text, 'blocks': blocks,
-            'parsed_hash': hashlib.sha256(text.encode()).hexdigest(), 'extraction': extraction}
+    manifest = {'parser_version': PARSER_VERSION, 'text': text, 'blocks': blocks,
+                'parsed_hash': hashlib.sha256(text.encode()).hexdigest(), 'extraction': extraction}
+    if preserve_empty or separator != '\n\n':
+        manifest['serialization'] = {'separator': separator, 'synthetic_separators': separators}
+    return manifest
 
 
 def unverified_manifest(text):
@@ -143,33 +149,95 @@ def search_chunks(text, target_tokens=800):
 
 
 def _paragraphs(text, **location):
-    # Keep every nonempty character, including isolated numbers and margin text.
-    result = []
-    for index, match in enumerate(re.finditer(r'\S[\s\S]*?(?=\n\s*\n|\Z)', text)):
-        material = match.group(0)
-        first = material.splitlines()[0].strip()
-        heading = first if len(material.splitlines()) == 1 and (
-            re.match(r'^(?:#{1,6}\s|(?:ARTICLE|SECTION|Article|Section)\s+[\w.]+)', first)
-            or (first.isupper() and len(first) < 150 and any(c.isalpha() for c in first))) else None
-        result.append({'text': material, 'paragraph': index + 1, **location,
-                       **({'heading': heading} if heading else {})})
+    """Partition decoded text without changing a single character.
+
+    These are extraction blocks, not the document's numbered paragraphs. Line
+    and nested run offsets are relative to their enclosing block throughout v4.
+    """
+    result, cursor, line_number = [], 0, 1
+    newline = r'(?:\r\n|\r(?!\n)|(?<!\r)\n)'
+    for match in re.finditer(newline + r'[\t ]*' + newline, text):
+        end = match.end()
+        material = text[cursor:end]
+        count = len(material.splitlines(keepends=True))
+        result.append({'text': material, 'extraction_index': len(result) + 1,
+                       'line_start': line_number, 'line_end': line_number + count - 1, **location})
+        cursor, line_number = end, line_number + count
+    if cursor < len(text):
+        material = text[cursor:]
+        result.append({'text': material, 'extraction_index': len(result) + 1,
+                       'line_start': line_number,
+                       'line_end': line_number + len(material.splitlines(keepends=True)) - 1, **location})
+    for item in result:
+        start = 0
+        item['lines'] = []
+        for number, line in enumerate(item['text'].splitlines(keepends=True), item['line_start']):
+            item['lines'].append({'number': number, 'start': start, 'end': start + len(line)})
+            start += len(line)
     return result
 
 
 def _ocr(image_bytes):
     from backend.constants import PDF_OCR_BACKEND
     if PDF_OCR_BACKEND == 'cloud':
-        from backend.util.aws_textract import detect_text_from_image_bytes
-        return detect_text_from_image_bytes(image_bytes)
+        from backend.util.aws_textract import detect_text_structure_from_image_bytes
+        return detect_text_structure_from_image_bytes(image_bytes)
     from PIL import Image
     import pytesseract
-    return pytesseract.image_to_string(Image.open(BytesIO(image_bytes)), timeout=60)
+    image = Image.open(BytesIO(image_bytes))
+    data = pytesseract.image_to_data(image, output_type=pytesseract.Output.DICT, timeout=60)
+    lines = []
+    for i, word in enumerate(data['text']):
+        if not word.strip():
+            continue
+        key = [data[k][i] for k in ('page_num', 'block_num', 'par_num', 'line_num')]
+        if not lines or lines[-1]['key'] != key:
+            lines.append({'key': key, 'words': []})
+        confidence = float(data['conf'][i])
+        lines[-1]['words'].append({'text': word,
+            'bbox': [data['left'][i], data['top'][i],
+                     data['left'][i] + data['width'][i], data['top'][i] + data['height'][i]],
+            'confidence': confidence if confidence >= 0 else None})
+    for line in lines:
+        line['text'] = ' '.join(word['text'] for word in line['words'])
+    return {'text': '\n'.join(line['text'] for line in lines), 'lines': lines,
+            'method': 'tesseract', 'coordinate_space': 'image_pixels',
+            'width': image.width, 'height': image.height, 'synthetic_word_separator': ' '}
+
+
+def _pdf_native(page):
+    """Serialize native spans; retain layout without interpreting its meaning."""
+    items = []
+    # PyMuPDF's sort is geometric, not a claim about semantic reading order.
+    import fitz
+    for block in page.get_text('dict', sort=True, flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)['blocks']:
+        if block['type'] != 0:
+            continue  # Never retain embedded image bytes in a JSON manifest.
+        parts, lines, offset = [], [], 0
+        for line in block['lines']:
+            spans, start = [], offset
+            for span in line['spans']:
+                text = span['text']
+                spans.append({k: span[k] for k in ('bbox', 'font', 'size', 'flags', 'color') if k in span} |
+                             {'start': offset, 'end': offset + len(text)})
+                parts.append(text)
+                offset += len(text)
+            parts.append('\n')
+            lines.append({'start': start, 'end': offset, 'bbox': line['bbox'],
+                          'direction': line['dir'], 'writing_mode': line['wmode'], 'spans': spans})
+            offset += 1
+        items.append({'text': ''.join(parts), 'page': page.number + 1, 'origin': 'native',
+                      'extraction_index': len(items) + 1, 'extractor_block_index': block['number'],
+                      'bbox': block['bbox'], 'lines': lines, 'synthetic_line_separator': '\n'})
+    return items
 
 
 def parse_attachment(path, filename=None, checkpoint=None, *, max_units=None):
     filename = filename or Path(path).name
     suffix = Path(filename).suffix.lower()
     outcomes, gaps, items = [], [], []
+    structure = {'offset_basis': 'nested ranges are relative to their containing block'}
+    separator, preserve_empty = '', True
     units = 0
 
     def unit(key, work):
@@ -202,10 +270,15 @@ def parse_attachment(path, filename=None, checkpoint=None, *, max_units=None):
             for number in range(pdf.page_count):
                 def read_page():
                     page = pdf[number]
-                    native = page.get_text('text', sort=True)
+                    page_items = _pdf_native(page)
+                    native = ''.join(item['text'] for item in page_items)
+                    page_structure = {'page': number + 1, 'width': page.rect.width,
+                        'height': page.rect.height, 'rotation': page.rotation,
+                        'page_label': page.get_label(), 'coordinate_space': 'unrotated_page_points',
+                        'canonical_order': 'extractor_geometric_sort',
+                        'reading_order_verified': False}
                     images = bool(page.get_images(full=True))
                     drawings = bool(page.get_drawings())
-                    page_items = _paragraphs(native, page=number + 1, origin='native')
                     page_gaps = []
                     status = 'native'
                     if not native.strip() and not images and not drawings:
@@ -214,13 +287,20 @@ def parse_attachment(path, filename=None, checkpoint=None, *, max_units=None):
                         try:
                             data = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False).tobytes('png')
                             ocr = _ocr(data)
-                            if not str(ocr or '').strip():
+                            if isinstance(ocr, str):
+                                ocr = {'text': ocr, 'method': 'configured_ocr',
+                                       'limitations': ['Coordinates and confidence unavailable.']}
+                            if not ocr.get('text', '').strip():
                                 raise ValueError('OCR produced no readable text')
-                            # Native text is authoritative where available. Preserve additional
-                            # OCR text separately rather than replacing readable source text.
-                            if ocr.strip() != native.strip():
-                                page_items.extend(_paragraphs(ocr, page=number + 1, origin='ocr'))
-                            status = 'ocr'
+                            if native.strip():
+                                page_structure['ocr_alternative'] = ocr
+                                status = 'partial'
+                                page_gaps.append({'code': 'mixed_ocr_unmerged', 'page': number + 1,
+                                    'message': 'Native text is canonical; OCR is retained separately. Additional image text has not been merged or reviewed.'})
+                            else:
+                                page_items = _paragraphs(ocr['text'], page=number + 1, origin='ocr')
+                                page_structure['ocr'] = {k: v for k, v in ocr.items() if k != 'text'}
+                                status = 'ocr'
                             if images:
                                 page_gaps.append({'code': 'visual_content', 'page': number + 1,
                                     'message': 'Image text was OCR processed; non-text visual content is not interpreted.'})
@@ -228,40 +308,25 @@ def parse_attachment(path, filename=None, checkpoint=None, *, max_units=None):
                             status = 'unreadable' if not native.strip() else 'partial'
                             page_gaps.append({'code': 'ocr_unreadable', 'page': number + 1,
                                               'message': 'Some content on this page could not be read.'})
-                    return {'items': page_items, 'outcome': {'page': number + 1, 'status': status}, 'gaps': page_gaps}
+                    return {'items': page_items, 'outcome': {'page': number + 1, 'status': status},
+                            'structure': page_structure, 'gaps': page_gaps}
                 saved = unit(f'parse:{PARSER_VERSION}:page:{number}', read_page)
-                items.extend(saved['items']); outcomes.append(saved['outcome']); gaps.extend(saved['gaps'])
+                page_items = [dict(item) for item in saved['items']]
+                if page_items and items:
+                    page_items[0]['separator_before'] = '\n\n'
+                items.extend(page_items); outcomes.append(saved['outcome']); gaps.extend(saved['gaps'])
+                structure.setdefault('pages', []).append(saved['structure'])
     elif suffix == '.docx':
-        ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+        from backend.util.docx_structure import WordStructure
+        separator = '\n\n'
         with ZipFile(path) as archive:
             names = archive.namelist()
             parts = ['word/document.xml'] + sorted(name for name in names if re.match(
-                r'word/(?:footnotes|endnotes|header\d*|footer\d*)\.xml$', name))
+                r'word/(?:footnotes|endnotes|comments|header\d*|footer\d*)\.xml$', name))
+            reader = WordStructure(archive)
             for name in parts:
-                root = ET.fromstring(archive.read(name), parser=ET.XMLParser(resolve_entities=False, no_network=True))
-                for index, paragraph in enumerate(root.iter(f'{{{ns["w"]}}}p')):
-                    text = ''.join(('\t' if node.tag.endswith('}tab') else '\n' if node.tag.endswith('}br')
-                                    else node.text or '') for node in paragraph.iter()
-                                   if node.tag.endswith(('}t', '}delText', '}tab', '}br')))
-                    style = paragraph.find('w:pPr/w:pStyle', ns)
-                    style_name = style.get(f'{{{ns["w"]}}}val', '') if style is not None else ''
-                    heading = re.search(r'heading\s*(\d)', style_name, re.I)
-                    location = {}
-                    for ancestor in paragraph.iterancestors():
-                        if ancestor.tag.endswith('}tc'):
-                            location['cell'] = len(list(ancestor.itersiblings(preceding=True, tag=f'{{{ns["w"]}}}tc'))) + 1
-                        elif ancestor.tag.endswith('}tr'):
-                            location['row'] = len(list(ancestor.itersiblings(preceding=True, tag=f'{{{ns["w"]}}}tr'))) + 1
-                        elif ancestor.tag.endswith('}tbl'):
-                            location['table_path'] = root.getroottree().getpath(ancestor)
-                        elif ancestor.tag.endswith(('}footnote', '}endnote')):
-                            location['note_id'] = ancestor.get(f'{{{ns["w"]}}}id')
-                    if paragraph.find('.//w:delText', ns) is not None:
-                        location['revision'] = 'includes_deleted_text'
-                        gaps.append({'code': 'tracked_deletion', 'part': name, 'paragraph': index + 1,
-                                     'message': 'Tracked deleted text is retained and requires review.'})
-                    items.append({'text': text, 'part': name, 'paragraph': index + 1, **location,
-                                  **({'heading': text, 'level': int(heading[1])} if heading else {})})
+                items.extend(reader.parse_part(name, gaps))
+            structure.update(reader.metadata())
             for name in names:
                 if name.startswith(('word/media/', 'word/embeddings/')):
                     gaps.append({'code': 'embedded_content', 'part': name,
@@ -270,15 +335,35 @@ def parse_attachment(path, filename=None, checkpoint=None, *, max_units=None):
     elif suffix == '.doc':
         result = subprocess.run(['antiword', str(path)], capture_output=True, check=True, timeout=120)
         items = _paragraphs(result.stdout.decode('utf-8'), origin='antiword')
-        return manifest_from_blocks(items, verified=False)
+        manifest = manifest_from_blocks(items, verified=False, separator='', preserve_empty=True)
+        manifest.update(source_format='doc', structure={**structure, 'method': 'antiword',
+            'limitations': ['Legacy DOC layout and structural fidelity are unverified.']})
+        return manifest
     elif suffix == '.txt':
         raw = Path(path).read_bytes()
         try:
-            text = raw.decode('utf-8-sig')
+            import codecs
+            # BOMs are encoded evidence, not a guess based on text appearance.
+            encoding = next((name for marker, name in (
+                (codecs.BOM_UTF32_LE, 'utf-32'), (codecs.BOM_UTF32_BE, 'utf-32'),
+                (codecs.BOM_UTF16_LE, 'utf-16'), (codecs.BOM_UTF16_BE, 'utf-16'),
+                (codecs.BOM_UTF8, 'utf-8-sig')) if raw.startswith(marker)), 'utf-8')
+            text = raw.decode(encoding)
+            structure.update(encoding=encoding, byte_order_mark=encoding != 'utf-8')
         except UnicodeDecodeError:
             text = raw.decode('cp1252')
+            structure.update(encoding='cp1252', encoding_assumed=True)
             gaps.append({'code': 'encoding_assumed', 'message': 'Text encoding was inferred as Windows-1252.'})
         items = _paragraphs(text, origin='text')
     else:
         raise ValueError('Unsupported attachment format')
-    return manifest_from_blocks(items, outcomes=outcomes, gaps=gaps)
+    manifest = manifest_from_blocks(items, outcomes=outcomes, gaps=gaps,
+                                    separator=separator, preserve_empty=preserve_empty)
+    manifest.update(source_format=suffix[1:], structure=structure)
+    if suffix == '.pdf':
+        for page in structure['pages']:
+            blocks = [b for b in manifest['blocks'] if b['page'] == page['page']]
+            page['block_ids'] = [b['id'] for b in blocks]
+            if blocks:
+                page['start'], page['end'] = blocks[0]['start'], blocks[-1]['end']
+    return manifest

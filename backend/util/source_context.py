@@ -196,6 +196,8 @@ def format_ranges(manifest, spans, label, *, filename=None):
                 continue
             location = (('sheet', f"{b['sheet']}!{b.get('range', b.get('cell', ''))}") if b.get('sheet') is not None else
                         ('page', b['page']) if b.get('page') is not None else
+                        ('extraction block', str(b['extraction_index']) +
+                         (f" ({b['part']})" if b.get('part') else '')) if b.get('extraction_index') is not None else
                         ('paragraph', b['paragraph']) if b.get('paragraph') is not None else ('block', b['id']))
             position = max(span['start'], b['start'])
             if location != previous and location[1] is not None:

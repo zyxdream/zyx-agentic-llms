@@ -168,7 +168,7 @@ def sections(text):
 
 def source_material(manifest, span):
     text = manifest['text']
-    return [{'block_id': b['id'], 'location': {k: b[k] for k in ('page', 'paragraph', 'part', 'row', 'cell', 'sheet', 'range', 'table_path', 'note_id', 'revision', 'origin') if k in b},
+    return [{'block_id': b['id'], 'location': {k: b[k] for k in ('page', 'paragraph', 'part', 'row', 'cell', 'sheet', 'range', 'table_path', 'table_id', 'note_id', 'revision', 'origin') if k in b},
              'heading_path': b.get('heading_path', []),
              'text': text[max(b['start'], span['start']):min(b['end'], span['end'])]}
             for b in manifest['blocks'] if b['end'] > span['start'] and b['start'] < span['end']]

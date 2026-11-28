@@ -10,6 +10,43 @@ The interface separates reusable project inputs, conversation attachments and au
 
 Project documents are available through the agent’s document catalog and search/read tools; whole files are not automatically pasted into every model prompt. Retrieval scope, preparation versions, immutable run snapshots, ownership and worker fencing remain authoritative. Internal source endpoints and `matter`/`chat` scope names remain compatible.
 
+## Source parsing and native structure
+
+New text-document preparations use `attachment-blocks-v4`. Original files and
+existing preparations are unchanged; no collection is automatically reparsed.
+The manifest stores canonical extracted text offsets separately from native
+structure. Nested line/run/span offsets are relative to their containing block;
+PDF page ranges and block ranges refer to canonical text. Synthetic document or
+page separators are recorded explicitly. Spreadsheet parsing is unchanged.
+
+- TXT preserves decoded whitespace and line endings exactly, with line ranges
+  and encoding information. BOM-marked Unicode encodings are recognized;
+  Windows-1252 fallback is marked as an assumption.
+- DOCX retains native styles and outline levels, numbering definitions,
+  relationships, runs, tables/cell merges, notes, and tracked changes. Only
+  unambiguous top-level decimal numbering is resolved; other numbering remains
+  unresolved. Resolved labels are metadata, never inserted into source wording.
+  Inserted and deleted text remain distinguishable; neither is silently accepted
+  or rejected. Font-encoded symbols without Unicode text are reported as gaps.
+- PDF retains page positions and encoded labels, dimensions, native block order,
+  geometrically sorted serialization order, coordinates, and font/span metadata.
+  Geometric order does not establish semantic reading order. PDF headings,
+  tables, printed numbering, and paragraph labels are not inferred.
+- OCR retains recognized text and available provider geometry/confidence. On
+  mixed pages, native text remains canonical and OCR is a separate alternative
+  in page metadata. Unmerged image text is an explicit coverage gap, not silently
+  appended or deduplicated. Scanned pages use OCR text. No visual understanding
+  or OCR correctness is implied by extraction status.
+- Legacy DOC preserves antiword output with explicitly unverified structural
+  fidelity.
+
+Extraction indexes are displayed as extraction blocks rather than document
+paragraph numbers. Historical manifests retain their existing location labels.
+The parser uses no LLM inference or text correction. Existing LLM summaries
+remain separate and receive source text with compact locations, not the expanded
+layout manifest. Query interpretation and location-aware retrieval are separate
+follow-up work.
+
 ## Interface behavior
 
 - The toolbar has Project documents with a project-only count, and Output. Opened views remain as tabs in a resizable right dock. Each tab has a close control; Hide right panel preserves the tab list. The composer’s Attachments link opens conversation-only files; the paperclip goes directly to a file picker.
