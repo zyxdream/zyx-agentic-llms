@@ -351,11 +351,11 @@ def _compact_lookup_findings(raw, error):
     return {'results': results, 'error': error}
 
 
-def _discover_mentions(text, purpose, *, courtlistener_findings, mode, window, model, reasoning_effort):
+def _discover_mentions(text, purpose, *, original_assignment, courtlistener_findings, mode, window, model, reasoning_effort):
     """Discover reference variants or every occurrence in the window's owned range.
 
-    ``purpose`` is the controller's description of what the user wants investigated;
-    original text controls the wording, and propositions describe attributed claims,
+    ``original_assignment`` is the saved user request; ``purpose`` describes this operation.
+    Original text controls the wording, and propositions describe attributed claims,
     not verified holdings.
     """
     from backend.ai.base import chat_completion_parse
@@ -369,7 +369,8 @@ def _discover_mentions(text, purpose, *, courtlistener_findings, mode, window, m
               if mode == 'overview' else
               'Return every occurrence in the extraction range, including repeated citations and short forms. '
               'Keep separate attributed propositions and locations even within the same paragraph. ')
-    result = chat_completion_parse(json.dumps({'purpose': purpose, 'original_text': text, 'mode': mode,
+    result = chat_completion_parse(json.dumps({'original_assignment': original_assignment,
+        'purpose': purpose, 'original_text': text, 'mode': mode,
         'extraction_range': {'start': window['core_start'], 'end': window['core_end']},
         'context_range': {'start': window['start'], 'end': window['end']},
         'source_units': window['units'],
@@ -378,6 +379,10 @@ def _discover_mentions(text, purpose, *, courtlistener_findings, mode, window, m
         max_output_tokens=32_768, raise_on_incomplete=True,
         sys_prompt='Identify legal authority references actually mentioned in original_text: matched and '
             'unresolved case references, statutes, name-only references and contextual short forms. '
+            'original_assignment preserves the user\'s requested work; purpose describes the current operation '
+            'and does not replace those requirements. Your source coverage is limited to the supplied '
+            'extraction_range in original_text; the assignment does not imply that other material was supplied. '
+            'Do not extract references from original_assignment or purpose as additional source text. '
             'CourtListener findings are candidate observations for context, not established identities or exhaustive coverage. '
             'Examine the complete extraction range. Context outside it is for reading continuity only. '
             'Return a reference only when its first character is in extraction_range; its full text may extend into context. '
@@ -683,6 +688,7 @@ def lookup(ops, args):
     """
     from backend.domains.legal import authority_sources
     _check(ops)
+    original_assignment = json.loads(ops.row.data_json)['query']
     # Old saved calls predate modes; new model-facing arguments require one.
     mode = getattr(args, 'mode', 'overview')
     if mode not in {'overview', 'audit'}:
@@ -738,6 +744,7 @@ def lookup(ops, args):
                 # the document's wording separate from returned candidates.
                 research = ops.model_setting('research')  # Structured citation discovery.
                 mentions = _discover_mentions(chunk, args.purpose,
+                    original_assignment=original_assignment,
                     courtlistener_findings=_compact_lookup_findings(raw, error),
                     mode=mode, window=window, model=research['model'], reasoning_effort=research['effort'])
             except (service.WorkflowStopped, ContextBudgetExceeded):

@@ -50,13 +50,13 @@ class WebSearch(Arguments):
 
 class SourceRange(Arguments):
     file_id: str = Field(description='Uploaded document file_id from the catalogue or list_documents, not a prepared_artifact_id or saved operation artifact_id.')
-    start: int = Field(ge=0)
-    end: int = Field(gt=0)
+    start: int = Field(ge=0, description='Zero-based start in the original extracted file text, not in a formatted tool response.')
+    end: int = Field(gt=0, description='Exclusive end in the same original file text.')
 
 
 class Read(Arguments):
     artifact_id: str | None = Field(description='Saved operation-result artifact_id from this assignment, a generated file from an earlier completed turn in this chat, explicitly selected saved legal research/source/linked assessment from this chat, or working_draft/current_draft. working_draft resolves to the latest successful candidate; current_draft remains the initial editor snapshot. To read an uploaded document, use null here and supply ranges with its file_id. A prepared_artifact_id is a preparation version, not a readable saved material.')
-    ranges: list[SourceRange] = Field(description='Original character ranges; must be nonempty when artifact_id=null. Use [] with an explicit artifact_id, such as working_draft. Never submit artifact_id=null with ranges=[].')
+    ranges: list[SourceRange] = Field(description='Ranges in the original extracted file text. Must be nonempty when artifact_id=null. Use [] with an explicit artifact_id, such as working_draft. Never submit artifact_id=null with ranges=[].')
     start: int = Field(ge=0, description='Artifact character offset; use 0 for source ranges.')
     end: int | None = Field(description='Artifact end offset; null reads through the end.')
 
@@ -158,17 +158,17 @@ class PythonRun(Arguments):
 class AuthorityTarget(Arguments):
     file_id: str | None = Field(description='An accepted uploaded file ID, or null. Supply exactly one of file_id, draft_id, or text.')
     draft_id: str | None = Field(description='working_draft, current_draft or a saved draft candidate artifact ID, or null.')
-    text: str | None = Field(description='Explicit citation, case name or standalone research question, or null. Do not copy an entire uploaded file here; use file_id.')
+    text: str | None = Field(description='Explicit citation, case name or standalone research question, or null. Generated summaries and citation lists can guide research but do not establish original document wording or coverage. To examine an uploaded file, use file_id with optional ranges instead of copying its full text here.')
     start: int | None = Field(ge=0, description='Optional start in the exact original file/draft text; null with end=null covers the full target.')
     end: int | None = Field(gt=0, description='Optional exclusive end in original text; null with start=null covers the full target.')
 
 
 class LookupAuthorities(Arguments):
     targets: list[AuthorityTarget] = Field(description='Selected whole files, saved draft revisions, original ranges, or explicit text/questions. [] continues the last selected scope of research_id; older records without a saved scope reuse their pinned targets.')
-    mode: Literal['overview', 'audit'] = Field(description='Normally overview: identify distinct reference/caption variants with representative source examples. Use audit to identify every occurrence in the selected scope, including repetitions and short forms. Both modes process exactly the selected files/ranges; mode does not automatically search, read opinions or verify propositions.')
+    mode: Literal['overview', 'audit'] = Field(description='overview identifies distinct reference/caption variants with representative source examples. Choose audit when the user requests occurrence-by-occurrence review, including repetitions and short forms. Both modes process exactly the selected files/ranges; overview does not establish occurrence-by-occurrence coverage. Mode does not automatically search, read opinions or verify propositions.')
     # The controller derives this research goal from the user's request; it is
     # distinct from a proposition that the selected document attributes to a case.
-    purpose: str = Field(min_length=1, description='What the user needs to establish, including jurisdiction or relevant date when provided.')
+    purpose: str = Field(min_length=1, description='Purpose of this lookup within the user\'s assignment; it does not redefine the assignment\'s overall scope. Include jurisdiction or relevant date when provided.')
     research_id: str | None = Field(description='Prior immutable authority_research snapshot artifact ID to extend; null starts new research.')
 
 

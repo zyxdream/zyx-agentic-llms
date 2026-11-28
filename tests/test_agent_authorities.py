@@ -87,9 +87,9 @@ def test_controller_dispatches_explicit_lookup_mode_and_unchanged_source_range(a
 
 
 def test_controller_describes_scope_modes_without_automatic_verification():
-    assert 'normally choose overview' in agent_tasks.system_instructions()
+    assert 'choose overview for distinct reference variants' in agent_tasks.system_instructions()
     assert 'choose audit when the user wants every citation occurrence' in agent_tasks.system_instructions()
-    assert 'lookup does not silently\nsample or select passages' in agent_tasks.system_instructions()
+    assert 'lookup does not silently sample or select passages' in agent_tasks.system_instructions()
     assert 'Discovery mode does not automatically add source reading' in agent_tasks.system_instructions()
 
 

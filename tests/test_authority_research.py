@@ -205,6 +205,7 @@ def test_discovery_receives_exact_original_and_compact_all_candidate_findings(op
     result = research.lookup(ops, args)
     assert len(calls) == 1 and calls[0]['schema'] is research.DiscoveredAuthorities
     payload = calls[0]['input']
+    assert payload['original_assignment'] == json.loads(ops.row.data_json)['query']
     assert payload['purpose'] == args.purpose and payload['original_text'] == text
     assert payload['mode'] == 'overview'
     assert payload['extraction_range'] == payload['context_range'] == {'start': 0, 'end': len(text)}
@@ -228,6 +229,57 @@ def test_discovery_receives_exact_original_and_compact_all_candidate_findings(op
     assert [candidate['case_name'] for candidate in saved['authorities'][0]['candidates']] == [
         'Returned Caption', 'Another Returned Caption']
     assert saved['authorities'][1]['provider_outcomes'][0]['status'] == 404
+
+
+@pytest.mark.parametrize('mode', ['overview', 'audit'])
+@pytest.mark.parametrize('whole_file', [False, True])
+def test_discovery_receives_saved_assignment_without_expanding_selected_targets(ops, monkeypatch, mode, whole_file):
+    from backend.util.attachment_parser import manifest_from_blocks
+
+    assignment = 'Review the memorandum for citation reliability.\nDiscuss 88 U.S. 999 only if it appears in the source. Preserve qualifications.'
+    data = json.loads(ops.row.data_json)
+    data['query'] = assignment
+    ops.row.data_json = json.dumps(data)
+    db.session.commit()
+
+    uid = ops.snapshot['files'][0]['file_id']
+    original = ops.document(uid)
+    selected = ('A reference to ' + CITATION + ' supports the first claim.\n\n'
+                'The next discussion preserves a different qualification.\n\n'
+                'A final reference appears in this selected text.')
+    prefix, suffix = 'Outside the requested range.\n\n', '\n\nFurther material outside that range.'
+    body = prefix + selected + suffix
+    manifest = manifest_from_blocks([{'text': body, 'page': 1}])
+    ops.document = lambda file_id: {**original, 'manifest': manifest}
+
+    # Multiple portions plus a separate explicit-text target exercise every
+    # provider request, rather than just the first extraction call.
+    build = research._iter_lookup_windows
+    monkeypatch.setattr(research, '_iter_lookup_windows',
+        lambda text, *args, **kwargs: build(text, *args, max_chars=60, context_chars=10, **kwargs))
+    api_inputs = []
+    monkeypatch.setattr(sources, 'lookup_citations',
+        lambda text, **kwargs: (api_inputs.append(text) or [], None))
+    calls = capture_discovery_model(monkeypatch, [])
+    standalone = 'A standalone research reference is 99 F.4th 222.'
+    args = SimpleNamespace(targets=[target(file_id=uid,
+        start=None if whole_file else len(prefix),
+        end=None if whole_file else len(prefix) + len(selected)), target(standalone)],
+        purpose='Identify references in the selected material.', research_id=None, mode=mode)
+    result = research.lookup(ops, args)
+
+    assert len(calls) == len(api_inputs) > 2
+    for call, api_text in zip(calls, api_inputs):
+        payload = call['input']
+        assert payload['original_assignment'] == assignment
+        assert payload['purpose'] == args.purpose
+        assert payload['mode'] == mode
+        assert payload['original_text'] == api_text
+        assert '88 U.S. 999' not in payload['original_text']
+    saved = record(result['research_id'])
+    assert [record(meta['text_artifact_id'])['text'] for meta in saved['targets']] == [
+        body if whole_file else selected, standalone]
+    assert saved['coverage']['complete']
 
 
 def test_candidate_assisted_discovery_retains_matched_uses_conflicts_and_other_references(ops, monkeypatch):

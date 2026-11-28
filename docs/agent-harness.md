@@ -140,6 +140,19 @@ and evidence IDs so the model can select real IDs rather than guess. If an enum
 would exceed provider limits, the schema falls back to execution-time validation
 and logs that explicitly.
 
+Controller guidance relates each operation to the user's remaining requirements
+and what the available material establishes. Focused operations may advance part
+of the work without satisfying the full request. Tool descriptions define source
+coordinates; they do not prescribe a reading sequence. Original passages ground
+document assessments, while summaries and citation lists can guide investigation
+without establishing original wording or coverage. Citation discovery receives
+the saved original assignment separately from the controller's operation
+purpose. The assignment supplies requirements, not additional source text:
+discovery still examines only the selected file, draft or explicit-text portions.
+Overview does not establish occurrence-by-occurrence coverage; audit requests
+every occurrence within its selected scope. These are prompt instructions, not
+new range-boundary validation or whole-request coverage enforcement.
+
 ## Tools
 
 | Group | Tool | Output |
