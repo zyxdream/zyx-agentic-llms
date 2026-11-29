@@ -36,12 +36,49 @@ class NoArguments(Arguments):
     pass
 
 
+class SearchLocation(Arguments):
+    file_id: str = Field(min_length=1)
+    kind: Literal['pdf_page', 'page_label', 'document_paragraph', 'heading', 'block', 'docx_table']
+    value: str = Field(min_length=1, pattern=r'\S')
+    part: str | None = Field(description='Exact native DOCX part for disambiguation, otherwise null.')
+
+
+class SearchRequest(Arguments):
+    request_id: str = Field(min_length=1, pattern=r'\S')
+    question: str = Field(min_length=1, pattern=r'\S', description='Information needed; describes intent, not a query to split into locations.')
+    query_candidates: list[str] = Field(description='Independent alternative search expressions; [] for location-only reading.')
+    exact_phrase: str | None = Field(description='Ordered wording to locate literally or with existing formatting tolerance; null when unused.')
+    locations: list[SearchLocation]
+    location_use: Literal['restrict', 'hint', 'none']
+
+    @model_validator(mode='after')
+    def valid_request(self):
+        if any(not q.strip() for q in self.query_candidates) or (self.exact_phrase is not None and not self.exact_phrase.strip()):
+            raise ValueError('Search expressions must not be blank.')
+        if not (self.query_candidates or self.exact_phrase or self.locations):
+            raise ValueError('Supply query candidates, a phrase, or locations.')
+        if bool(self.locations) != (self.location_use != 'none'):
+            raise ValueError('Locations require restrict or hint; none requires empty locations.')
+        return self
+
+
 class Search(Arguments):
-    # This class describes what the model may supply. It does not search yet.
-    # Pydantic generates the JSON Schema sent to the model and validates the
-    # returned JSON arguments again before application code executes them.
-    file_ids: list[str] = Field(description='Uploaded document file_id values from the document catalogue or list_documents; [] searches all accepted documents. These are not saved material artifact IDs.')
-    queries: list[str] = Field(min_length=1)
+    action: Literal['new', 'continue']
+    file_ids: list[str] = Field(description='Authorized uploaded file IDs; [] selects the accepted task snapshot. Empty on continuation.')
+    requests: list[SearchRequest]
+    continuation_id: str | None = Field(description='Copy a returned continuation_id unchanged; null for a new search.')
+
+    @model_validator(mode='after')
+    def valid_action(self):
+        if self.action == 'continue':
+            if not self.continuation_id or self.file_ids or self.requests:
+                raise ValueError('Continuation requires its ID and empty file_ids/requests; changed scope requires a new search.')
+        elif self.continuation_id is not None or not self.requests:
+            raise ValueError('New search requires requests and a null continuation_id.')
+        ids = [r.request_id for r in self.requests]
+        if len(ids) != len(set(ids)):
+            raise ValueError('request_id values must be unique.')
+        return self
 
 
 class WebSearch(Arguments):
@@ -202,7 +239,7 @@ class ReadAuthority(Arguments):
 TOOL_TYPES = {
     'search_chat_history': (SearchChatHistory, 'Search completed earlier turns in this chat, excluding the most recent two already in context. Returns compact turn snippets, turn IDs and file references; use read_sources for exact file text.'),
     'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run.'),
-    'search_sources': (Search, 'Search original passages with existing relevance retrieval. Returns ranges, not exhaustive coverage; read_sources reads them.'),
+    'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Same question in multiple places: one request with multiple locations. restrict never broadens; hint prioritizes suggested locations; none searches selected files. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Results are bounded and not exhaustive review. Use read_sources for additional context and downstream source materials.'),
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. Use legal-research tools for citation review or support for legal propositions.'),
     'read_sources': (Read, 'Read exact original ranges or saved artifacts. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers. Artifact text can be paged by character offsets; no silent truncation.'),
     'analyze_material': (Analyze, 'Analyze or compare chosen materials. Saves analysis separately from original evidence; read_sources reads the result.'),
@@ -269,6 +306,13 @@ def arguments(name, value):
     """
     if name not in available_tools():
         raise ValueError(f'Unknown application tool: {name}')
+    if name == 'search_sources' and isinstance(value, dict) and 'queries' in value:
+        if set(value) - {'file_ids', 'queries'}:
+            raise ValueError('Do not mix historical search arguments with structured requests.')
+        value = {'action': 'new', 'file_ids': value.get('file_ids', []), 'continuation_id': None,
+                 'requests': [{'request_id': 'legacy', 'question': 'Find relevant original passages.',
+                     'query_candidates': value['queries'], 'exact_phrase': None,
+                     'locations': [], 'location_use': 'none'}]}
     # Saved calls from before discovery modes remain replayable. The model-facing
     # strict schema still requires a mode on newly generated lookup calls.
     if name == 'lookup_authorities' and isinstance(value, dict) and 'mode' not in value:
@@ -359,7 +403,10 @@ class Operations:
         # Include the server-resolved identity in the material supplied to an
         # operation. The saved JSON/history is not rewritten, including older
         # source references that used artifact_id for a preparation version.
-        return {**self.artifact(uid), 'artifact_id': uid}
+        value = self.artifact(uid)
+        if value.get('kind') in {'source_search', 'search_response'}:
+            raise ValueError('Search artifacts are navigation state, not source materials. Use read_sources with original file ranges first.')
+        return {**value, 'artifact_id': uid}
 
     def _research_root(self, uid, cache):
         """Find the lineage root used only to group supplied research records."""
@@ -634,25 +681,7 @@ class Operations:
         return read(self, args)
 
     def search_sources(self, args):
-        # Existing retrieval implementation, exposed as an independently chosen
-        # tool. The old planner's fixed selection/extraction/review schedule is
-        # NOT invoked here; selected_spans retains its existing search limits.
-        # The runtime supplies self.snapshot from the accepted user request.
-        # The model chooses queries/file IDs, but cannot supply a different
-        # user's identity, arbitrary filesystem path, or SQL query.
-        if set(args.file_ids) - {entry['file_id'] for entry in self.snapshot['files']}:
-            raise ValueError('Search document IDs must come from list_documents.')
-        allowed = retrieval.authorized_artifacts(self.snapshot, file_ids=args.file_ids or None)
-        hits = []
-        for uid in allowed:
-            doc = self.document(uid)
-            state = {}
-            spans = source_context.selected_spans(doc['manifest'], {**doc['artifact'], '_document_id': uid},
-                args.queries, hit_state=state, separate_queries=True)
-            hits.append({'file_id': uid, 'filename': doc['filename'], 'prepared_artifact_id': doc['artifact_id'],
-                'ranges': spans, 'coverage': 'relevance-selected passages, not the whole document',
-                'limitations': state.get('weak_reasons', [])})
-        return {'matches': hits, 'retrieval': 'Existing relevance selection: up to 3 sections and 12 source blocks per document.'}
+        return source_context.search_sources(self, args)
 
     def read_sources(self, args):
         """Return original document text or a saved result selected by the agent.

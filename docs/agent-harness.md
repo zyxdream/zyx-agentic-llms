@@ -159,7 +159,7 @@ new range-boundary validation or whole-request coverage enforcement.
 | --- | --- | --- |
 | Context | `list_documents` | Authorized files, versions, scopes, extraction gaps, saved research, generated files from earlier completed turns, and citation checklist |
 | Context | `search_chat_history` | Compact snippets and turn IDs from completed earlier chat turns, excluding the most recent two |
-| Context | `search_sources` | Passage ranges in prepared originals |
+| Context | `search_sources` | Structured scoped lexical/phrase search; bounded original excerpts, separate match attribution, native-location outcomes and stable continuation |
 | Context | `read_sources` | Exact original ranges or saved artifacts, pageable by character offset |
 | Context | `web_search` | Generated search summary plus observed links (not full page text) |
 | Research | `lookup_authorities` | Citation discovery, CourtListener lookup, coverage and conflicts |
@@ -177,6 +177,101 @@ new range-boundary validation or whole-request coverage enforcement.
 
 Legal tools are removed from both the schema and the executor when
 `WORKSPACE_LEGAL_ENABLED=0`.
+
+### Scoped source retrieval
+
+`search_sources` accepts `action`, `file_ids`, `requests`, and `continuation_id`.
+For `action: new`, continuation is null and requests are nonempty. Empty file IDs
+select all authorized files in the accepted snapshot. Each request contains its
+unique `request_id`, intent `question`, alternative `query_candidates`, nullable
+`exact_phrase`, structured `locations`, and `location_use`. The question is not
+split by Python to infer locations or keywords.
+
+Locations contain `file_id`, `kind`, `value`, and nullable DOCX `part`. Kinds are
+`pdf_page`, `page_label`, `document_paragraph`, `heading`, `block`, and
+`docx_table`. Native numbered labels are not extraction indexes. Duplicate native
+labels are ambiguous; unresolved PDF paragraph labels stay unconfirmed.
+`restrict` never broadens beyond resolved locations. `hint` prioritizes resolved
+locations and permits broader matches in selected files. `none` requires empty
+locations. Location-only requests need no invented search expression.
+
+One question across multiple locations uses one request; different questions use
+separate requests in the same call. Python computes canonical source offsets
+(zero-based, end exclusive). BM25 identifies a ranked block, not an answer
+sentence. Original-word matches remain required; saved section records may
+break ranking ties but are not original evidence. Phrase results distinguish
+literal occurrences from matches allowing capitalization, whitespace, quote/dash
+variants and invisible optional hyphens, reusing the authority reader's matcher.
+Visible line-ending hyphens are not removed. Known unrelated cells/parts are
+separate matching scopes; PDF blocks and historical blocks are conservative
+boundaries when semantic reading order is unknown.
+
+For example, the same question in two places is expressed once:
+
+```json
+{
+  "action": "new",
+  "file_ids": ["file-a", "file-b"],
+  "requests": [{
+    "request_id": "notice",
+    "question": "What notice is required, including exceptions?",
+    "query_candidates": ["notice requirement", "notification exception"],
+    "exact_phrase": null,
+    "locations": [
+      {"file_id": "file-a", "kind": "pdf_page", "value": "3", "part": null},
+      {"file_id": "file-b", "kind": "pdf_page", "value": "8", "part": null}
+    ],
+    "location_use": "restrict"
+  }],
+  "continuation_id": null
+}
+```
+
+To inspect another question, add an independent request. To get further results
+from this unchanged search, pass `action: continue`, the returned continuation
+ID, and empty `requests` and `file_ids`. More context for a particular hit uses
+its original file offsets with `read_sources`, not another search.
+
+Responses separate execution/scope status, location resolution and delivery.
+The top-level `results` list stores source-exact excerpts once, with file/preparation
+identity, original match ranges, returned offsets, native locations and per-request
+attributions. Overlapping windows can merge only where every linked restriction
+permits the union and the response fits. Repeated wording at other positions
+remains separately attributed. Existing `matches` document/range entries remain
+available for range readers. Search state is navigation, not a source material
+artifact; use `read_sources` to save evidence for analysis/writing.
+
+`SOURCE_SEARCH_RESPONSE_TOKENS` defaults to 8000 estimated serialized-response
+tokens, reduced when controller context requires it. It includes excerpts and
+metadata. There are no fixed per-document section/block quotas in this search
+path. Requests are allocated turns, rotating through their locations. Context
+expansion uses available space, with explicit clipping and read-more references.
+Large location-only scopes continue across result pages. Ambiguity details and
+extraction-gap metadata are also paginated when necessary. A completed search
+or exhausted result list does not establish a completed substantive review.
+
+After inspecting a batch, the controller may start a changed search, call
+`read_sources` for context, or request more unchanged results with
+`action: continue`, empty `file_ids`/`requests`, and the returned
+`continuation_id`. Mixing continuation with changed arguments is rejected.
+SQL artifacts retain requests, source versions, candidates and delivery position;
+each continuation identifies a stable page. Repeating it returns the same result.
+The original candidate set is stored once; continuation artifacts reference that
+root and retain only their position and remaining portions of large locations.
+Authorization and versions are checked even for cached responses. No table
+migration, vector search, model call inside search, or new fixed agent cycle is
+introduced. Historical `{file_ids, queries}` calls are adapted without rewriting
+saved history or preparations.
+
+### Whole-document reading path (new orchestration deferred)
+
+For an overall summary/comparison, full review or exhaustive chronology, obtain
+document IDs, lengths and extraction limitations, then read the required scope
+through existing explicit-range `read_sources` calls. Do not manufacture queries
+or infer whole-document coverage from ranked hits. Retain source-linked working
+notes and disclose unread or unavailable scope. New full-read cursors and reading
+coverage tracking, automatic comparison/alignment, vector retrieval, PDF/OCR
+table reconstruction, web fetching and delegated readers remain deferred.
 
 ### Authorization, not trust
 

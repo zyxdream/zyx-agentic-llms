@@ -48,6 +48,7 @@ def app_settings():
         'SECRET_KEY': secret, 'JWT_SECRET_KEY': secret,
         'SQLALCHEMY_DATABASE_URI': database_url, 'SQLALCHEMY_TRACK_MODIFICATIONS': False,
         'WORKSPACE_LEGAL_ENABLED': os.getenv('WORKSPACE_LEGAL_ENABLED','1') != '0',
+        'SOURCE_SEARCH_RESPONSE_TOKENS': int(os.getenv('SOURCE_SEARCH_RESPONSE_TOKENS', '8000')),
         'WORKSPACE_STORAGE_DIR':str(ROOT/'instance/workspace'),
         'DOCUMENT_PREPARATION_SOURCE_DIR':str(ROOT/'instance/workspace/sources'),
         'AGENT_PYTHON_STORAGE_DIR':str(ROOT/'instance/workspace/python'),

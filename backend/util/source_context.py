@@ -18,6 +18,12 @@ WINDOW_TARGET = 1024
 WINDOW_LIMIT = 1536
 
 
+def search_sources(ops, args):
+    """Execute structured retrieval separately from legacy preparation helpers."""
+    from backend.util.scoped_retrieval import execute
+    return execute(ops, args)
+
+
 def document(snapshot, uid, artifact_id=None):
     """Reauthorize even ready ranges/cache hits before reading canonical text."""
     info = retrieval.authorized_artifacts(snapshot, include_source=True, file_ids=[uid])[uid]

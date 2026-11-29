@@ -24,7 +24,9 @@ def context_row(agent, monkeypatch):
     assert tick(agent) == {'continued': True}
     # Leave working-history headroom above the complete, growing tool catalogue.
     # Large reads below still force compaction and exercise the actual preflight.
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'context-test', 16000)
+    baseline = token_budget.estimate_text_request(request_for(agent))
+    window = token_budget.SAFETY_MARGIN + 256 + int((baseline + 2500) / agent_context.COMPACTION_RATIO)
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'context-test', window)
     monkeypatch.setattr(agent_context, 'SUMMARY_TOKENS', 128)
     return agent
 
