@@ -1,18 +1,17 @@
 # Engineering case studies
 
 Interview preparation and a living record of improvements to Workspace. Each
-entry includes a short spoken answer, Problem → Action → Result, how AI coding
-helped, and a brief record of unresolved issues or next steps.
+entry includes a short spoken answer, Problem → Action → Result with concrete
+engineering decisions and AI-assisted work, and brief unresolved issues.
 
 First-person answers describe work I directed and developed with an AI coding
-assistant. Quantified results come from recorded case benchmarks and live evaluations.
-Engineering decisions are also supported by code review, traces and the
-investigation workflow; they are not production-wide guarantees. Raw logs and private source documents
-remain local.
+assistant. Quantified results come from recorded case benchmarks and live
+evaluations. Engineering decisions are also supported by code review, traces and
+the investigation workflow; they are not production-wide guarantees. Raw logs
+and private source documents remain local.
 
 - [Prompt organization and experimental evaluation](#1-prompt-organization-and-experimental-evaluation)
 - [Traceable document retrieval and extraction](#2-traceable-document-retrieval-and-extraction)
-- [Agent engineering interview notes](#agent-engineering-interview-notes)
 - [Template for future entries](#template-for-future-entries)
 
 ## 1. Prompt organization and experimental evaluation
@@ -34,16 +33,21 @@ Recorded: November 26–27, 2026.
 
 ### Problem → Action → Result
 
-**Problem.** The previous prompt combined several kinds of context in one JSON
-message and duplicated some conversation material. Early comparisons changed
-both layout and project context, making it difficult to tell which change helped.
-A favorable single run was insufficient evidence.
+**Problem.** The prompt mixed assignment, conversation and working state in one
+JSON message and duplicated some conversation material. Initial traces showed
+inconsistent performance across workflows and cold/warm cache differences. I
+could not tell whether an apparent improvement came from organization, added
+context, caching or the agent choosing different tools.
 
-**Action.** I separated the context and compared three arms: the old layout,
-the revised layout without added project context, and the revised layout with
-project context. Each arm ran three conversations containing E1 review, E2
-recalculation and E3 variance explanation. I captured actual provider usage,
-execution time, tool errors and checks of the requested outputs.
+**Action.** I used the coding assistant to inspect context assembly and separate
+project context, memory, recent turns, assignment and state. To distinguish the
+effects, I compared old layout, revised layout, and revised layout with added
+project context across three repetitions of E1 review, E2 recalculation and E3
+variance explanation. I had the assistant automate actual provider-request and
+usage capture, then compared input/output/cache tokens, whole-run time, tool
+errors and requested-output checks separately. I expanded the smoke run instead
+of accepting its favorable result, and checked all repetitions before drawing a
+conclusion.
 
 **Result. Layout-only improved measured efficiency and task outcomes in this
 benchmark.** Across nine turns per arm:
@@ -65,20 +69,15 @@ The added project-context arm used **981,793 input tokens and 803.5 seconds**:
 **3.4% more input and 9.0% more wall time than layout-only**, with one tool error
 and 27/27 task checks. This reversed the smoke-run impression that added project
 context was the best option. The practical conclusion was to distinguish the
-benefit of organization from the cost of additional context.
+benefit of organization from the cost of additional context. The evaluation
+changed the conclusion: I could support the layout improvement, but not the
+claim that adding project context improved this workload.
 
 **Benchmark scope:** 27 completed turns overall, nine per arm. The 27 quality
 checks per arm are a separate denominator: each repetition had two E1 checks,
 three E2 checks and four E3 checks. Wall time is summed across turns, not the
 latency of a single request. Cache ratios were broadly unchanged at 69.2%, 69.3%
 and 70.6% for baseline, layout and project respectively.
-
-### How AI coding helped
-
-I used the coding assistant to inspect context assembly, implement the variants,
-and automate provider-trace collection and comparison. My role was to define the
-comparison, challenge the smoke-only conclusion, and require actual case outcomes
-rather than accepting the assistant's explanation as evidence.
 
 ### Remaining issues and next steps
 
@@ -138,17 +137,23 @@ Recorded: November 28, 2026.
 
 ### Problem → Action → Result
 
-**Problem.** Earlier searches mixed paragraph numbers with topical words, so
-numbers in headers and citations could match. A source could have complete text
-but no native paragraph index. Generated extraction code could select the first
-match, omit missing targets or assume the document's end was a valid boundary.
-A final answer alone did not reveal which stage was responsible.
+**Problem.** Numeric searches matched headers and citations, and complete text
+extraction did not provide a native paragraph index. An incomplete authority
+lookup also looked like a possible source-reading failure. The final answer did
+not show whether the problem was the query, source structure, execution, missing
+observations or later citation identification.
 
-**Action.** I introduced structured retrieval requests and source-location
-capabilities, kept original-text positions traceable, and improved guidance for
-search and Python-based recovery. I captured actual tool arguments, results and
-next model inputs. The controller remained free to choose search, reading or
-Python rather than follow a fixed sequence.
+**Action.** I had the coding assistant reconstruct assignment → tool arguments →
+result → next model input, then compared the returned passages with the original
+text. Exact handoff checks ruled out lost observations for those steps; inspecting
+the lookup result separated citation-mapping failures from source-reading coverage.
+I introduced structured requests and explicit source capabilities while preserving
+restricted scope, source versions and original offsets. I also reviewed the
+controller's generated Python: first-match selection, silently missing targets and
+unbounded EOF fallback prompted guidance for multiple matches, explicit outcomes
+and bounded previews. I kept that guidance advisory and allowed Python recovery
+instead of forcing another search. Bounded live repeats used fresh chats, normal
+cancellation and restoration of the owned services to inspect actual behavior.
 
 **Result. The live case showed more focused source delivery, successful recovery
 for the requested passages, and more explicit extraction outcomes.**
@@ -163,8 +168,12 @@ for the requested passages, and more explicit extraction outcomes.**
 
 The final opening inspected PDF pages as hints, located the target labels with
 Python, read four source ranges covering the five paragraphs, and requested
-authority lookup. It was then intentionally stopped. Some returned text still
-included a following heading or page header.
+authority lookup. It was then intentionally stopped. Comparing successive
+generated scripts also exposed inconsistent compliance: an earlier script still
+omitted missing targets, while the final repeat returned an entry for every
+target. This verified progress without mistaking a prompt instruction for an
+enforced guarantee. Some returned text still included a following heading or
+page header.
 
 **Benchmark limits:** the November 24 and final reads used different preparations
 and controller paths, so their character counts demonstrate a narrower read,
@@ -173,15 +182,6 @@ text; this is not evidence of a recall improvement from zero to five paragraphs.
 One intermediate opening increased the first four controller input counts from
 **46,704 to 68,028** because of noisy numeric matches. Smaller source responses
 therefore did not establish lower overall token use or faster completion.
-
-### How AI coding helped
-
-I used the coding assistant to inspect tool contracts, implement changes,
-automate live captures and compare exact inputs and outputs. I also had it
-inspect Python generated by the application's controller. These are distinct
-roles: the coding assistant changed the harness; the runtime controller chose
-actions during the case evaluation. I directed the investigation and required
-observed behavior before accepting claims of improvement.
 
 ### Remaining issues and next steps
 
@@ -229,33 +229,6 @@ Local case evidence, ignored and unavailable in a normal Git checkout:
 - `artifacts/step-traces/20261128-233559-locator-repeat-s1/REPORT.md` and
   `source-coverage-check.json` in the same directory.
 
-## Agent engineering interview notes
-
-These are broader engineering capabilities demonstrated by the work above, not
-additional benchmark wins or a claim to have covered every job requirement.
-
-| Area | What to explain in an interview |
-| --- | --- |
-| Evaluation design | Separate task completion, answer quality, retrieval coverage, tool errors, latency and token use. Compare alternatives on the same workload, repeat runs, inspect failures, and retain negative results. The project-context arm reversing its smoke-run result is a concrete example. |
-| Debugging agent failures | Reconstruct the actual sequence: assignment → model arguments → tool execution → result → next model input. Compare actual and expected behavior at each boundary. Byte-for-byte handoff checks distinguish missing observations from poor model interpretation. |
-| Finding the right root cause | Distinguish a missing location index, weak query, incomplete excerpt, failed citation mapping and incorrect completion claim. Fix the responsible layer instead of repeatedly changing the prompt for every symptom. |
-| Tool and controller design | Keep authorization and argument validation deterministic; let the controller choose useful next actions. Use structured inputs, explicit failure outcomes and continuation rather than a fixed search/read/retry pipeline. Explain why guidance is not runtime enforcement. |
-| Retrieval and evidence | Preserve original text, source versions and positions. Distinguish lexical relevance, phrase occurrence, location identity and substantive support. Smaller excerpts and more search hits are not automatically better evidence. |
-| Context and efficiency | Separate stable instructions, memory, recent turns and current state. Measure whole-run work as well as first-call size; more context, better cache ratios or fewer source characters do not guarantee lower cost. |
-| Supervising AI-generated code | Inspect assumptions and error paths, not just successful execution. Check duplicate/missing targets, uncertain boundaries and offset preservation. Distinguish the coding assistant implementing the harness from the application controller generating code at runtime. |
-| Operational reliability | Preserve accepted source scope, version checks, durable SQL state, lease fencing and cancellation while changing behavior. Bounded evaluations and restoration of owned services demonstrate controlled experimentation, not production-scale deployment experience. |
-
-**Short debugging answer:** “I first identify whether the failure is in the
-model's decision, the tool contract, source access, execution, or the next input.
-I inspect actual payloads and original evidence, formulate a specific hypothesis,
-and rerun the relevant case. I report what the trace proves and keep remaining
-uncertainty explicit.”
-
-**Still to develop or demonstrate:** broader task and document coverage, blinded
-semantic evaluation, adversarial-document evaluations, and production monitoring.
-Do not present these as completed capabilities merely because the design allows
-for them.
-
 ## Template for future entries
 
 ### Title and date
@@ -272,17 +245,12 @@ case or investigation, and one useful lesson. Identify the role of AI coding hon
 
 - **Problem:** actual versus expected behavior and why it mattered.
 - **Action:** investigation, decisions and implementation, without a technical
-  deep dive.
+  deep dive. Show the concrete trace, comparison or code review that changed the
+  diagnosis or design; include how the coding assistant was directed and checked.
 - **Result:** what improved or became understood. Use before/after case
   measurements when available; otherwise state the supported engineering outcome
   without inventing a number. Keep scope, unsuccessful hypotheses and remaining
   uncertainty visible.
-
-### Engineering judgment and AI coding
-
-Identify the evaluation, debugging, design or reliability skills involved.
-Describe specific assistant tasks, how I checked its output, and which decisions
-I owned. Do not invent development-time savings.
 
 ### Remaining issues and next steps
 
