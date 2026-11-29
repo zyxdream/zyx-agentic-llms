@@ -1,12 +1,13 @@
 # Engineering case studies
 
 Interview preparation and a living record of improvements to Workspace. Each
-entry starts with a short spoken answer, then records Problem → Action → Result,
-technical decisions, AI-assisted development, and evidence.
+entry includes a short spoken answer, Problem → Action → Result, how AI coding
+helped, and a brief record of unresolved issues or next steps.
 
 First-person answers describe work I directed and developed with an AI coding
-assistant. They do not imply that I personally wrote every line. Measurements
-are scoped to the recorded experiments, not production-wide guarantees.
+assistant. Results come from the recorded case benchmarks and live evaluations;
+they are not production-wide guarantees. Raw logs and private source documents
+remain local.
 
 - [Prompt organization and experimental evaluation](#1-prompt-organization-and-experimental-evaluation)
 - [Traceable document retrieval and extraction](#2-traceable-document-retrieval-and-extraction)
@@ -14,401 +15,252 @@ are scoped to the recorded experiments, not production-wide guarantees.
 
 ## 1. Prompt organization and experimental evaluation
 
-Recorded: November 26–27, 2026. Useful for questions about performance,
-experimentation, agent architecture, and changing a decision after new evidence.
+Recorded: November 26–27, 2026.
 
 ### Short interview answer
 
-> I reorganized an agent's context so that project information, conversation
-> memory, recent turns, the current assignment, and working state were easier to
-> distinguish. Instead of assuming that a cleaner prompt would perform better,
-> I compared the old layout, the new layout without project context, and the new
-> layout with project context. Across three repetitions of a three-turn Excel
-> workflow per arm, the layout-only arm used 17.5% fewer input tokens and 16.4%
-> less wall time than baseline. It passed all 27 deterministic quality checks
-> with zero tool errors. The added project-context arm did not outperform
-> layout-only, even though the first smoke run suggested it would. I used an AI
-> coding assistant for implementation and evaluation tooling, while checking
-> actual provider traces and keeping the claims limited to the experiment. The
-> important outcome was both a measured improvement and evidence to reject a
-> more complicated approach for this workload.
+> I reorganized an agent's context so project information, conversation memory,
+> recent turns and the current assignment were easier to distinguish. I then
+> benchmarked the old layout, the new layout, and the new layout with added
+> project context. Across three repetitions of a three-turn Excel workflow per
+> arm, layout-only used 17.5% fewer input tokens and 16.4% less wall time than
+> baseline, while improving task checks from 26/27 to 27/27 and reducing tool
+> errors from two to zero. The project-context arm did not outperform
+> layout-only, reversing the impression from the first smoke run. I used an AI
+> coding assistant to implement the changes and automate trace collection, but
+> used the full case results to decide what actually improved.
 
 ### Problem → Action → Result
 
-**Problem.** The previous context format combined several purposes in one JSON
-message and duplicated some conversation material. Early comparisons also mixed
-layout changes with extra project information, different tool choices, and
-cold/warm cache conditions. A faster run alone could not identify the cause.
+**Problem.** The previous prompt combined several kinds of context in one JSON
+message and duplicated some conversation material. Early comparisons changed
+both layout and project context, making it difficult to tell which change helped.
+A favorable single run was insufficient evidence.
 
-**Action.** I separated the context into explicit messages, then used a three-arm
-benchmark to distinguish message organization from added project context. I
-examined provider requests and usage alongside durable run records, checked tool
-errors and output requirements, and expanded the smoke run to three repetitions
-rather than selecting its most favorable result.
+**Action.** I separated the context and compared three arms: the old layout,
+the revised layout without added project context, and the revised layout with
+project context. Each arm ran three conversations containing E1 review, E2
+recalculation and E3 variance explanation. I captured actual provider usage,
+execution time, tool errors and checks of the requested outputs.
 
-**Result.** All **27 turns completed across the experiment**, with nine turns per
-arm. Layout-only reduced aggregate input by **200,920 tokens** and summed wall
-time by **145.0 seconds** versus baseline. The project-context arm used more
-input and wall time than layout-only. I treated that negative result as a design
-constraint rather than claiming that more context was automatically better.
+**Result. Layout-only improved measured efficiency and task outcomes in this
+benchmark.** Across nine turns per arm:
 
-### Technical deep dive
+| Measure | Baseline | Layout-only | Improvement |
+| --- | ---: | ---: | --- |
+| Input tokens | 1,150,709 | 949,789 | **200,920 fewer; 17.5% reduction** |
+| Output tokens | 50,261 | 42,201 | **16.0% reduction** |
+| Summed run wall time | 882.2 s | 737.2 s | **145.0 s less; 16.4% reduction** |
+| Provider calls | 83 | 72 | **11 fewer calls** |
+| Tool errors | 2 | 0 | **No tool errors observed in the layout arm** |
+| Task quality checks | 26/27 | 27/27 | **All recorded task checks passed** |
 
-#### What changed
+Input and wall-time totals were lower in all three layout repetitions. The
+checks covered formula/payment review, requested output files, revised totals,
+variance and prior-workbook handling.
 
-The old layout placed assignment, conversation, documents and draft information
-inside one JSON context message. The revised layout separated project context,
-session memory, recent turns, the current assignment, and current state. It also
-reduced duplicated conversation content. Working state remained data rather
-than an additional source of system-level instructions.
+The added project-context arm used **981,793 input tokens and 803.5 seconds**:
+**3.4% more input and 9.0% more wall time than layout-only**, with one tool error
+and 27/27 task checks. This reversed the smoke-run impression that added project
+context was the best option. The practical conclusion was to distinguish the
+benefit of organization from the cost of additional context.
 
-Separating these responsibilities made the assembled input inspectable. It did
-not by itself establish faster execution, better caching, or better answers;
-those were separate measurement questions.
-
-#### How the comparison worked
-
-| Arm | Message layout | Added project context | Purpose |
-| --- | --- | --- | --- |
-| Baseline | Previous single-JSON layout | Off | Reference behavior |
-| Layout | Revised session-memory layout | Off | Examine organization separately |
-| Project | Revised session-memory layout | On | Examine the additional project context |
-
-Each arm had three conversations, each running E1 review, E2 recalculation, and
-E3 variance explanation. That is **3 arms × 3 repetitions × 3 turns = 27 turns**.
-Project documents were uploaded once per arm and reused across its repetitions.
-This was an Excel E1–E3 workflow comparison, not a universal legal-agent test or
-27 repetitions of one request.
-
-The collector recorded token categories, provider-call duration, run wall time,
-tool activity and deterministic quality checks. Provider time and wall time were
-kept distinct. Unexpected or unassigned captured calls required inspection rather
-than being silently attributed to an arm.
-
-#### Verified results
-
-These are arm totals across nine turns each. Wall time is the sum of run times,
-not the latency of one request. Input tokens include repeated context across
-provider calls, not unique source text.
-
-| Metric | Baseline | Layout | Project |
-| --- | ---: | ---: | ---: |
-| Provider calls | 83 | 72 | 74 |
-| Input tokens | 1,150,709 | 949,789 | 981,793 |
-| Output tokens | 50,261 | 42,201 | 47,249 |
-| Cached-input ratio | 69.2% | 69.3% | 70.6% |
-| Summed provider time | 833.0 s | 695.3 s | 762.2 s |
-| Summed run wall time | 882.2 s | 737.2 s | 803.5 s |
-| Tool errors | 2 | 0 | 1 |
-| Deterministic quality checks | 26/27 | 27/27 | 27/27 |
-
-From the aggregate totals, layout versus baseline used **17.5% fewer input
-tokens**, **16.0% fewer output tokens**, and **16.4% less wall time**. It also made
-11 fewer provider calls. Input and wall-time totals were lower in each of the
-three layout repetitions, although the third repetition had a substantially
-larger difference.
-
-Project versus layout used **3.4% more input tokens** and **9.0% more wall time**.
-That does not establish that project summaries are generally unhelpful. It means
-this additional context did not improve these recorded totals for this workload.
-
-**Turns and checks are different denominators.** Each repetition had two E1
-checks, three E2 checks, and four E3 checks. Three repetitions therefore produced
-27 checks per arm. The layout arm passed 27/27 checks over nine turns; it did not
-run 27 turns by itself. The checks covered such requirements as formula/payment
-review, output files, revised totals, variance, and prior-workbook handling.
-They were not a blinded assessment of every statement's correctness.
-
-#### Decisions and limits
-
-The smoke run favored added project context; the complete repetitions reversed
-that conclusion. I used the fuller evidence as the result and retained the smoke
-run as the pilot. I did not use either as proof of statistical significance.
-
-Cache ratios were broadly similar, so I did not attribute the improvement to
-increased cache hits. Exact monetary savings were not calculated because the
-record did not include a provider price table. Three repetitions and one Excel
-workflow do not establish a universal speedup, production savings, or benefits
-across legal workloads. More repetitions, order/cache controls, additional tasks
-and blinded semantic review would strengthen the evaluation.
+**Benchmark scope:** 27 completed turns overall, nine per arm. The 27 quality
+checks per arm are a separate denominator: each repetition had two E1 checks,
+three E2 checks and four E3 checks. Wall time is summed across turns, not the
+latency of a single request. Cache ratios were broadly unchanged at 69.2%, 69.3%
+and 70.6% for baseline, layout and project respectively.
 
 ### How AI coding helped
 
-I used an AI coding assistant to work through the context assembly, implement
-changes, and develop the capture and comparison tooling. The valuable use of AI
-was the feedback loop between repository inspection, code, real execution and
-measured evidence—not simply asking it to rewrite a prompt.
+I used the coding assistant to inspect context assembly, implement the variants,
+and automate provider-trace collection and comparison. My role was to define the
+comparison, challenge the smoke-only conclusion, and require actual case outcomes
+rather than accepting the assistant's explanation as evidence.
 
-My role was to define the comparison, challenge the smoke-only conclusion,
-request complete results, and insist that quality, cache behavior and latency
-remain separate claims. The implementation and collector are reviewable; the
-assistant's explanation alone was not the evidence.
+### Remaining issues and next steps
+
+- Three repetitions of one Excel workflow do not establish statistical
+  significance or a universal improvement. Add repetitions, balance execution
+  order/cache conditions, and evaluate other workflows.
+- The task checks are not a blinded assessment of every generated statement.
+  Add semantic review before making broader quality claims.
+- Exact monetary savings were not measured. They require provider rates and
+  the correct treatment of cached input.
+- Added project context needs further investigation; these results do not show
+  that project summaries are generally unhelpful.
 
 ### Likely interview follow-ups
 
-**How did you separate the effects?** The layout arm omitted added project
-context, while the project arm enabled it. This gave a more informative
-comparison than changing both at once, though a small experiment still has
-variance and shared cache conditions to consider.
+**What changed your decision?** The fuller repetitions reversed the smoke-run
+conclusion about project context. I retained that negative result instead of
+selecting the most favorable run.
 
-**Why not report cost savings?** Token categories are available, but billing
-requires the appropriate per-model rates and cached-input treatment. Fewer tokens
-are an efficiency result; they are not an exact dollar amount.
-
-**What did you learn from the unsuccessful arm?** More context can add work
-without improving decisions. I would investigate relevance and selection before
-making it a default, rather than defending the original hypothesis.
-
-**What would you do next?** Increase repetitions, balance execution order, add
-blinded quality review, and repeat on other workflows. Inspect per-turn and paired
-differences rather than relying only on arm totals.
+**What improved most clearly?** The layout arm reduced token use and summed wall
+time while meeting all recorded task checks. I would quote those measured
+results, not claim a general cost or accuracy improvement.
 
 ### Evidence
 
-Tracked, available in a normal checkout:
+Tracked:
 
 - [Benchmark design and operation](../tests/live/prompt-layout/README.md)
 - [Benchmark collector](../tests/live/prompt-layout/collect.py)
-- [Agent harness documentation](agent-harness.md)
-- Implementation history: `7a12185` (compact conversation/document context),
-  `c8cc20e` (context organization), `b1d398f` (paired benchmark), and `fb2924d`
-  (benchmark record). These identify history, not a guarantee that raw results
-  are included in the Git tree.
+- Implementation history: `7a12185`, `c8cc20e`, `b1d398f`, `fb2924d`.
 
-Local evidence, intentionally ignored and unavailable in a normal Git checkout:
+Local evidence, ignored and unavailable in a normal Git checkout:
 
 - `artifacts/prompt-comparison-20261126/FULL-RESULTS.md`
-- `artifacts/prompt-comparison-20261126/README.md` — earlier observations and
-  interview discussion; use the full results above rather than smoke-only totals.
 - `artifacts/prompt-layout-prompt-layout-smoke-20261127-002707/report-full/README.md`
   and its companion CSV files. Despite the directory name, `report-full` contains
-  the three-repetition results.
+  the three-repetition results, not just the smoke run.
 
 ## 2. Traceable document retrieval and extraction
 
-Recorded: November 28, 2026. Useful for questions about debugging AI systems,
-reliability, tool contracts, working with generated code, and engineering judgment.
+Recorded: November 28, 2026.
 
 ### Short interview answer
 
-> I investigated an agent that needed to review five specific document
-> paragraphs. The difficulty was that extracted text and indexed document
-> locations were being treated as if they were the same capability. I introduced
-> structured retrieval requests, explicit location capabilities, and outcomes
-> that distinguish an unresolved location from an unsuccessful search. I then
-> captured the actual tool arguments, results, and next model inputs to verify
-> the handoff. In a bounded repeat, all five requested passages were read and
-> all three completed tool observations reached the next model call unchanged.
-> The full backend suite passed 1,066 tests. The AI coding assistant helped with
-> implementation, tests, and tracing, but I also inspected the extraction code
-> generated by the running agent. Some instructions were followed inconsistently,
-> so I kept safeguards explicitly advisory and did not claim that passing this
-> positive case proved general extraction reliability.
+> I investigated a document agent that needed to review five specific
+> paragraphs. Numeric searches returned unrelated headers and citations, while
+> complete text extraction did not mean paragraph locations were indexed. I
+> introduced structured requests and explicit source capabilities, then used
+> live traces to inspect the agent's recovery and verify exactly what reached
+> the next model call. In the final bounded repeat, the agent read all five
+> requested passages using a 5,750-character source response, compared with
+> 30,959 characters in the older run. The generated extraction code also became
+> more explicit about multiple matches and uncertain boundaries. The clear
+> improvements were more focused source delivery and observable recovery—not
+> proven end-to-end speed or legal accuracy. AI coding helped me implement and
+> inspect the system, while repeated case runs exposed what still needed work.
 
 ### Problem → Action → Result
 
-**Problem.** Earlier search requests mixed paragraph numbers with topical words.
-Lexical search could match those numbers in headers and citations. A PDF could
-have complete extracted text but no native numbered-paragraph index. Meanwhile,
-a successful tool call could still leave the requested information unavailable.
-It was necessary to determine whether the failure was retrieval, missing source
-structure, tool-result delivery, or later authority identification.
+**Problem.** Earlier searches mixed paragraph numbers with topical words, so
+numbers in headers and citations could match. A source could have complete text
+but no native paragraph index. Generated extraction code could select the first
+match, omit missing targets or assume the document's end was a valid boundary.
+A final answer alone did not reveal which stage was responsible.
 
-**Action.** I improved request structure, exposed what each accepted preparation
-could actually resolve, and preserved original source coordinates. I asked for
-exact provider-input captures instead of relying on final answers or log summaries.
-The controller could use search, reading, or generated Python as appropriate;
-there was no mandatory retry sequence. I also strengthened query and extraction
-guidance after examining actual generated code.
+**Action.** I introduced structured retrieval requests and source-location
+capabilities, kept original-text positions traceable, and improved guidance for
+search and Python-based recovery. I captured actual tool arguments, results and
+next model inputs. The controller remained free to choose search, reading or
+Python rather than follow a fixed sequence.
 
-**Result.** In the final bounded repeat, all five requested paragraph intervals
-were source-exact and covered by the subsequent original-range read. All **3/3
-completed tool observations followed by another controller call** arrived there
-byte-for-byte. The full offline backend suite passed **1,066 tests, with 20
-skipped**. That is the total suite result, not the number of tests added for this
-change. Source delivery was verified; a completed legal audit was not.
+**Result. The live case showed more focused source delivery, successful recovery
+for the requested passages, and more explicit extraction outcomes.**
 
-### Technical deep dive
+| Aspect | Earlier behavior | Observed improvement |
+| --- | --- | --- |
+| Source delivery | November 24 first read returned 30,959 characters | Final repeat returned **5,750 characters**, with **all five requested paragraph intervals included** |
+| Missing location index | Paragraph requests could not be resolved from the PDF's native metadata | The controller received explicit capability information and recovered through source inspection/Python |
+| Generated extraction | Earlier code selected the first match and could omit missing targets | Final script collected all matches and returned an entry for every target; missing labels would appear as an empty list |
+| Ending boundary | Earlier code could extend to EOF when the next label was absent | Final script returned a boundary flag and a bounded fallback |
+| Source and handoff verification | Final answers alone could not establish what was read or passed onward | **5/5 requested intervals matched the saved source exactly; 3/3 completed tool observations reached the next controller input byte-for-byte** |
 
-#### Locate the failure before changing the workflow
+The final opening inspected PDF pages as hints, located the target labels with
+Python, read four source ranges covering the five paragraphs, and requested
+authority lookup. It was then intentionally stopped. Some returned text still
+included a following heading or page header.
 
-I separated five facts: the tool executed, the location resolved, matching
-evidence was found, the evidence was delivered, and the requested review was
-completed. None automatically proves the next.
-
-For example, an unresolved PDF paragraph label is not evidence that the paragraph
-is absent. Similarly, later citation-identification failures do not prove that
-`read_sources` omitted the paragraph. Reading an external authority also does
-not repair an unsuccessful mapping of a citation to its original occurrence.
-
-#### Make source capabilities explicit
-
-Document cards expose which saved structures support physical pages, encoded
-page labels, numbered paragraphs, headings, blocks and native tables. Availability
-is tied to the accepted preparation version and is separate from text-extraction
-coverage. Historical preparations can be inspected without rewriting their saved
-records. An available index does not guarantee that a particular label is unique.
-
-Structured requests separate information needs, alternative expressions, phrases
-and locations. Restrictions do not silently widen when resolution fails. The
-LLM supplies intent; Python calculates original-text positions. Those offsets
-are zero-based character positions with an exclusive end, not byte positions or
-numbers guessed by the model.
-
-The retrieval design also preserves match attribution, bounded delivery and
-stable continuation. Multiple requests can refer to shared excerpts without
-repeating their text or claiming they matched every sentence in the excerpt.
-
-#### Inspect the controller's generated code
-
-In the live opening, the controller—not another model inside the search
-tool—generated the Python extraction code. It had access to full canonical text,
-not just the returned search snippets.
-
-Early code selected the first matching label, skipped missing labels, and could
-read to the document's end when the expected next label was absent. Guidance
-was extended to cover duplicate candidates, explicit missing-target outcomes,
-uncertain boundaries, bounded previews and preservation of UTF-8 text and line
-endings. CRLF translation matters because changing line endings changes offsets.
-
-A later repeat returned an entry for each requested target, collected all matching
-labels, used `newline=''`, and returned a flag indicating whether the next label
-was found. A missing label would appear as an empty match list. Those are observed
-properties of that script, not proof that every future model decision will comply.
-The positive-case PDF did not exercise missing or duplicate labels. Finding the
-next numeric label also does not independently establish semantic paragraph
-identity; a range can include a following heading or page header.
-
-The chosen scope was guidance and tests, not a new runtime validator or universal
-paragraph regex. Original text, authorization and version checks remained the
-basis for subsequent source reads.
-
-#### Validate the handoff and distinguish evidence from inference
-
-I compared saved tool-result strings with the immediate next provider request,
-including the original function-call reference. This ruled out a missing or
-summarized-away observation for the checked steps. It did not prove that the model
-interpreted the observation correctly.
-
-The final repeat's first operation inspected two PDF pages as hints, then used
-Python to locate all five targets and read four source ranges. The read returned
-5,750 characters. This is a delivery measurement, not a quality score. Other
-openings returned different amounts of surrounding context.
-
-One earlier capability-aware opening increased the first four controller input
-counts from 46,704 to 68,028 because numeric queries returned noisy evidence.
-That counterexample is why I did not present the retrieval work as an efficiency
-win. Ordinary noise is acceptable when the agent can recover; excessive noise,
-missing information and false completeness require different responses.
-
-The bounded repeat was intentionally stopped after source reading and the next
-controller decision. It therefore could not establish final authority coverage,
-final-output quality, or whether unresolved findings would eventually be handled
-correctly. Separate mocked-controller tests verified delivery of uncertain
-outcomes and Unicode/CRLF offsets, not model intelligence or generated-code safety.
+**Benchmark limits:** the November 24 and final reads used different preparations
+and controller paths, so their character counts demonstrate a narrower read,
+not an isolated performance comparison. Earlier runs also obtained the requested
+text; this is not evidence of a recall improvement from zero to five paragraphs.
+One intermediate opening increased the first four controller input counts from
+**46,704 to 68,028** because of noisy numeric matches. Smaller source responses
+therefore did not establish lower overall token use or faster completion.
 
 ### How AI coding helped
 
-I used the coding assistant to inspect the implementation, change tool contracts,
-write regression checks, capture real provider traffic, and compare actual
-requests and results. I also used it to inspect code generated by the application
-controller. These were distinct roles: the coding assistant changed the harness;
-the runtime controller chose tools and generated extraction code during evaluation.
+I used the coding assistant to inspect tool contracts, implement changes,
+automate live captures and compare exact inputs and outputs. I also had it
+inspect Python generated by the application's controller. These are distinct
+roles: the coding assistant changed the harness; the runtime controller chose
+actions during the case evaluation. I directed the investigation and required
+observed behavior before accepting claims of improvement.
 
-My decisions were to preserve source meaning, avoid a rigid retrieval workflow,
-keep Python available, and require concrete evidence before accepting a claimed
-fix. Repeated live openings exposed inconsistent behavior that a single polished
-example would have hidden. I kept those limitations in the result rather than
-reporting the assistant's proposed safeguards as guaranteed behavior.
+### Remaining issues and next steps
+
+- **Native paragraph lookup remains unavailable for this PDF.** Recovery worked;
+  a general paragraph parser was not added.
+- **Numeric queries can still be noisy.** Phrase matching and direct inspection
+  remain available choices, not guaranteed model behavior.
+- **Generated-code safeguards remain advisory.** Different runs followed them
+  inconsistently. The final positive case did not exercise missing or duplicate
+  labels. Finding the next number does not prove a semantic paragraph boundary.
+- **Authority-identification failures remain a separate issue.** Earlier case
+  runs reported unmapped citation occurrences; successful source reading does
+  not repair them. The bounded repeat did not evaluate their eventual resolution
+  or final legal-review quality.
+- **Initial context had an inconsistency in the repeat:** the project-context
+  envelope said empty while an accepted document card was present. Investigate
+  project-summary readiness and status consistency separately.
+- Add live cases with missing targets, repeated labels and uncertain boundaries,
+  then run a full review to evaluate recovery and truthful final disclosure.
 
 ### Likely interview follow-ups
 
-**Why not force every request through exact matching?** Topic questions need
-lexical alternatives, while labels and quotations may benefit from phrase
-matching. Direct reading or Python inspection can be more appropriate. A fixed
-sequence adds work without necessarily addressing the actual gap.
+**Did you solve arbitrary document extraction?** No. I improved capability
+awareness, observed recovery and source traceability. The successful repeat had
+unique labels and the expected next labels; broader cases remain to be evaluated.
 
-**Did the code solve arbitrary paragraph extraction?** No. The observed labels
-were unique and the expected next labels existed. General documents can contain
-repeated headings, different numbering and unclear boundaries. The runtime did
-not acquire a semantic paragraph validator.
-
-**What did the passing tests establish?** Regression behavior, source/version
-handling and data flow. Model doubles can preserve a missing-target outcome but
-cannot show that a real model will generate it. The live trace supplied separate,
-limited behavioral evidence.
-
-**Why allow any noise?** Clean retrieval is not an end in itself. I would judge
-whether the requested evidence is present, whether the controller recognizes gaps,
-and how much context and time recovery consumes. A completed search is not proof
-of complete reading, and no fixed noise percentage answers that question.
-
-**What remains?** Broader document evaluations, negative-case model tests and
-separate work on citation-identification failures. Changes to ranking, full-read
-orchestration or runtime validation need their own evidence and scope decisions.
+**Why accept any search noise?** The goal is to obtain the requested evidence and
+recognize gaps. I would measure recovery quality and its context/time cost rather
+than impose a universal noise threshold.
 
 ### Evidence
 
-Tracked, available in a normal checkout:
+Tracked:
 
 - [Source capabilities and follow-up guidance](agent-harness.md#source-location-capabilities-and-follow-up-decisions)
 - [Scoped retrieval implementation](../backend/util/scoped_retrieval.py)
 - [Source capability implementation](../backend/util/source_capabilities.py)
-- [Capability regression checks](../tests/test_source_capabilities.py)
-- [Extraction follow-up/data-flow checks](../tests/test_locator_followup.py)
-- Implementation history: `170c4a8` (source structure), `5814f4e` (structured
-  retrieval), `f1e396a` (capabilities and follow-up guidance).
+- Implementation history: `170c4a8`, `5814f4e`, `f1e396a`.
 
-Local evidence, intentionally ignored and unavailable in a normal Git checkout:
+Local case evidence, ignored and unavailable in a normal Git checkout:
 
 - `artifacts/step-traces/20261128-221611-scoped-retrieval-s1/COMPARISON.md`
 - `artifacts/step-traces/20261128-224916-location-followup-s1/REPORT.md`
 - `artifacts/step-traces/20261128-232402-locator-extraction-s1/REPORT.md`
-- `artifacts/step-traces/20261128-232402-locator-extraction-s1/offline-suite.log`
 - `artifacts/step-traces/20261128-233559-locator-repeat-s1/REPORT.md` and
   `source-coverage-check.json` in the same directory.
 
-The raw traces and source materials remain local. The aggregate results and
-technical explanation above are the shareable record; the evidence paths do not
-promise that the raw files are published with this repository.
-
 ## Template for future entries
 
-### Title, date and interview theme
+### Title and date
 
-Name the concrete problem or improvement. Identify whether the work is proposed,
-implemented, tested offline, evaluated live, or deployed; do not conflate them.
+Name the concrete improvement and the case benchmark used to assess it.
 
 ### Short interview answer
 
-Write one spoken paragraph: problem, my decisions and actions, measured result,
-and one useful lesson. Distinguish AI-assisted implementation from my own role.
+One spoken paragraph: problem, my actions and decisions, what improved in the
+case benchmark, and one useful lesson. Identify the role of AI coding honestly.
 
 ### Problem → Action → Result
 
-- **Problem:** actual versus expected behavior, impact and initial uncertainty.
-- **Action:** investigation, alternatives, decisions and implementation.
-- **Result:** verified outcome, baseline, denominator and limits. If a hypothesis
-  failed or no improvement was measured, say so.
-
-### Technical deep dive
-
-Explain root cause, architecture or interface changes, tradeoffs, failure modes,
-validation design and remaining work. Separate measured facts from explanations
-that remain hypotheses.
+- **Problem:** actual versus expected behavior and why it mattered.
+- **Action:** investigation, decisions and implementation, without a technical
+  deep dive.
+- **Result:** what improved, with before/after case measurements, scope and
+  denominators. Keep unsuccessful hypotheses and mixed outcomes visible.
 
 ### How AI coding helped
 
-Record specific assistant tasks, how I checked its output, what I rejected or
-corrected, and which decisions I owned. Do not invent development-time savings.
+Describe specific assistant tasks, how I checked its output, and which decisions
+I owned. Do not invent development-time savings.
+
+### Remaining issues and next steps
+
+Briefly record important unresolved logic defects, unverified behavior and the
+next case evaluation needed. Distinguish a proposed improvement from a verified fix.
 
 ### Likely interview follow-ups
 
-Prepare answers about alternatives, measurement validity, failures, operational
-constraints and the next experiment.
+Prepare concise answers about alternatives, measurement validity and limitations.
 
 ### Evidence
 
-List tracked code/docs, relevant commits and dated measurement sources. Mark
-ignored reports as local-only. Keep enough aggregate context in this document
-for a reader without those files; exclude private source content and credentials.
+List case-benchmark reports, tracked code/docs and relevant commits. Mark ignored
+reports as local-only. Exclude private source content and credentials.
