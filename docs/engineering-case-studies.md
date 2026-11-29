@@ -5,12 +5,14 @@ entry includes a short spoken answer, Problem → Action → Result, how AI codi
 helped, and a brief record of unresolved issues or next steps.
 
 First-person answers describe work I directed and developed with an AI coding
-assistant. Results come from the recorded case benchmarks and live evaluations;
-they are not production-wide guarantees. Raw logs and private source documents
+assistant. Quantified results come from recorded case benchmarks and live evaluations.
+Engineering decisions are also supported by code review, traces and the
+investigation workflow; they are not production-wide guarantees. Raw logs and private source documents
 remain local.
 
 - [Prompt organization and experimental evaluation](#1-prompt-organization-and-experimental-evaluation)
 - [Traceable document retrieval and extraction](#2-traceable-document-retrieval-and-extraction)
+- [Agent engineering interview notes](#agent-engineering-interview-notes)
 - [Template for future entries](#template-for-future-entries)
 
 ## 1. Prompt organization and experimental evaluation
@@ -227,27 +229,58 @@ Local case evidence, ignored and unavailable in a normal Git checkout:
 - `artifacts/step-traces/20261128-233559-locator-repeat-s1/REPORT.md` and
   `source-coverage-check.json` in the same directory.
 
+## Agent engineering interview notes
+
+These are broader engineering capabilities demonstrated by the work above, not
+additional benchmark wins or a claim to have covered every job requirement.
+
+| Area | What to explain in an interview |
+| --- | --- |
+| Evaluation design | Separate task completion, answer quality, retrieval coverage, tool errors, latency and token use. Compare alternatives on the same workload, repeat runs, inspect failures, and retain negative results. The project-context arm reversing its smoke-run result is a concrete example. |
+| Debugging agent failures | Reconstruct the actual sequence: assignment → model arguments → tool execution → result → next model input. Compare actual and expected behavior at each boundary. Byte-for-byte handoff checks distinguish missing observations from poor model interpretation. |
+| Finding the right root cause | Distinguish a missing location index, weak query, incomplete excerpt, failed citation mapping and incorrect completion claim. Fix the responsible layer instead of repeatedly changing the prompt for every symptom. |
+| Tool and controller design | Keep authorization and argument validation deterministic; let the controller choose useful next actions. Use structured inputs, explicit failure outcomes and continuation rather than a fixed search/read/retry pipeline. Explain why guidance is not runtime enforcement. |
+| Retrieval and evidence | Preserve original text, source versions and positions. Distinguish lexical relevance, phrase occurrence, location identity and substantive support. Smaller excerpts and more search hits are not automatically better evidence. |
+| Context and efficiency | Separate stable instructions, memory, recent turns and current state. Measure whole-run work as well as first-call size; more context, better cache ratios or fewer source characters do not guarantee lower cost. |
+| Supervising AI-generated code | Inspect assumptions and error paths, not just successful execution. Check duplicate/missing targets, uncertain boundaries and offset preservation. Distinguish the coding assistant implementing the harness from the application controller generating code at runtime. |
+| Operational reliability | Preserve accepted source scope, version checks, durable SQL state, lease fencing and cancellation while changing behavior. Bounded evaluations and restoration of owned services demonstrate controlled experimentation, not production-scale deployment experience. |
+
+**Short debugging answer:** “I first identify whether the failure is in the
+model's decision, the tool contract, source access, execution, or the next input.
+I inspect actual payloads and original evidence, formulate a specific hypothesis,
+and rerun the relevant case. I report what the trace proves and keep remaining
+uncertainty explicit.”
+
+**Still to develop or demonstrate:** broader task and document coverage, blinded
+semantic evaluation, adversarial-document evaluations, and production monitoring.
+Do not present these as completed capabilities merely because the design allows
+for them.
+
 ## Template for future entries
 
 ### Title and date
 
-Name the concrete improvement and the case benchmark used to assess it.
+Name the concrete problem, decision or improvement, and the evidence used to
+assess it: a case benchmark, diagnostic trace, design comparison or code review.
 
 ### Short interview answer
 
 One spoken paragraph: problem, my actions and decisions, what improved in the
-case benchmark, and one useful lesson. Identify the role of AI coding honestly.
+case or investigation, and one useful lesson. Identify the role of AI coding honestly.
 
 ### Problem → Action → Result
 
 - **Problem:** actual versus expected behavior and why it mattered.
 - **Action:** investigation, decisions and implementation, without a technical
   deep dive.
-- **Result:** what improved, with before/after case measurements, scope and
-  denominators. Keep unsuccessful hypotheses and mixed outcomes visible.
+- **Result:** what improved or became understood. Use before/after case
+  measurements when available; otherwise state the supported engineering outcome
+  without inventing a number. Keep scope, unsuccessful hypotheses and remaining
+  uncertainty visible.
 
-### How AI coding helped
+### Engineering judgment and AI coding
 
+Identify the evaluation, debugging, design or reliability skills involved.
 Describe specific assistant tasks, how I checked its output, and which decisions
 I owned. Do not invent development-time savings.
 
