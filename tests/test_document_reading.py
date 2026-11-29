@@ -1,0 +1,290 @@
+"""Purpose-driven reading against real SQL; provider decisions are offline doubles."""
+import copy
+import json
+import uuid
+
+import pytest
+from flask import current_app
+
+from backend.ai import agent_tools, base
+from backend.ai.token_budget import estimate_text_tokens
+from backend.database import db
+from backend.models import AgentArtifact, UploadedFiles
+from backend.util import document_reading as reading
+from tests.test_agent_controller import agent, call, tick, last_result
+from tests.test_agent_spreadsheets import add_input
+from tests.test_document_preparation import app
+from tests.test_agent_context import context_row
+
+
+def execute(row, monkeypatch, name, args):
+    monkeypatch.setattr(base, 'responses_completion', lambda request: call(name, args, call_id=str(uuid.uuid4())))
+    assert tick(row) == {'continued': True}
+    assert tick(row) == {'continued': True}
+    return last_result(row)
+
+
+def start(uid, mode='full', ranges=None):
+    return {'action': 'start', 'reading_id': None, 'purpose': 'Compare findings with source-linked notes.',
+            'documents': [{'file_id': uid, 'purpose': 'Comparison evidence', 'coverage': mode, 'ranges': ranges or []}],
+            'continuation_id': None}
+
+
+def follow(rid, cursor=None):
+    return {'action': 'continue' if cursor else 'status', 'reading_id': rid, 'documents': [],
+            'purpose': None, 'continuation_id': cursor}
+
+
+def saved(uid):
+    return json.loads(db.session.get(AgentArtifact, uid).content_json)
+
+
+def note(rid, ref, revision=0, prior=None):
+    return {'expected_revision': revision, 'brief': 'Comparison remains qualified; verify the disputed claim.',
+            'open_questions': ['Does the independent evidence support the claim?'], 'entries': [
+                {'note_id': prior, 'reading_id': rid, 'text': 'Reviewed the presented source; verification remains open.',
+                 'source_ranges': [ref], 'material_ids': []}]}
+
+
+def file_id(row):
+    return json.loads(row.data_json)['document_snapshot']['files'][0]['file_id']
+
+
+def test_presentation_notes_supersession_and_pinned_context(agent, monkeypatch):
+    first = execute(agent, monkeypatch, 'read_documents', start(file_id(agent)))
+    rid = first['reading_id']
+    assert first['kind'] == 'source'
+    assert first['progress']['documents'][0]['returned_ranges_count'] == 1
+    assert first['progress']['documents'][0]['presented_ranges_count'] == 0
+    assert first['blocks'][0]['start'] == 0
+    status = execute(agent, monkeypatch, 'read_documents', follow(rid))
+    assert status['documents'][0]['requested_text_presented'] is True
+    assert status['documents'][0]['llm_recorded_review_ranges_count'] == 0
+    ref = {k: first['references'][0][k] for k in ('file_id', 'prepared_artifact_id', 'start', 'end')}
+    update = execute(agent, monkeypatch, 'save_reading_notes', note(rid, ref))
+    assert update['revision'] == 1
+    original = copy.deepcopy(saved(update['entry_ids'][0]))
+    updated = execute(agent, monkeypatch, 'save_reading_notes', note(rid, ref, 1, update['entry_ids'][0]))
+    assert updated['revision'] == 2
+    assert saved(update['entry_ids'][0]) == original
+    assert saved(updated['artifact_id'])['parent_id'] == update['artifact_id']
+    assert reading.notes_context(agent)['revision'] == 2
+    context = reading.operation_context(agent)
+    assert context['documents'][0]['requested_text_presented'] is True
+    assert context['notes']['open_questions']
+    captured = []
+    monkeypatch.setattr(base, 'responses_completion', lambda request: (captured.append(request) or call('list_documents', {}, call_id=str(uuid.uuid4()))))
+    assert tick(agent) == {'continued': True}
+    assert '<reading_working_notes>' in json.dumps(captured[0]['input'])
+
+
+def test_bounded_unicode_pages_switching_and_stable_retry(agent, monkeypatch):
+    monkeypatch.setitem(current_app.config, 'DOCUMENT_READING_INPUT_TOKENS', 650)
+    other_uid = file_id(agent)
+    uid = add_input(agent, monkeypatch, 'long.txt', ('café 漢字 😀 evidence\n' * 180).encode())
+    args = start(uid)
+    args['documents'].append(start(other_uid)['documents'][0])
+    first = execute(agent, monkeypatch, 'read_documents', args)
+    assert 'reading_id' in first, first
+    rid = first['reading_id']
+    second_cursor = first['progress']['documents'][1]['next_continuation_id']
+    switched = execute(agent, monkeypatch, 'read_documents', follow(rid, second_cursor))
+    assert switched['references'][0]['file_id'] == other_uid
+    page = first
+    spans = []
+    canonical = UploadedFiles.query.filter_by(unique_id=uid).one().content
+    while True:
+        assert page['budget']['estimated_source_tokens'] <= 650
+        spans.append(page['displayed_range'])
+        span = page['displayed_range']
+        assert canonical[span['start']:span['end']] in page['text']
+        if not page['has_more']:
+            break
+        cursor = page['continuation_id']
+        page = execute(agent, monkeypatch, 'read_documents', follow(rid, cursor))
+        replay = execute(agent, monkeypatch, 'read_documents', follow(rid, cursor))
+        assert replay == page
+        assert len(spans) < 50
+    assert spans[0]['start'] == 0
+    assert all(a['end'] == b['start'] for a, b in zip(spans, spans[1:]))
+    assert spans[-1]['end'] == first['progress']['documents'][0]['characters']
+    status = execute(agent, monkeypatch, 'read_documents', follow(rid))
+    assert all(d['requested_text_presented'] for d in status['documents'])
+
+
+def test_selective_explicit_ranges_and_existing_reads_contribute(agent, monkeypatch):
+    uid = file_id(agent)
+    result = execute(agent, monkeypatch, 'read_documents', start(uid, 'selective', [{'start': 2, 'end': 8}, {'start': 12, 'end': 16}]))
+    assert result['kind'] == 'reading_report'
+    rid = result['reading_id']
+    first = execute(agent, monkeypatch, 'read_documents', follow(rid, result['documents'][0]['next_continuation_id']))
+    assert first['displayed_range'] == {'start': 2, 'end': 8}
+    second = execute(agent, monkeypatch, 'read_documents', follow(rid, first['continuation_id']))
+    assert second['displayed_range'] == {'start': 12, 'end': 16}
+    status = execute(agent, monkeypatch, 'read_documents', follow(rid))
+    assert status['documents'][0]['requested_text_presented'] is True
+    discovery = execute(agent, monkeypatch, 'read_documents', start(uid, 'selective'))
+    assert discovery['documents'][0]['requested_text_presented'] is None
+    execute(agent, monkeypatch, 'read_sources', {'artifact_id': None, 'ranges': [{'file_id': uid, 'start': 0, 'end': 2}], 'start': 0, 'end': None})
+    status = execute(agent, monkeypatch, 'read_documents', follow(discovery['reading_id']))
+    detail = saved(status['report_artifact_id'])
+    assert detail['documents'][0]['presented_ranges'][0]['start'] == 0
+    assert status['documents'][0]['requested_text_presented'] is None
+
+
+def test_revision_budget_and_unseen_range_rejections_save_nothing(agent, monkeypatch):
+    uid = file_id(agent)
+    result = execute(agent, monkeypatch, 'read_documents', start(uid, 'selective'))
+    version = result['documents'][0]['prepared_artifact_id']
+    args = note(result['reading_id'], {'file_id': uid, 'prepared_artifact_id': version, 'start': 0, 'end': 2})
+    rejected = execute(agent, monkeypatch, 'save_reading_notes', args)
+    assert 'error' in rejected
+    assert reading.latest_notes(agent)[0] is None
+    args['entries'] = []
+    args['brief'] = 'oversized ' * 1000
+    monkeypatch.setitem(current_app.config, 'READING_NOTES_BRIEF_TOKENS', 200)
+    assert 'error' in execute(agent, monkeypatch, 'save_reading_notes', args)
+    assert reading.latest_notes(agent)[0] is None
+    args['brief'] = 'Still not reviewed.'
+    good = execute(agent, monkeypatch, 'save_reading_notes', args)
+    assert good['revision'] == 1
+    assert 'error' in execute(agent, monkeypatch, 'save_reading_notes', args)
+    assert reading.latest_notes(agent)[1]['revision'] == 1
+
+
+@pytest.mark.parametrize('change', [
+    {'action': 'continue'}, {'continuation_id': 'mixed'}, {'documents': []},
+    {'purpose': ' '}, {'action': 'status', 'documents': [], 'purpose': None, 'reading_id': 'r', 'continuation_id': ''},
+])
+def test_invalid_modes(change):
+    args = start('file') | change
+    with pytest.raises(ValueError):
+        agent_tools.arguments('read_documents', args)
+
+
+def test_new_tools_have_strict_provider_schemas():
+    def check(node):
+        if isinstance(node, dict):
+            if node.get('type') == 'object':
+                assert node['additionalProperties'] is False
+                assert set(node['required']) == set(node['properties'])
+            for value in node.values():
+                check(value)
+        elif isinstance(node, list):
+            for value in node:
+                check(value)
+    for tool in agent_tools.definitions():
+        if tool['name'] in {'read_documents', 'save_reading_notes'}:
+            check(tool['parameters'])
+
+
+def test_working_notes_survive_forced_compaction_without_crediting_hidden_text(context_row, monkeypatch):
+    from backend.ai import token_budget
+    from tests.test_agent_context import add_group, summary_provider, small_context_window, prepare, request_for, checkpoint
+    row = context_row
+    first = execute(row, monkeypatch, 'read_documents', start(file_id(row), 'selective'))
+    args = note(first['reading_id'], {})
+    args['entries'] = []
+    saved_notes = execute(row, monkeypatch, 'save_reading_notes', args)
+    head_before = db.session.get(AgentArtifact, saved_notes['artifact_id']).content_json
+    # Original text returned but never presented to a successful controller call.
+    doc = first['documents'][0]
+    ref = {k: doc[k] for k in ('file_id', 'prepared_artifact_id')} | {'start': 0, 'end': 2}
+    _, tools = add_group(row, [{'kind': 'source', 'text': 'large unread source ' * 16000, 'references': [ref]}])
+    tools[0].summary_json = json.dumps({'source_references': [ref]})
+    db.session.commit()
+    summary_provider(monkeypatch, 'Reading notes are saved; the outstanding claim still needs verification.')
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6-luna', small_context_window(row, headroom=5000))
+    request = {**request_for(row), 'model': 'gpt-6-luna'}
+    request.pop('max_output_tokens')
+    items = prepare(row, request)
+    assert checkpoint(row)
+    assert '<reading_working_notes>' in json.dumps(items)
+    assert args['brief'] in json.dumps(items)
+    assert db.session.get(AgentArtifact, saved_notes['artifact_id']).content_json == head_before
+    assert reading.presented_calls(row, items) == []
+    assert reading.coverage_events(row)[1] == {}
+
+
+def test_cursor_session_authorization_and_partial_completion(agent, monkeypatch):
+    first = execute(agent, monkeypatch, 'read_documents', start(file_id(agent), 'selective'))
+    second = execute(agent, monkeypatch, 'read_documents', start(file_id(agent), 'selective'))
+    wrong = follow(second['reading_id'], first['documents'][0]['next_continuation_id'])
+    result = execute(agent, monkeypatch, 'read_documents', wrong)
+    assert result['error'] and 'another reading session' in result['message']
+    unknown = execute(agent, monkeypatch, 'read_documents', follow(str(uuid.uuid4())))
+    assert unknown['error']
+    snapshot = json.loads(agent.data_json)['document_snapshot']
+    text = reading.completion_text(agent, snapshot)
+    assert 'no full-document coverage claimed' in text
+    full = execute(agent, monkeypatch, 'read_documents', start(file_id(agent)))
+    # The tool has returned text, but no subsequent controller call has consumed it.
+    assert 'remains unpresented' in reading.completion_text(agent, snapshot)
+    source_session = db.session.get(AgentArtifact, full['reading_id'])
+    stale = json.loads(source_session.content_json)
+    stale['documents'][0]['prepared_artifact_id'] = 'stale'
+    source_session.content_json = json.dumps(stale)
+    db.session.commit()
+    with pytest.raises(Exception, match='version changed'):
+        reading.completion_text(agent, snapshot)
+
+
+def test_notes_and_scope_reach_analysis_and_writer_without_becoming_evidence(agent, monkeypatch):
+    from backend.util import document_drafts
+    first = execute(agent, monkeypatch, 'read_documents', start(file_id(agent)))
+    args = note(first['reading_id'], {})
+    args['entries'] = []
+    execute(agent, monkeypatch, 'save_reading_notes', args)
+    prompts = []
+    monkeypatch.setattr(base, 'chat_completion', lambda prompt, **kw: (prompts.append(prompt) or 'Qualified comparison.'))
+    execute(agent, monkeypatch, 'analyze_material', {'instructions': 'Compare source support.',
+        'material_ids': [first['artifact_id']], 'material_uses': []})
+    assert args['brief'] in prompts[0]
+    assert 'requested_text_presented' in prompts[0]
+    assert 'not independent evidence' in prompts[0]
+    assert first['artifact_id'] in prompts[0]
+    writers = []
+    monkeypatch.setattr(document_drafts, 'write_document', lambda **kw: (writers.append(kw) or
+        document_drafts.MarkdownDraftResult(title='Correction', markdown='Qualified correction.', update_court_format=False)))
+    execute(agent, monkeypatch, 'create_draft', {'instructions': 'Draft a correction for the identified issue.',
+        'material_ids': [first['artifact_id']], 'material_uses': []})
+    assert args['brief'] in writers[0]['instructions']
+    assert writers[0]['materials'][0]['kind'] == 'source'
+    assert len(writers[0]['materials']) == 1
+
+
+def test_metadata_heavy_report_preserves_full_scope_and_gap_disclosure(agent, monkeypatch):
+    uid = file_id(agent)
+    monkeypatch.setitem(current_app.config, 'READING_NOTES_BRIEF_TOKENS', 200)
+    args = start(uid, 'selective')
+    args['documents'][0]['purpose'] = 'Important qualification. ' * 500
+    result = execute(agent, monkeypatch, 'read_documents', args)
+    assert result['documents_omitted'] == 1
+    assert estimate_text_tokens(result) <= 200
+    full = saved(result['report_artifact_id'])
+    assert full['documents'][0]['purpose'] == args['documents'][0]['purpose']
+    artifact = db.session.get(AgentArtifact, result['reading_id'])
+    session = saved(result['reading_id'])
+    session['documents'][0]['extraction'] = {'status': 'partial', 'gap_count': 2}
+    artifact.content_json = json.dumps(session)
+    db.session.commit()
+    assert 'extraction partial (2 gaps)' in reading.completion_text(agent, json.loads(agent.data_json)['document_snapshot'])
+
+
+def test_native_table_cell_references_survive_reading(agent, monkeypatch):
+    import io
+    from docx import Document
+    doc = Document()
+    doc.add_heading('Findings', level=1)
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = 'Claim'
+    table.cell(0, 1).text = 'Qualified correction'
+    data = io.BytesIO()
+    doc.save(data)
+    uid = add_input(agent, monkeypatch, 'findings.docx', data.getvalue())
+    result = execute(agent, monkeypatch, 'read_documents', start(uid))
+    cells = [b for b in result['blocks'] if b.get('table_id')]
+    assert len({b['cell_id'] for b in cells}) == 2
+    assert len({b['table_id'] for b in cells}) == 1
+    assert all(b['start'] < b['end'] for b in cells)
+    assert 'Qualified correction' in result['text']

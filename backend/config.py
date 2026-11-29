@@ -49,6 +49,8 @@ def app_settings():
         'SQLALCHEMY_DATABASE_URI': database_url, 'SQLALCHEMY_TRACK_MODIFICATIONS': False,
         'WORKSPACE_LEGAL_ENABLED': os.getenv('WORKSPACE_LEGAL_ENABLED','1') != '0',
         'SOURCE_SEARCH_RESPONSE_TOKENS': int(os.getenv('SOURCE_SEARCH_RESPONSE_TOKENS', '8000')),
+        'DOCUMENT_READING_INPUT_TOKENS': int(os.getenv('DOCUMENT_READING_INPUT_TOKENS', '128000')),
+        'READING_NOTES_BRIEF_TOKENS': int(os.getenv('READING_NOTES_BRIEF_TOKENS', '8000')),
         'WORKSPACE_STORAGE_DIR':str(ROOT/'instance/workspace'),
         'DOCUMENT_PREPARATION_SOURCE_DIR':str(ROOT/'instance/workspace/sources'),
         'AGENT_PYTHON_STORAGE_DIR':str(ROOT/'instance/workspace/python'),

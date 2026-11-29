@@ -98,6 +98,70 @@ class Read(Arguments):
     end: int | None = Field(description='Artifact end offset; null reads through the end.')
 
 
+class ReadingSpan(Arguments):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.end <= self.start:
+            raise ValueError('Source end must be greater than start.')
+        return self
+
+
+class ReadingDocument(Arguments):
+    file_id: str = Field(min_length=1)
+    purpose: str = Field(min_length=1, pattern=r'\S', description='How this source serves the assignment; e.g. factual evidence, comparison, or style only.')
+    coverage: Literal['full', 'selective']
+    ranges: list[ReadingSpan] = Field(description='[] for full text or selective discovery; optional known required intervals for selective reading. Never guess offsets.')
+
+    @model_validator(mode='after')
+    def scope(self):
+        if self.coverage == 'full' and self.ranges:
+            raise ValueError('Full coverage uses the whole canonical text, not supplied ranges.')
+        return self
+
+
+class ReadDocuments(Arguments):
+    action: Literal['start', 'continue', 'status']
+    reading_id: str | None
+    documents: list[ReadingDocument]
+    purpose: str | None = Field(description='Reading intent on start; null otherwise. No search query required.')
+    continuation_id: str | None
+
+    @model_validator(mode='after')
+    def operation(self):
+        if self.action == 'start':
+            if self.reading_id is not None or self.continuation_id is not None or not self.documents or not self.purpose or not self.purpose.strip():
+                raise ValueError('Start requires documents and purpose, with null reading/continuation IDs.')
+            ids = [d.file_id for d in self.documents]
+            if len(ids) != len(set(ids)):
+                raise ValueError('Document IDs must be unique.')
+        elif not self.reading_id or not self.reading_id.strip() or self.documents or self.purpose is not None or (not self.continuation_id if self.action == 'continue' else self.continuation_id is not None):
+            raise ValueError('Status/continue require reading_id, empty documents, null purpose; only continue supplies continuation_id.')
+        return self
+
+
+class ReadingReference(ReadingSpan):
+    file_id: str = Field(min_length=1)
+    prepared_artifact_id: str = Field(min_length=1)
+
+
+class ReadingNote(Arguments):
+    note_id: str | None = Field(description='Active entry to supersede, or null to append. Previous revisions remain saved.')
+    reading_id: str
+    text: str = Field(min_length=1, pattern=r'\S', description='Purpose-specific finding, qualification or explicit lack of findings. Not private reasoning.')
+    source_ranges: list[ReadingReference] = Field(description='Original intervals considered for this note, copied from presented sources; [] for planning notes. Does not prove comprehension.')
+    material_ids: list[str] = Field(description='Other authorized evidence/artifact IDs; [] when not used.')
+
+
+class SaveReadingNotes(Arguments):
+    expected_revision: int = Field(ge=0, description='Current task-wide notes revision; 0 before the first save.')
+    brief: str = Field(min_length=1, pattern=r'\S', description='Updated task-wide brief retaining purposes, important findings, qualifications and source references. Max configured active-notes budget.')
+    open_questions: list[str] = Field(description='Updated outstanding questions and unresolved findings; [] if none.')
+    entries: list[ReadingNote] = Field(description='Append or explicitly supersede detailed entries; no per-batch requirement. [] permits brief-only updates.')
+
+
 class MaterialUse(Arguments):
     artifact_id: str = Field(min_length=1, description='An exact reference from material_ids for this operation.')
     purpose: str = Field(min_length=1, pattern=r'\S', description='Brief free-text explanation of how this material should be used for the current request.')
@@ -246,6 +310,8 @@ TOOL_TYPES = {
     'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Inspect document location_capabilities: extraction completeness does not establish a location index. Same question in multiple places: one request with multiple locations. restrict never broadens, including when unresolved; hint prioritizes suggested locations; none searches selected files. Search hits can suggest locations but do not confirm their identity. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Inspect outcome reasons and pending delivery; bounded results are not exhaustive review. Use read_sources for original context and downstream source materials.'),
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. Use legal-research tools for citation review or support for legal propositions.'),
     'read_sources': (Read, 'Read exact original ranges or saved artifacts. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers. Artifact text can be paged by character offsets; no silent truncation.'),
+    'read_documents': (ReadDocuments, 'Read documents for a purpose without queries. Start full or selective reading sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
+    'save_reading_notes': (SaveReadingNotes, 'Persist and update purpose-specific working notes independently of conversation compaction. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
     'analyze_material': (Analyze, 'Analyze or compare chosen materials. Saves analysis separately from original evidence; read_sources reads the result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
     'lookup_authorities': (LookupAuthorities, 'Discover authorities in explicitly selected text and look up case citations in CourtListener. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, conflicts, coverage and unresolved references. Missing database coverage is not invalidity. Does not automatically search the web or read every opinion.'),
@@ -408,8 +474,8 @@ class Operations:
         # operation. The saved JSON/history is not rewritten, including older
         # source references that used artifact_id for a preparation version.
         value = self.artifact(uid)
-        if value.get('kind') in {'source_search', 'search_response'}:
-            raise ValueError('Search artifacts are navigation state, not source materials. Use read_sources with original file ranges first.')
+        if value.get('kind') in {'source_search', 'search_response', 'reading_session', 'reading_cursor', 'reading_page'}:
+            raise ValueError('These artifacts are navigation state, not source materials. Use read_sources with original file ranges first.')
         return {**value, 'artifact_id': uid}
 
     def _research_root(self, uid, cache):
@@ -687,6 +753,14 @@ class Operations:
     def search_sources(self, args):
         return source_context.search_sources(self, args)
 
+    def read_documents(self, args):
+        from backend.util.document_reading import read_documents
+        return read_documents(self, args)
+
+    def save_reading_notes(self, args):
+        from backend.util.document_reading import save_notes
+        return save_notes(self, args)
+
     def read_sources(self, args):
         """Return original document text or a saved result selected by the agent.
 
@@ -731,6 +805,8 @@ class Operations:
         from backend.util.agent_context import clarifications
         from backend.util import conversation_context
         materials, material_uses, resolution = self.selected_materials(args)
+        from backend.util.document_reading import operation_context
+        reading_context = operation_context(self.row)
         analysis = self.model_setting('analysis')  # Logic-heavy evidence assessment.
         # This separate LLM call writes findings; the application saves them below.
         # It does not inherit the controller's tool descriptions about persistence.
@@ -738,6 +814,7 @@ class Operations:
             result = chat_completion('Assignment:\n' + self.data['query'] + '\nOperation:\n' + args.instructions
                 + '\nUser clarifications:\n' + service.encode(clarifications(self.row, self.step.sequence))
                 + '\nConversation context:\n' + conversation_context.render(self.context['conversation'])
+                + '\nReading notes and scope (generated working records, not independent evidence):\n' + service.encode(reading_context)
                 + '\nMaterials (source evidence and prior generated work are labeled):\n' + service.encode(materials),
                 model=analysis['model'], reasoning_effort=analysis['effort'],
                 sys_prompt='Analyze the requested materials. Preserve qualifications, conflicting evidence, and extraction limitations. '
@@ -776,6 +853,8 @@ class Operations:
             raise ValueError('preserve_original is the uploaded-draft revision mode. For a workspace candidate, use general_revision with targeted edit instructions.')
 
         materials, material_uses, resolution = self.selected_materials(args)
+        from backend.util.document_reading import operation_context
+        reading_context = operation_context(self.row)
         writer = self.model_setting('writer')  # Drafting and editing.
         court_format = self.model_setting('court_format')  # Structured court layout only.
         target, parent = None, None
@@ -806,7 +885,10 @@ class Operations:
                     references.append(reference)
         service.before_call()
         try:
-            written = document_drafts.write_document(assignment=self.data['query'], instructions=args.instructions,
+            instructions = args.instructions
+            if reading_context is not None:
+                instructions += '\nReading notes and scope (generated working records, not independent evidence):\n' + service.encode(reading_context)
+            written = document_drafts.write_document(assignment=self.data['query'], instructions=instructions,
                 conversation=self.context['conversation'], materials=materials, target=target,
                 answers=clarifications(self.row, self.step.sequence), model=writer['model'], reasoning_effort=writer['effort'])
         except ContextBudgetExceeded as exc:

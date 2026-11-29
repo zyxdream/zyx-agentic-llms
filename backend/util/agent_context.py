@@ -18,7 +18,7 @@ SUMMARY_TOKENS = 4000
 BATCH_TOKENS = 24000
 
 SUMMARY_SYSTEM = (
-    'Maintain generated working notes for one ongoing agent assignment. '
+    'Maintain a conversation summary for one ongoing agent assignment. '
     'Preserve progress, important findings and qualifications, exact source and artifact IDs, '
     'source locations, the current draft candidate, corrections, unresolved findings and unfinished work. '
     'Preserve the user requirements and clarifications, per-operation material purposes tied to exact IDs, '
@@ -26,6 +26,8 @@ SUMMARY_SYSTEM = (
     'Retain unresolved retrieval/identification gaps with affected requirements, source/version references, reasons and remaining checks. '
     'Distinguish unread scope, unresolved location identity, missing evidence and failed citation-occurrence mapping; '
     'later related searches do not by themselves close an earlier gap. '
+    'Purpose-specific reading notes are separate immutable records. Never replace them with this conversation summary; '
+    'retain reading/note artifact references and distinguish presented source from unexamined or unannotated scope. '
     'Keep each verification-report ID paired with its checked-target ID; '
     'do not describe a later revision as checked by that earlier report. '
     'Distinguish original evidence from generated analysis and uncertainty. '
@@ -33,7 +35,7 @@ SUMMARY_SYSTEM = (
     'Do not invent facts or references. Notes are not evidence or verified quotations; '
     'original material remains available through read_sources.'
 )
-NOTES_LABEL = '[Generated working notes about earlier steps; reread original artifacts for exact evidence]\n'
+NOTES_LABEL = '[Generated conversation summary about earlier steps; reread original artifacts for exact evidence]\n'
 
 
 class CompactionError(RuntimeError):
@@ -208,6 +210,13 @@ def prepare_input(row, request):
                        'working_draft_state': current_work}
         initial = [*context['input'], {'role': 'user', 'content':
             '<current_state>\n' + escape(service.encode(state_value)) + '\n</current_state>'}]
+    from backend.util.document_reading import notes_context
+    reading_notes = notes_context(row)
+    if reading_notes is not None:
+        # Pinned outside the compactable groups. The utility summarizer has no
+        # write access to these immutable, controller-authored note revisions.
+        initial.append({'role': 'user', 'content': '<reading_working_notes>\n'
+                        + escape(service.encode(reading_notes)) + '\n</reading_working_notes>'})
     checkpoint = context.get('working_context') or {}
     summary, through = checkpoint.get('summary', ''), checkpoint.get('through_sequence', -1)
     groups = _groups(row, through)

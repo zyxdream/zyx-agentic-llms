@@ -263,15 +263,107 @@ migration, vector search, model call inside search, or new fixed agent cycle is
 introduced. Historical `{file_ids, queries}` calls are adapted without rewriting
 saved history or preparations.
 
-### Whole-document reading path (new orchestration deferred)
+### Reading for a purpose with explicit coverage
 
-For an overall summary/comparison, full review or exhaustive chronology, obtain
-document IDs, lengths and extraction limitations, then read the required scope
-through existing explicit-range `read_sources` calls. Do not manufacture queries
-or infer whole-document coverage from ranked hits. Retain source-linked working
-notes and disclose unread or unavailable scope. New full-read cursors and reading
-coverage tracking, automatic comparison/alignment, vector retrieval, PDF/OCR
-table reconstruction, web fetching and delegated readers remain deferred.
+`read_documents` starts a version-bound reading session without a search query.
+The controller supplies a free-text overall purpose and each file's purpose,
+`coverage: full | selective`, and optional known selective intervals. Full reading
+means all canonical extracted text; it does not claim that extraction captured
+the entire original. Selective reading without intervals makes no completeness
+claim. Document order, further searches, analysis and drafting remain controller
+decisions, with no required sequence or per-document quotas.
+
+Start arguments:
+
+```json
+{
+  "action": "start",
+  "reading_id": null,
+  "purpose": "Compare the papers' claims, methods, limitations and disagreements.",
+  "documents": [
+    {"file_id": "paper-a", "purpose": "Comparison evidence", "coverage": "full", "ranges": []},
+    {"file_id": "paper-b", "purpose": "Comparison evidence", "coverage": "full", "ranges": []}
+  ],
+  "continuation_id": null
+}
+```
+
+Full starts return the first source batch and navigation for the other files.
+Selective starts return scope/status so the controller can inspect structure,
+use `search_sources`, read known ranges, or choose a document cursor. Continue
+with `action: continue`, session ID and server-issued continuation ID, empty
+documents and null purpose. Switch documents using their cursors. Repeating a
+cursor returns the same saved page; its progress is explicitly a creation-time
+snapshot. `action: status` with null continuation obtains current progress.
+Known block, page, part and native table/cell references accompany reading pages;
+their original boundaries can extend beyond the displayed interval.
+`has_more` and the page's continuation refer to that document's declared reading
+scope; other documents have their own cursors. `continues_before/after` indicate
+additional canonical text outside the displayed interval, even when it is outside
+the requested scope.
+
+Progress records three different facts, bound to file and preparation version:
+
+- **Returned ranges:** canonical intervals in successful `read_documents` and
+  original-range `read_sources` observations. Search hits alone do not count.
+- **Presented ranges:** those exact observations included in a successful
+  controller request. If an oversized observation is summarized before the
+  controller sees it, its original text remains unpresented. Saved summaries or
+  JSON slices of artifacts do not create original-text coverage.
+- **LLM-recorded review ranges:** intervals the controller links to its active saved
+  working notes. Python validates that those intervals were presented; it cannot
+  establish comprehension, issue detection or correctness.
+
+Intervals are merged mechanically, never estimated from tool counts or a mutable
+page number. Existing explicit source reads contribute across sessions for the
+same source version. Reports retain missing ranges and extraction gaps separately.
+Large reports are saved in full; bounded status responses explicitly count omitted
+documents and point to the full report. Navigation records remain SQL artifacts
+and cannot be passed as evidence. `read_sources` can recover saved report details.
+Version authorization and worker lease/cancellation checks remain in force.
+
+`save_reading_notes` stores controller-authored findings, qualifications, source
+links and open questions independently of conversation compaction. Supply the
+latest `expected_revision`, an updated task-wide `brief`, open questions, and any
+new detailed entries. An entry can explicitly supersede an active note ID; older
+entries and snapshots remain immutable and recoverable. Source intervals must
+belong to the session/version and have been presented. Planning entries can have
+empty source ranges. Concurrent/stale updates fail rather than overwrite notes.
+
+The latest brief and note/session references are pinned outside compactable
+history. The conversation summarizer cannot write those records. Analysis and
+writing receive the brief and bounded scope information as generated working
+records; detailed notes and original evidence are still selected explicitly.
+Completion discloses reading scope, extraction gaps and outstanding questions;
+successful text presentation never establishes substantive review completion.
+
+Budgets (estimated tokens, configurable):
+
+| Item | Default | Meaning |
+| --- | ---: | --- |
+| `DOCUMENT_READING_INPUT_TOKENS` | 128,000 | New rendered source batch, including block metadata; may be reduced for model headroom. It is a ceiling, not a target. |
+| `READING_NOTES_BRIEF_TOKENS` | 8,000 | Pinned task-wide brief, questions and references; detailed historical entries remain in SQL. Also bounds compact progress metadata separately. |
+| Conversation summary | 4,000 | Existing generated summary of compacted exchanges; does not replace reading notes. |
+| Conversation compaction | 80% of usable model input | Unchanged. A 1,050,000-token window with 128,000 output reserve and 2,048 margin gives about 736,000 tokens. No 102k trigger or 128k global context cap. |
+
+Source-batch and progress budgets are separate; the complete provider request
+still passes existing preflight and compaction. Older source exchanges may leave
+active history while original artifacts, reading progress and note revisions stay
+durable. Reread original evidence when exact wording is needed.
+
+Use full coverage for overall summaries, A/B/C comparisons and reviews seeking
+all errors. Use source-derived comparison criteria rather than fixed columns.
+For style/tone examples, selective reading can suffice; their facts must not be
+imported. For a correction letter covering already identified errors, track each
+finding's correction, qualification, dispute or unresolved disposition. Checking
+a legal document for hallucinations additionally requires external authority
+verification; reading all its text alone does not satisfy that request. No Python
+task classifier or mandatory reading workflow is added.
+
+Automatic paper alignment, delegated readers, vector retrieval/reranking,
+PDF/OCR table reconstruction, unavailable-content reconstruction, visual-layout
+imitation and visible line-end hyphen removal remain deferred. This reading path
+does not change web fetching or memory.
 
 ### Authorization, not trust
 
@@ -483,8 +575,9 @@ A failed citation-occurrence mapping remains outstanding until addressed or
 explicitly disclosed; later related searches or an overview do not complete that
 original audit. Supported work may advance while other gaps remain open.
 
-Automatic interpretation of paragraph labels, full-read coverage orchestration,
-vector retrieval and new legal citation-matching algorithms remain deferred.
+Automatic interpretation of paragraph labels, vector retrieval and new legal
+citation-matching algorithms remain deferred. Purpose-driven reading and coverage
+tracking are described above; they do not establish native paragraph identity.
 
 ### Locator queries and generated extraction code
 

@@ -42,6 +42,7 @@ flowchart LR
 - `backend/ai/providers/`: provider contract and current decision adapter. `backend/ai/base.py` retains the current transport and structured helper calls.
 - `backend/workspace/state.py`, `backend/util/workspace_store.py`: auxiliary state and canonical document/conversation persistence.
 - `backend/document_preparation_tasks.py`, `backend/util/attachment_parser.py`, `backend/util/prepared_retrieval.py`: durable source preparation and versioned retrieval.
+- `backend/util/document_reading.py`: purpose-driven original reading, version-bound SQL navigation, presentation coverage and immutable working-note revisions. Uses existing run artifacts; no separate database or worker pipeline.
 - `backend/util/document_drafts.py`, `backend/util/document_exports.py`: shared uploaded/Workspace patch and rewrite authoring and export. `backend/documents/revisions.py` retains legacy helpers outside agent dispatch.
 - `backend/domains/legal/`: optional legal tools, source readers, citation handling and court formatting.
 - `backend/util/python_execution.py`, `backend/python_runtime/`: the existing container execution boundary.

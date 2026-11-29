@@ -135,6 +135,15 @@ mode 600; the client never falls back to global AWS credentials.
 
 ## 5. Tokenizer cache
 
+Document reading uses `DOCUMENT_READING_INPUT_TOKENS=128000` for each new rendered
+source batch and `READING_NOTES_BRIEF_TOKENS=8000` for the active working brief.
+Detailed notes and previous revisions stay in SQL artifacts. Compact progress
+metadata has a separate allowance of up to the brief limit. Lower the source
+batch setting in the ignored root `.env` to reduce per-step reading size; restart
+the API and agent worker after configuration changes. These settings do not cap
+total controller context or move the existing 80%-of-usable-input compaction
+threshold. See [reading behavior and coverage](agent-harness.md#reading-for-a-purpose-with-explicit-coverage).
+
 The offline guard blocks network access, so prewarm public tokenizer data once:
 
 ```sh

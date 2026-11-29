@@ -89,10 +89,21 @@ SYSTEM = (
     "unknown boundaries instead. Distinguish candidate identity, preview ranges and established passage boundaries; a unique "
     "label alone does not verify paragraph identity. Successful Python execution does not establish successful extraction. "
     "Compare returned outcomes with the requested targets, inspect doubtful boundaries and retain unresolved work.\n"
-    "For whole-document summaries, overall comparisons or exhaustive chronologies, inspect authorized document lengths "
-    "and extraction gaps, then use existing explicit-range read_sources calls across the required readable scope. "
-    "Do not manufacture searches or treat top hits as complete reading. Retain source-linked working notes and disclose "
-    "unread scope. Automatic full-read cursors, exhaustive comparison and vector retrieval are not available.\n"
+    "For whole-document summaries, overall comparisons and reviews, use read_documents with a free-text purpose and full "
+    "coverage where appropriate, without manufacturing queries. For style/organization examples or corrections of already "
+    "identified errors, selective reading can be sufficient; preserve each source's intended use. Develop comparison "
+    "questions from the actual documents rather than imposing fixed columns. Save/update purpose-specific findings with "
+    "save_reading_notes as useful, including qualifications, contradictions, source links and outstanding questions. It "
+    "does not require another model or notes after every batch. The latest task-wide brief persists outside conversation "
+    "compaction; detailed entries and previous revisions are recoverable via read_sources. Use expected_revision to avoid "
+    "stale updates. Inspect reading status as needed: returned text, actual controller presentation and LLM-recorded review "
+    "are different. Do not infer comprehension or complete verification from any coverage count. Not examined is different "
+    "from not discussed. Never import facts from style-only sources. A correction letter must account for each identified "
+    "finding with a supported correction, qualification, dispute or unresolved disposition; identifying all errors first "
+    "is a different scope. Reading batches allow up to 128k NEW source tokens; this is not a whole-conversation input cap "
+    "or compaction trigger. Choose document order, searches, analysis and provisional drafting freely. Disclose unread "
+    "scope/extraction gaps and unresolved work before completion; complete text reading is not complete legal verification. "
+    "Automatic paper alignment, delegated readers, vector retrieval and reconstruction of unavailable content remain unavailable.\n"
     "\n"
     "Spreadsheet catalogue entries describe structure and bounded samples, not all rows. Choose relevant files and sheets, "
     "then use python_run to inspect uncertain layouts or calculate from full originals. Header/type hints are inferences; "
@@ -392,17 +403,26 @@ def model_request(row):
     its requested tool is saved for a later worker invocation to execute.
     """
     from backend.ai.providers import current_provider
-    from backend.util import agent_context
+    from backend.util import agent_context, document_reading
     data = json.loads(row.data_json)
     # Controller role: chooses the next tool and decides when the run is complete.
     controller = model_settings.run_model_setting(data, 'controller')
     try:
+        supplied = []
+        def prepare(request):
+            items = agent_context.prepare_input(row, request)
+            supplied[:] = items
+            return items
         result = current_provider().decide(
             model=controller['model'], effort=controller['effort'],
-            tools=agent_tools.definitions(row), prepare_input=lambda request: agent_context.prepare_input(row, request))
+            tools=agent_tools.definitions(row), prepare_input=prepare)
     except (agent_context.CompactionError, ValueError) as exc:
         raise ControllerError(str(exc) + ' Click Retry to resume saved work.') from exc
-    return result.checkpoint, result.tool_calls
+    checkpoint = dict(result.checkpoint)
+    seen = document_reading.presented_calls(row, supplied)
+    if seen:
+        checkpoint['presented_source_calls'] = seen
+    return checkpoint, result.tool_calls
 
 
 def publish(row, args, step):
@@ -460,6 +480,8 @@ def _publish(row, args, step, verification, review):
         raise ValueError('The final response could not be prepared for display.')
     from backend.domains.legal import citation_review
     response += citation_review.render(review)
+    from backend.util import document_reading
+    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     service.lock_publication_chat(row.chat_thread_id)
     row = service.validate_execution(lock=True)
     data = json.loads(row.data_json)
@@ -559,6 +581,8 @@ def advance(self, workflow_id):
                 result, calls = model_request(row)
                 row = locked_workflow(row.id, token)
                 step.result_json, step.state = (service.encode(result), 'ready')
+                if result.get('presented_source_calls'):
+                    step.summary_json = service.encode({'presented_source_calls': result['presented_source_calls']})
                 for call in calls:
                     add_step(row, 'tool', call['name'], call_id=call['call_id'], arguments={'raw': call['arguments']})
             else:
@@ -601,6 +625,11 @@ def advance(self, workflow_id):
                     working_draft.promote(row, step, result)
                 step.result_json, step.state = (service.encode(result), 'ready')
                 step.summary_json = service.encode({key: value for key, value in result.items() if key in ('artifact_id', 'target', 'kind', 'title', 'error', 'message')})
+                if step.name in ('read_sources', 'read_documents'):
+                    from backend.util.document_reading import references
+                    refs = references(result)
+                    if refs:
+                        step.summary_json = service.encode({**json.loads(step.summary_json), 'source_references': refs})
             step.updated_at = row.updated_at = row.last_progress_at = service.now()
             next_task_id = service.prepare_agent_dispatch(row)
             db.session.commit()
