@@ -20,6 +20,7 @@ from backend.models import AgentArtifact, AgentStep, DocumentSummarySegment
 from backend.util import workspace_service as service, prepared_retrieval as retrieval
 from backend.util.bm25_search import compute_bm25_scores, _tokenize
 from backend.util.source_matching import normalized_source_search
+from backend.util.source_capabilities import location_capabilities
 
 STATE_KIND = 'source_search'
 PAGE_KIND = 'search_response'
@@ -121,7 +122,19 @@ def resolve_location(manifest, location):
                     end = following['end']
             groups.append({'start': b['start'], 'end': end})
     groups = list({(s['start'], s['end']): s for s in groups}.values())
-    return {'location': location, 'status': 'resolved' if len(groups) == 1 else 'ambiguous' if groups else 'unresolved',
+    status = 'resolved' if len(groups) == 1 else 'ambiguous' if groups else 'unresolved'
+    capability = location_capabilities(manifest)[kind]['status']
+    if groups:
+        reason, message = ('location_resolved', 'Saved structure resolved this location.') if len(groups) == 1 else (
+            'multiple_location_candidates', 'Several saved locations match; none was selected automatically.')
+    elif capability in {'unavailable', 'unknown'}:
+        reason, message = ('location_index_unavailable', 'This preparation provides no index for this location kind.') if capability == 'unavailable' else (
+            'location_index_unknown', 'Saved metadata does not establish support for this location kind.')
+    elif location['part'] is not None and not blocks:
+        reason, message = 'part_not_recorded', 'The requested document part has no readable blocks in this preparation.'
+    else:
+        reason, message = 'location_value_unresolved', 'The requested value was not resolved in the recorded index; this does not establish absence from the document.'
+    return {'location': location, 'status': status, 'reason': reason, 'message': message,
             'candidates': groups}
 
 
@@ -238,6 +251,9 @@ def build_state(documents, args, allowance, check=lambda: None):
                 resolved.append((location['file_id'], span))
                 candidates = find_candidates(doc, request, span, index, request['location_use'] == 'hint')
             outcome['match_count'] = len({(c['file_id'], c['match_range']['start'], c['match_range']['end']) for c in candidates})
+            if outcome['status'] == 'resolved' and not candidates:
+                outcome.update(reason='no_matching_evidence',
+                               message='The location resolved, but these search expressions found no matching evidence in its readable text.')
             buckets.append(deque(outcome_events(outcome, allowance) +
                                  [{'type': 'hit', 'value': c} for c in candidates]))
         if request['location_use'] in {'none', 'hint'}:
@@ -251,9 +267,13 @@ def build_state(documents, args, allowance, check=lambda: None):
                     candidates.extend(c for c in found if not any(uid == f and inside(c['match_range'], s) for f, s in resolved))
             candidates.sort(key=candidate_order)
             broad = deque({'type': 'hit', 'value': c} for c in candidates)
-            if not request['locations']:
+            if request['query_candidates'] or request['exact_phrase'] is not None:
                 broad.appendleft({'type': 'outcome', 'value': {'request_id': request['request_id'],
-                    'location_index': None, 'status': 'searched', 'match_count': len(candidates), 'candidates': []}})
+                    'location_index': None, 'status': 'searched', 'match_count': len(candidates), 'candidates': [],
+                    'reason': 'evidence_found' if candidates else 'no_matching_evidence',
+                    'message': 'Matching evidence found in selected files.' if candidates else
+                               ('No additional matching evidence outside the resolved hinted locations.' if request['locations'] else
+                                'These search expressions found no matching evidence in the readable selected files.')}})
             # Hinted location streams are exhausted before the broader stream.
             broader = broad
         else:

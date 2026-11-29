@@ -192,6 +192,8 @@ def prepare_document(self, document_id, generation):
         db.session.commit()
         metadata, coverage = summarize_document(text, filename, checkpoint, source_hash=source_hash,
                                                 manifest=manifest, max_calls=1)
+        from backend.util.source_capabilities import location_capabilities
+        metadata['location_capabilities'] = location_capabilities(manifest)
         doc = _claimed(document_id, generation, token)
         file = db.session.get(UploadedFiles, doc.uploaded_file_id)
         artifact_id = fingerprint([document_id, source_hash, VERSION, metadata,

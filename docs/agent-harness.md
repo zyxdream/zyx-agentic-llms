@@ -441,3 +441,79 @@ See the [live suite registry](../tests/live/README.md) for the recorded baseline
 7. Publication is atomic and version-checked.
 8. Cancellation fences late results.
 9. A recoverable error is an observation; an irreducible one stops the run.
+
+### Source location capabilities and follow-up decisions
+
+Document cards in the initial controller context and `list_documents` expose
+`location_capabilities`, tied to the accepted `prepared_artifact_id`. Each
+supported location kind has a status and, when known, a count of addressable
+occurrences. `available` means saved structure supports that kind, not that a
+requested label exists or is unique. `partial` means recorded structure is
+incomplete. `unavailable` means this preparation supplies no usable index;
+`unknown` means its metadata cannot establish support. These are separate from
+text-extraction coverage. Counts do not list entire outlines or certify source
+completeness. New preparations save the mechanically derived summary; historical
+artifacts are inspected without rewriting them. Inferred headings and extraction
+paragraph indexes are not native document locations.
+
+Query generation depends on the information need. Read a resolvable requested
+part without manufactured keywords; nonempty queries filter matching evidence
+inside that part and do not ensure a complete read. When its index is missing,
+the controller can discover candidate anchors using labels, headings, supplied
+phrases, or observed vocabulary in an explicit selected-file search, then inspect
+the original context. Topic retrieval can use supported synonyms, abbreviations
+and other lexical alternatives, with no fixed candidate count. Different needs
+stay separately attributable. Possible label forms are navigation clues, not
+proof of identity. Comparison and summary of selected parts require enough
+original reading; ranked hits alone cannot establish coverage.
+
+Outcome reasons distinguish unavailable/unknown indexes, unresolved values,
+unrecorded parts, ambiguity, and resolved locations without matching evidence.
+They supplement existing statuses and source references. `restrict` never
+broadens even when queries accompany an unresolved location. The controller can
+choose a separate discovery search, direct reads, Python inspection or necessary
+clarification. A retry is not mandatory. Clipped or missing context may warrant
+more original reads; pending unchanged results may warrant continuation; absent
+relevant evidence may warrant reformulation. These are choices, not a pipeline.
+
+Working notes retain affected requirements, source/version references, reasons
+and outstanding checks through compaction. Reading source scope, identifying
+citations, finding external authorities and assessing their support are distinct.
+A failed citation-occurrence mapping remains outstanding until addressed or
+explicitly disclosed; later related searches or an overview do not complete that
+original audit. Supported work may advance while other gaps remain open.
+
+Automatic interpretation of paragraph labels, full-read coverage orchestration,
+vector retrieval and new legal citation-matching algorithms remain deferred.
+
+### Locator queries and generated extraction code
+
+Lexical search tokenizes punctuation away: a numeric label can also match case
+numbers, citations or page headers. Consider existing phrase matching when
+supplied labels, headings or identifiers require punctuation or word order, or
+inspect the source directly. Phrase hits remain candidate locations. Alternative
+expressions for one target do not substitute for independently required targets.
+Ordinary search noise is acceptable when useful evidence is present; choose
+follow-up from missing information, context and pending delivery, without a noise
+threshold, mandatory retry, or requirement to exhaust results.
+
+The controller may generate Python suited to the observed layout. Non-spreadsheet
+document inputs are canonical extracted text. Read with UTF-8 and `newline=""`
+when computing offsets; preserve original text and line endings. Transformations
+used for matching require a mapping back to original positions. Distinguish
+candidate matches, displayed preview ranges and established passage boundaries.
+
+Generated extraction code should account for every requested target and expose
+missing matches, multiple plausible matches, and uncertain ends. Do not silently
+select the first duplicate, skip a missing target, or extend to EOF merely because
+an expected delimiter is absent. When the requested remainder is not established,
+return a bounded preview and explain unknown boundaries. Layout assumptions such
+as standalone labels and consecutive numbering need inspection; a unique label
+alone does not prove paragraph identity. Successful execution is distinct from
+successful extraction. Compare returned outcomes with requested targets and keep
+unresolved gaps outstanding while supported work proceeds.
+
+These are model instructions, not runtime-enforced semantic validation. The
+Python tool retains its free-form JSON result and existing isolation, preview,
+artifact and authorization behavior. No range-validation helper or universal
+paragraph-extraction regex is introduced.

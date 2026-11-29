@@ -373,3 +373,15 @@ def test_structured_observation_reaches_next_controller_unchanged(agent, monkeyp
     assert tick(agent) == {'continued': True}
     assert tick(agent) == {'continued': True}
     assert 'middle event' in last_result(agent)['text']
+
+
+def test_outcomes_distinguish_missing_index_value_and_evidence():
+    doc = document(items=[{'text': '59. Notice.', 'page': 1}], format='pdf')
+    assert search.resolve_location(doc['manifest'], location('document_paragraph', '59'))['reason'] == 'location_index_unavailable'
+    assert search.resolve_location(doc['manifest'], location('pdf_page', '9'))['reason'] == 'location_value_unresolved'
+    page = pages({'a': doc}, arguments(request(queries=['absent'], locations=[location('pdf_page', '1')])))[0]
+    outcome = page['requests'][0]['location_outcomes'][0]
+    assert outcome['status'] == 'resolved' and outcome['reason'] == 'no_matching_evidence'
+    broad = pages({'a': doc}, arguments(request(queries=['absent'])))[0]
+    assert broad['requests'][0]['location_outcomes'][0]['reason'] == 'no_matching_evidence'
+    assert not broad['results']

@@ -82,7 +82,7 @@ def _compact_card(card, *, spreadsheet, read=False, used=False):
     """Keep identity, coverage and identifying summary; drop verbose preparation detail."""
     compact = {key: card.get(key) for key in (
         'file_id', 'filename', 'relative_path', 'scope', 'current', 'generation',
-        'source_hash', 'characters', 'prepared_artifact_id', 'warning')}
+        'source_hash', 'characters', 'prepared_artifact_id', 'warning', 'location_capabilities')}
     coverage = card.get('coverage') or {}
     extraction = coverage.get('extraction') or {}
     compact_coverage = {'status': extraction.get('status') or coverage.get('status'),
@@ -146,7 +146,7 @@ def documents(row):
     snapshot = json.loads(row.data_json)['document_snapshot']
     available = validate_snapshot(row.user_id, row.chat_thread_id, snapshot)
     from backend.util.prepared_retrieval import authorized_artifacts
-    authorized_artifacts(snapshot)
+    artifacts = authorized_artifacts(snapshot, include_capabilities=True)
     ids = [entry['file_id'] for entry in snapshot['files']]
     lengths = dict(db.session.query(UploadedFiles.unique_id, func.length(UploadedFiles.content))
                    .filter(UploadedFiles.unique_id.in_(ids)).all()) if ids else {}
@@ -163,6 +163,7 @@ def documents(row):
         card = {**entry, 'filename': info.get('filename'), 'relative_path': info.get('relative_path'),
                 'metadata': metadata, 'coverage': info.get('coverage'), 'warning': info.get('warning'),
                 'characters': lengths.get(entry['file_id']) or 0}
+        card['location_capabilities'] = artifacts[entry['file_id']]['artifact']['location_capabilities']
         card['prepared_artifact_id'] = card.pop('artifact_id')
         spreadsheet = (str(card.get('filename') or '').lower().endswith(('.xlsx', '.csv')) or
                        (metadata.get('document_kind') == 'spreadsheet'))

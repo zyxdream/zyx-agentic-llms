@@ -103,7 +103,7 @@ def compact_card(info, scope, current):
     return json.dumps(card, ensure_ascii=False)
 
 
-def authorized_artifacts(snapshot, *, include_source=False, file_ids=None):
+def authorized_artifacts(snapshot, *, include_source=False, include_capabilities=False, file_ids=None):
     """Snapshot validation is mandatory, including on cache hits."""
     from backend.util.document_preparation import validate_snapshot, PreparationError
     validate_snapshot(snapshot.get('owner_id'), snapshot.get('draft_id'), snapshot)
@@ -129,6 +129,12 @@ def authorized_artifacts(snapshot, *, include_source=False, file_ids=None):
     artifacts = DocumentPreparedArtifact.query.options(load_only(*columns)).filter(DocumentPreparedArtifact.id.in_(ids)).all()
     result = {}
     by_id = {a.id: a for a in artifacts}
+    historical_manifests = {}
+    if include_capabilities and not include_source:
+        missing = [a.id for a in artifacts if 'location_capabilities' not in json.loads(a.result_json)]
+        if missing:
+            historical_manifests = dict(db.session.query(DocumentPreparedArtifact.id, DocumentPreparedArtifact.manifest_json)
+                                        .filter(DocumentPreparedArtifact.id.in_(missing)).all())
     for entry in selected:
         artifact = by_id.get(entry['artifact_id'])
         if not artifact or artifact.document_id != entry['file_id']:
@@ -137,6 +143,13 @@ def authorized_artifacts(snapshot, *, include_source=False, file_ids=None):
         if include_source:
             from backend.util.attachment_parser import normalized_coverage
             result[entry['file_id']]['artifact']['parse_manifest'] = normalized_coverage(json.loads(artifact.manifest_json))
+        if include_capabilities and 'location_capabilities' not in result[entry['file_id']]['artifact']:
+            from backend.util.source_capabilities import location_capabilities
+            from backend.util.attachment_parser import normalized_coverage
+            # Read the accepted immutable manifest; never backfill frozen records.
+            manifest = (result[entry['file_id']]['artifact'].get('parse_manifest')
+                        or normalized_coverage(json.loads(historical_manifests[artifact.id])))
+            result[entry['file_id']]['artifact']['location_capabilities'] = location_capabilities(manifest)
     db.session.commit()
     return result
 

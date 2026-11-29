@@ -37,6 +37,13 @@ def request_for(row):
         'tools': agent_tools.definitions()}
 
 
+def small_context_window(row, headroom=2500):
+    # Size relative to the real instructions/catalogue; still force source compaction.
+    baseline = token_budget.estimate_text_request(request_for(row))
+    return token_budget.DEFAULT_OUTPUT_RESERVE + token_budget.SAFETY_MARGIN + int(
+        (baseline + headroom) / agent_context.COMPACTION_RATIO)
+
+
 def add_group(row, payloads, *, names=None, arguments=None):
     """Store a completed decision and all of its completed tool observations."""
     names = names or ['read_sources'] * len(payloads)
@@ -163,7 +170,7 @@ def test_latest_oversized_read_is_compacted_instead_of_stranding_run(context_row
     prompts = summary_provider(monkeypatch)
     # Force a small decision-input budget while leaving the existing 32K
     # structured-summary output reserve enough room for each 24K source batch.
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6-luna', 141000)
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6-luna', small_context_window(row))
     request = {**request_for(row), 'model': 'gpt-6-luna'}
     request.pop('max_output_tokens')
     result = prepare(row, request)
@@ -223,7 +230,7 @@ def test_compaction_preserves_report_target_without_marking_a_later_candidate_ch
     editor = state(row)
     # Include fixed-catalogue headroom while still compacting the large source
     # group and retaining the final small model/tool group verbatim.
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6-luna', 144000)
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6-luna', small_context_window(row, 5000))
     requests = []
     notes = (f'Verification report {report_id} checked {candidate_a} only. '
              f'The revised current candidate is {candidate_b}; no saved report checks it. '
@@ -383,7 +390,7 @@ def test_controller_finishes_from_compacted_synthetic_working_state(context_row,
         db.session.add(AgentArtifact(id=uid, run_id=row.id, step_id=step.id,
             kind=kind, content_json=service.encode(body), created_at=service.now()))
     db.session.commit()
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', 141000)
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row))
     summary = f'{facts} Source {source_id}, order-file characters 0:70. Candidate {candidate_id}. Acceptance remains unresolved.'
     prompts = summary_provider(monkeypatch, summary)
     requests = []
