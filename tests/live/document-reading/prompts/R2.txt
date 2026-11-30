@@ -1,0 +1,3 @@
+Compare the two uploaded papers, paper-a.pdf and paper-b.pdf, in a critical technical review. Briefly explain what each contributes, then compare their approaches, the experimental evidence, and their practical tradeoffs and limitations. Include a comparison table and explain when you would choose one approach over the other.
+
+Base the review on the complete papers, including relevant experimental details and appendices. Distinguish the authors' reported findings from your own inferences, and identify results that are not directly comparable. Support important claims and numerical results with PDF page and section or table references. Use the uploaded papers rather than outside summaries, and disclose any material you could not read.

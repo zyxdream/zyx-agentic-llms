@@ -163,6 +163,33 @@ Use the optional fifth argument to run one repetition, for example
 `run baseline rep-1`. Keep the existing Excel suite as the acceptance/regression
 test; this pack is for paired measurement, not acceptance.
 
+### 7. Purpose-driven document reading
+
+Pack: `tests/live/document-reading/` (current version `document-reading-v2`).
+Two independent cases: historical whole-Sullivan-brief review and a correction
+letter; comparison of the original RAG and FiD papers. Three allowlisted PDFs are
+local ignored inputs. The Sullivan correction letter and reviewer checks are
+human-only, never uploads or LLM-judge inputs. Hash/path validation also rejects
+renamed copies of held-out references.
+
+See the [case definitions, safeguards and review criteria](document-reading/README.md).
+First attempt, November 29, 2026:
+`artifacts/model-benchmark-document-reading-openai-20261129-190734/REPORT.md`.
+R2 completed in 134.934 seconds with zero tool errors and one original read per
+paper. R1 was cancelled after hosted search listed an exact public copy of the
+held-out letter; that v1 attempt and its reports remain unchanged. V2 now states
+the April 9, 2026 pre-filing perspective and records later-source exposure while
+continuing normal research. It adds no application-wide source ban and claims no
+guaranteed blindness. The pack wrapper collects source-exposure metadata after
+driver exit, including failure, without cancelling for exposure. Independent
+discovery, correctness, historical compliance and disclosure are separate
+judgments. R2 inputs/prompt are unchanged. The November 30 historical Sullivan
+rerun completed in 2,470.524 seconds after accepting over-target compaction
+summaries; the case README records location comparisons, remaining defects and
+later-source exposure. This is an execution result, not a blind or human-graded
+legal accuracy pass. Any further paid run requires authorization. The whole-brief task is broader than
+historical S1 and has no matched independent-discovery baseline.
+
 ## Recorded baselines
 
 Run evidence lives under the gitignored `artifacts/` directory. The paths, run

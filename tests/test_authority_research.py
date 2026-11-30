@@ -171,7 +171,11 @@ def capture_discovery_model(monkeypatch, mentions):
         payload = json.loads(prompt)
         calls.append({'input': payload, 'schema': schema, 'options': kwargs})
         window = next(research._iter_lookup_windows(payload['original_text']))
-        return schema.model_validate({'mentions': anchored_mentions(mentions, window)})
+        rows = anchored_mentions(mentions, window)
+        for row in rows:
+            row.pop('context', None)
+            row.setdefault('quotations', [])
+        return schema.model_validate({'mentions': rows, 'unattributed_quotations': [], 'limitations': []})
     monkeypatch.setattr(research, '_discover_mentions', REAL_DISCOVER_MENTIONS)
     monkeypatch.setattr(base, 'chat_completion_parse', parse)
     return calls
@@ -311,7 +315,7 @@ def test_candidate_assisted_discovery_retains_matched_uses_conflicts_and_other_r
     assert [item['citation_as_written'] for item in authority['occurrences']] == [
         f'Smith v. Jones, {CITATION}', f'Other v. Caption, {CITATION}']
     assert [item['case_name_as_used'] for item in authority['occurrences']] == ['Smith v. Jones', 'Other v. Caption']
-    assert [item['context'] for item in authority['occurrences']] == [first, second]
+    assert [item['context'] for item in authority['occurrences']] == [text, text]
     assert [item['proposition'] for item in authority['occurrences']] == [
         'First proposition as drafted.', 'Different proposition as drafted.']
     assert [item['source_location']['start'] for item in authority['occurrences']] == [
@@ -359,7 +363,7 @@ def test_original_anchors_ignore_provider_offsets_and_keep_repeated_propositions
     authority = saved['authorities'][0]
     assert len(authority['occurrences']) == 2
     assert [item['source_location']['start'] for item in authority['occurrences']] == [0, text.index('Other v. Caption')]
-    assert authority['occurrences'][0]['context'] == first
+    assert authority['occurrences'][0]['context'] == text
     assert [item['case_name_as_used'] for item in authority['occurrences']] == ['Smith v. Jones', 'Other v. Caption']
     assert [item['proposition'] for item in authority['occurrences']] == ['First proposition as drafted.', 'Different proposition as drafted.']
     assert authority['checking']['identity'] == 'not_assessed'
@@ -791,15 +795,20 @@ def test_full_file_scan_uses_canonical_text_beyond_preview_and_original_blocks(o
     assert saved['targets'][0]['full_target']
 
 
-def test_hallucinated_reference_or_context_is_not_recorded_as_source_fact(ops, monkeypatch):
+def test_invented_context_is_replaced_and_interpretation_remains_unverified(ops, monkeypatch):
     monkeypatch.setattr(research, '_discover_mentions', discovery_rows([
         {'kind': 'statute', 'citation_as_written': '99 U.S.C. § 999', 'context': 'Invented', 'proposition': None},
         {'kind': 'case', 'citation_as_written': 'Smith', 'context': 'Smith held an invented proposition.', 'proposition': 'Invented'},
     ]))
     result = research.lookup(ops, lookup_args('The user mentions Smith.'))
-    assert result['authorities'] == []
+    assert [a['citation_as_written'] for a in result['authorities']] == ['Smith']
+    occurrence = record(result['research_id'])['authorities'][0]['occurrences'][0]
+    assert occurrence['context'] == 'The user mentions Smith.'
+    assert occurrence['proposition'] == 'Invented'  # Retained as interpretation, never verified wording.
+    assert occurrence['interpretation_status'] == 'LLM interpretation; not independently verified'
+    assert result['authorities'][0]['checking']['identity'] == 'not_assessed'
     assert not result['coverage']['complete']
-    assert len(result['coverage']['failed_chunks']) == 2
+    assert len(result['coverage']['failed_chunks']) == 1
 
 
 def test_same_chat_research_and_linked_assessments_survive_new_request(ops, monkeypatch):

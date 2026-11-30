@@ -16,6 +16,7 @@ from backend.ai import model_settings
 COMPACTION_RATIO = 0.8
 SUMMARY_TOKENS = 4000
 BATCH_TOKENS = 24000
+SUMMARY_SHORTENING_ATTEMPTS = 2
 
 SUMMARY_SYSTEM = (
     'Maintain a conversation summary for one ongoing agent assignment. '
@@ -40,6 +41,10 @@ NOTES_LABEL = '[Generated conversation summary about earlier steps; reread origi
 
 class CompactionError(RuntimeError):
     """Keep valid checkpoints and allow explicit Retry after a summary failure."""
+
+
+class ReadingNotesCheckpointNeeded(RuntimeError):
+    """Pre-dispatch signal: let the same controller preserve notes first."""
 
 
 class WorkingSummary(BaseModel):
@@ -149,8 +154,21 @@ def _save(row, key, value):
     service.db.session.commit()
 
 
-def _summarize(row, initial, previous, groups, model):
+def _generate_summary(prompt, model):
     from backend.ai import base
+
+    service.before_call()
+    try:
+        result = base.chat_completion_parse(prompt, WorkingSummary, model=model, reasoning_effort='medium', sys_prompt=SUMMARY_SYSTEM, max_output_tokens=32768, raise_on_incomplete=True)
+    except IncompleteStructuredOutput as exc:
+        raise CompactionError('The agent working summary was incomplete. Click Retry to resume saved compaction work.') from exc
+    summary = getattr(result, 'summary', None)
+    if not isinstance(summary, str) or not summary.strip():
+        raise CompactionError('The agent working summary was empty or invalid. Click Retry to resume saved compaction work.')
+    return summary.strip()
+
+
+def _summarize(row, initial, previous, groups, model):
     from backend.util.source_context import windows
 
     text = _readable(groups)
@@ -165,26 +183,60 @@ def _summarize(row, initial, previous, groups, model):
             summary = cached
             continue
         prompt = (
-            f'Keep the rolling working summary within {SUMMARY_TOKENS} tokens. '
+            f'Aim for approximately {SUMMARY_TOKENS} tokens in the rolling working summary. '
             'Preserve what the next decision needs, including exact artifact/source identifiers and verification-report/checked-target pairs, '
             'the current candidate and unresolved findings. Cover all supplied content.\n'
             f'Original assignment and context:\n{service.encode(initial)}\n'
             f'Previous working summary:\n{summary}\nNext completed work:\n{batch}'
         )
-        service.before_call()
-        try:
-            result = base.chat_completion_parse(prompt, WorkingSummary, model=model, reasoning_effort='medium', sys_prompt=SUMMARY_SYSTEM, max_output_tokens=32768, raise_on_incomplete=True)
-        except IncompleteStructuredOutput as exc:
-            raise CompactionError('The agent working summary was incomplete. Click Retry to resume saved compaction work.') from exc
-        summary = getattr(result, 'summary', None)
-        if not isinstance(summary, str) or not summary.strip() or token_count(summary) > SUMMARY_TOKENS:
-            raise CompactionError('The agent working summary was empty or exceeded its token budget. Click Retry to resume saved compaction work.')
-        summary = summary.strip()
+        # This is a size target, not a separate context-window boundary. The
+        # assembled controller request is measured with the actual summary below.
+        summary = _generate_summary(prompt, model)
         _save(row, 'compaction_parts', (key, summary))
     return summary
 
 
-def prepare_input(row, request):
+def _shorten_summary_to_fit(row, request, initial, summary, answers, groups, through, model):
+    """Repair only a complete input overflow, preserving durable shrinking work."""
+    budget = usable_input_budget(request)
+    items = _input(initial, summary, answers, groups)
+    size = estimate_text_request({**request, 'input': items})
+    fixed_size = estimate_text_request({**request, 'input': _input(initial, '', answers, groups)})
+    for _ in range(SUMMARY_SHORTENING_ATTEMPTS):
+        if size <= budget:
+            return items
+        if not summary or fixed_size >= budget:
+            break  # A shorter summary cannot make the fixed input fit.
+        previous_tokens = token_count(summary)
+        target = max(1, min(SUMMARY_TOKENS, int(previous_tokens * .75), int((budget - fixed_size) * .8)))
+        key = hashlib.sha256(service.encode(['shorten-summary-v1', model, target, summary]).encode()).hexdigest()
+        shortened = json.loads(row.payload_json)['agent_context'].get('compaction_parts', {}).get(key)
+        if shortened is None:
+            shortened = _generate_summary(
+                f'Shorten the conversation summary below, aiming for approximately {target} tokens. '
+                'The complete controller input currently exceeds its usable context budget. '
+                'Preserve requirements, important findings, qualifications, source/artifact references, '
+                'verification-report/checked-target pairs and unfinished work. Remove repetition and '
+                'unnecessary detail; do not invent facts or resolve outstanding questions. '
+                'Purpose-specific reading notes are separate records and must not be rewritten.\n'
+                f'Existing conversation summary:\n{summary}', model)
+            if token_count(shortened) >= previous_tokens:
+                continue
+            _save(row, 'compaction_parts', (key, shortened))
+        if token_count(shortened) >= previous_tokens:
+            continue
+        summary = shortened
+        _save(row, 'working_context', {'summary': summary, 'through_sequence': through})
+        items = _input(initial, summary, answers, groups)
+        size = estimate_text_request({**request, 'input': items})
+    if size > budget:
+        raise CompactionError(
+            f'The complete controller input is {size} estimated tokens; its usable input budget is {budget}. '
+            'Compaction could not make it fit. Click Retry to resume saved compaction work.')
+    return items
+
+
+def prepare_input(row, request, *, notes_checkpoint=False):
     """Select the next controller LLM input, compacting older completed work into notes when needed.
 
     The full step history remains saved in SQL.
@@ -210,6 +262,7 @@ def prepare_input(row, request):
                        'working_draft_state': current_work}
         initial = [*context['input'], {'role': 'user', 'content':
             '<current_state>\n' + escape(service.encode(state_value)) + '\n</current_state>'}]
+    from backend.util import reading_checkpoints
     from backend.util.document_reading import notes_context
     reading_notes = notes_context(row)
     if reading_notes is not None:
@@ -222,6 +275,44 @@ def prepare_input(row, request):
     groups = _groups(row, through)
     answers = clarifications(row, through) if checkpoint else []
     items = _input(initial, summary, answers, groups)
+    if reading_notes is not None:
+        initial.append({'role': 'user', 'content': '<reading_notes_status>\n'
+                        + escape(service.encode(reading_checkpoints.status(row, items)))
+                        + '\n</reading_notes_status>'})
+        items = _input(initial, summary, answers, groups)
+    pending_notes = reading_checkpoints.pending(row)
+    if pending_notes and not notes_checkpoint:
+        raise ReadingNotesCheckpointNeeded()
+    if notes_checkpoint:
+        if not pending_notes:
+            raise CompactionError('No pending reading notes checkpoint.')
+        items.append({'role': 'user', 'content': '<reading_notes_checkpoint>\n'
+                      + escape(service.encode(pending_notes)) + '\n</reading_notes_checkpoint>'})
+        budget = usable_input_budget(request)
+        size = estimate_text_request({**request, 'input': items}) if budget is not None else None
+        if size is not None and size > budget:
+            observations, presented, _ = reading_checkpoints.activity(row)
+            steps = AgentStep.query.filter_by(run_id=row.id, kind='tool', state='ready').all()
+            unseen = {s.call_id: observations[s.id] for s in steps
+                      if s.id in observations and s.id not in presented}
+            # Replace only new, never-presented bodies, largest first. SQL and
+            # previously presented history stay intact; notices earn no receipts.
+            candidates = [i for i in items if i.get('type') == 'function_call_output'
+                          and i.get('call_id') in unseen]
+            for item in sorted(candidates, key=lambda i: len(i.get('output', '')), reverse=True):
+                navigation_id = reading_checkpoints.navigation_reference(row, unseen[item['call_id']]['observation_id'])
+                item['output'] = service.encode({'body_presented': False, 'artifact_id': navigation_id,
+                    'notice': 'Observation body omitted only for the notes checkpoint. Not read or reviewed. Recover the saved result with read_sources using artifact/source references.',
+                    'saved_observation': unseen[item['call_id']]})
+                if estimate_text_request({**request, 'input': items}) <= budget:
+                    break
+        # Status must describe the actual checkpoint input, including omissions.
+        for item in items:
+            if item.get('content', '').startswith('<reading_notes_status>'):
+                item['content'] = '<reading_notes_status>\n' + escape(service.encode(
+                    reading_checkpoints.status(row, items))) + '\n</reading_notes_status>'
+        validate_text_request({**request, 'input': items})
+        return items
     budget = usable_input_budget(request)
     if budget is None:
         return items
@@ -246,6 +337,8 @@ def prepare_input(row, request):
             else:
                 low = count + 1
         count = low
+        if reading_notes is not None and reading_checkpoints.require_checkpoint(row, groups[count - 1].end):
+            raise ReadingNotesCheckpointNeeded()
         summary = _summarize(row, initial, summary, groups[:count], utility['model'])
         through = groups[count - 1].end
         _save(row, 'working_context', {'summary': summary, 'through_sequence': through})
@@ -253,6 +346,8 @@ def prepare_input(row, request):
         answers = clarifications(row, through)
         items = _input(initial, summary, answers, groups)
         size = estimate_text_request({**request, 'input': items})
+    if size > budget:
+        items = _shorten_summary_to_fit(row, request, initial, summary, answers, groups, through, utility['model'])
     # Fixed instructions/clarifications still have to fit. Keep the shared final
     # preflight instead of silently truncating them or dropping evidence records.
     validate_text_request({**request, 'input': items})

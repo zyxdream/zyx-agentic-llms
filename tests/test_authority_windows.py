@@ -14,7 +14,7 @@ def mention(window, citation, context, *, index=1, name=None, position=None):
 def test_window_defaults_are_explicit_and_empty_input_has_no_windows():
     assert research.EXTRACTION_CHARACTERS == 20_000
     assert research.CONTEXT_CHARACTERS == 1_500
-    assert research.CHUNK_PLAN_VERSION == 2
+    assert research.CHUNK_PLAN_VERSION == 5
     assert list(research._iter_lookup_windows('')) == []
 
 
@@ -76,8 +76,7 @@ def test_repeated_identical_reference_resolves_only_its_requested_occurrence():
 
 @pytest.mark.parametrize('change', [
     {'occurrence_index': 0}, {'occurrence_index': 2}, {'occurrence_index': True},
-    {'unit_id': 'invented-unit'}, {'context': 'A fabricated context containing 123 U.S. 456.'},
-    {'case_name': 'A corrected caption absent from the document'},
+    {'unit_id': 'invented-unit'},
     {'citation_as_written': '123 U.S. 999'},
 ])
 def test_bad_or_ambiguous_model_anchors_are_not_saved_as_precise_locations(change):

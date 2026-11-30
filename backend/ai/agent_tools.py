@@ -162,6 +162,12 @@ class SaveReadingNotes(Arguments):
     entries: list[ReadingNote] = Field(description='Append or explicitly supersede detailed entries; no per-batch requirement. [] permits brief-only updates.')
 
 
+class ConfirmReadingNotesCurrent(Arguments):
+    checkpoint_id: str = Field(min_length=1)
+    expected_revision: int = Field(ge=0)
+    reason: str = Field(min_length=1, pattern=r'\S', description='Why the existing notes need no update, or why no useful notes can yet be written. Does not certify substantive completeness.')
+
+
 class MaterialUse(Arguments):
     artifact_id: str = Field(min_length=1, description='An exact reference from material_ids for this operation.')
     purpose: str = Field(min_length=1, pattern=r'\S', description='Brief free-text explanation of how this material should be used for the current request.')
@@ -311,10 +317,11 @@ TOOL_TYPES = {
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. Use legal-research tools for citation review or support for legal propositions.'),
     'read_sources': (Read, 'Read exact original ranges or saved artifacts. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers. Artifact text can be paged by character offsets; no silent truncation.'),
     'read_documents': (ReadDocuments, 'Read documents for a purpose without queries. Start full or selective reading sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
+    'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist and update purpose-specific working notes independently of conversation compaction. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
     'analyze_material': (Analyze, 'Analyze or compare chosen materials. Saves analysis separately from original evidence; read_sources reads the result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
-    'lookup_authorities': (LookupAuthorities, 'Discover authorities in explicitly selected text and look up case citations in CourtListener. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, conflicts, coverage and unresolved references. Missing database coverage is not invalidity. Does not automatically search the web or read every opinion.'),
+    'lookup_authorities': (LookupAuthorities, 'Discover authorities in explicitly selected text and look up case citations in CourtListener. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Missing database coverage is not invalidity. Does not automatically search the web or read every opinion.'),
     'search_legal_sources': (SearchLegalSources, 'Search CourtListener or the web for selected authorities or the research question. Adds observed sources to the combined research record. Search previews are not source passages; read sources before relying on their legal reasoning.'),
     'read_authority': (ReadAuthority, 'Read opinion/web/PDF wording/context; pinpoints are separate. Returns one passage: passage_artifact_id for material_ids, source_artifact_id for cache, research_id for continuation. Tries query then alternatives. original_query_found reports the unchanged query; matched_query identifies success. match_found=True can mean an alternative matched, not verified wording/support. match_start/match_end locate original text, end exclusive; null without a match.'),
     'list_draft_versions': (NoArguments, 'List confirmed Output versions for this document, including explicit manual saves and final agent publications. Intermediate candidates are not rollback versions. Returns metadata and exact version_id values, without changing the working draft.'),
@@ -345,6 +352,10 @@ def definitions(row=None):
     tools = [{'type': 'function', 'name': name, 'description': description,
               'parameters': schema.model_json_schema(), 'strict': True}
              for name, (schema, description) in available_tools().items()]
+    if row is not None:
+        from backend.util.reading_checkpoints import pending
+        if not pending(row):
+            tools = [t for t in tools if t['name'] != 'confirm_reading_notes_current']
     if row is not None and legal_enabled():
         from backend.domains.legal.citation_review import completion_options
         options = completion_options(row)
@@ -474,7 +485,7 @@ class Operations:
         # operation. The saved JSON/history is not rewritten, including older
         # source references that used artifact_id for a preparation version.
         value = self.artifact(uid)
-        if value.get('kind') in {'source_search', 'search_response', 'reading_session', 'reading_cursor', 'reading_page'}:
+        if value.get('kind') in {'source_search', 'search_response', 'reading_session', 'reading_cursor', 'reading_page', 'reading_observation', 'reading_notes_review'}:
             raise ValueError('These artifacts are navigation state, not source materials. Use read_sources with original file ranges first.')
         return {**value, 'artifact_id': uid}
 
@@ -685,7 +696,7 @@ class Operations:
         from backend.domains.legal.authority_research import catalogue
         from backend.domains.legal.citation_review import completion_options
         review = completion_options(self.row) if legal_enabled() else {}
-        compact = [{key: item.get(key) for key in ('review_item_id', 'citation', 'proposition', 'source_location', 'location_uncertain', 'allowed_statuses')}
+        compact = [{key: item.get(key) for key in ('review_item_id', 'citation', 'proposition', 'source_location', 'location_uncertain', 'allowed_statuses', 'quotation_ids', 'unattributed_quotation_ids', 'case_name_validation', 'reported_case_name')}
                    for item in review.get('review_items', [])]
         review = {**review, 'review_items': compact} if review else {}
         return {'citation_review': review, 'documents': documents(self.row),
@@ -756,6 +767,10 @@ class Operations:
     def read_documents(self, args):
         from backend.util.document_reading import read_documents
         return read_documents(self, args)
+
+    def confirm_reading_notes_current(self, args):
+        from backend.util.reading_checkpoints import review
+        return review(self, decision='no_change', reason=args.reason, checkpoint_id=args.checkpoint_id, expected_revision=args.expected_revision)
 
     def save_reading_notes(self, args):
         from backend.util.document_reading import save_notes

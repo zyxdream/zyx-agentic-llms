@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "evaluator_only": true,
+  "never_upload": true,
+  "references": [
+    {
+      "reference_id": "sullivan_letter",
+      "sha256": "907127d4745c07606af1bc7ed442ffbc75c2daaa0e4d9a36913941a9bc02b008",
+      "known_urls": [
+        "https://images.assettype.com/barandbench/2026-04-22/ysmcj458/Sullivan___Cromwell_letter.pdf"
+      ],
+      "provenance": {
+        "kind": "prior_binary_verification",
+        "date": "2026-11-29",
+        "record": "artifacts/model-benchmark-document-reading-openai-20261129-190734/heldout-exposure.json",
+        "method": "SHA-256 of public PDF bytes matched the local reference; no text was extracted. This prior verification does not establish the contents of a later HTTP response."
+      }
+    }
+  ]
+}

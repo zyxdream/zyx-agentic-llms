@@ -371,6 +371,9 @@ def save_notes(ops, args):
                   detail_count=len(active), notice='Controller-authored working notes, not original evidence. Compaction cannot update this record.')
     if estimate_text_tokens(pinned) > int(current_app.config.get('READING_NOTES_BRIEF_TOKENS', 8000)):
         raise ValueError('Active reading brief and open questions exceed the notes budget. Shorten the brief; retain detail as note entries.')
+    from backend.util.reading_checkpoints import review
+    if sessions(ops.row):
+        review(ops, decision='save', expected_revision=args.expected_revision)
     for uid, value in staged:
         ops.save(NOTE, value, artifact_id=uid)
     ops.save(NOTES, notes, artifact_id=head_id)

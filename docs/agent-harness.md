@@ -322,6 +322,38 @@ documents and point to the full report. Navigation records remain SQL artifacts
 and cannot be passed as evidence. `read_sources` can recover saved report details.
 Version authorization and worker lease/cancellation checks remain in force.
 
+Begin useful purpose-specific notes early, normally before substantial external
+research, an unrelated focus change or synthesis. Related reads may be grouped.
+Update material changes to findings, qualifications, uncertainty and unfinished
+checks; avoid empty notes or copied source bodies. This is controller judgment,
+not a save-after-every-read rule.
+
+For active reading sessions, controller inputs show notes revision, last save and
+explicit review, received activity since that review, and newly included
+observations. SQL model-step summaries record new exact tool-result receipts;
+replayed history and status polls do not create new activity. Failed research can
+be relevant activity too. These receipts are separate from original-source
+coverage, and counts do not certify that notes are substantively current.
+
+Before compaction removes presented activity not covered by a notes decision,
+the same controller receives a durable checkpoint and only two tools:
+`save_reading_notes` (unchanged arguments), or `confirm_reading_notes_current`
+(checkpoint ID, expected revision, reason). Saving creates an immutable notes
+revision; confirmation records a review without changing notes. Revision zero
+is allowed when useful notes cannot yet be written, not as a substitute for
+starting them. Reviews record the server-selected observations considered.
+
+Checkpoint selection happens before provider dispatch and before summarization.
+It uses existing headroom above the soft threshold, which is unchanged. A new,
+never-presented oversized tool body may be replaced temporarily by an explicit
+unread navigation notice, retaining its SQL result and source/artifact references;
+previously presented unreviewed context stays intact. If it still cannot fit, the
+normal recoverable budget failure applies. Successful reviews clear the pending
+checkpoint atomically with their result; stale IDs, revisions and source versions
+are rejected. Cancellation and lease checks apply as usual. Historical records
+without receipts remain conservatively unreviewed; they are never rewritten.
+Standalone research without reading sessions retains its existing behavior.
+
 `save_reading_notes` stores controller-authored findings, qualifications, source
 links and open questions independently of conversation compaction. Supply the
 latest `expected_revision`, an updated task-wide `brief`, open questions, and any
@@ -343,7 +375,7 @@ Budgets (estimated tokens, configurable):
 | --- | ---: | --- |
 | `DOCUMENT_READING_INPUT_TOKENS` | 128,000 | New rendered source batch, including block metadata; may be reduced for model headroom. It is a ceiling, not a target. |
 | `READING_NOTES_BRIEF_TOKENS` | 8,000 | Pinned task-wide brief, questions and references; detailed historical entries remain in SQL. Also bounds compact progress metadata separately. |
-| Conversation summary | 4,000 | Existing generated summary of compacted exchanges; does not replace reading notes. |
+| Conversation summary | 4,000 target | Generated summary of compacted exchanges; overruns are accepted when the complete input fits. Does not replace reading notes. |
 | Conversation compaction | 80% of usable model input | Unchanged. A 1,050,000-token window with 128,000 output reserve and 2,048 margin gives about 736,000 tokens. No 102k trigger or 128k global context cap. |
 
 Source-batch and progress budgets are separate; the complete provider request
@@ -408,6 +440,14 @@ flowchart TB
   findings and outstanding checks.
 - Summarization itself is batched and checkpointed, so a long compaction can
   resume instead of restarting.
+- The 4,000-token summary size is a soft target, not an acceptance limit. A
+  4,011-token summary does not require another call merely to remove 11 tokens.
+  Actual summary size counts toward the complete request. If history compaction
+  still leaves that request above its usable input allowance, make at most two
+  additional summary-shortening calls, preserving successful shrinking work in
+  SQL. Do not shorten merely for exceeding the summary target or when fixed
+  instructions alone cannot fit. Empty, malformed or incomplete summaries remain
+  recoverable failures; failure to fit reports the complete input size and budget.
 - The final assembled request is measured again before dispatch. The application
   never truncates instructions, clarifications or evidence silently.
 
@@ -610,3 +650,117 @@ These are model instructions, not runtime-enforced semantic validation. The
 Python tool retains its free-form JSON result and existing isolation, preview,
 artifact and authorization behavior. No range-validation helper or universal
 paragraph-extraction regex is introduced.
+
+### Citation locations and attributed quotations
+
+`lookup_authorities` research responses identify references using supplied
+`unit_id`, `citation_as_written` and `occurrence_index`, retaining `kind`, nullable
+`case_name` and nullable interpreted `proposition`. New strict responses also
+contain per-mention `quotations`, `unattributed_quotations` and `limitations`.
+The old model-written `context` quotation is no longer requested. Historical
+saved records remain unchanged and readable.
+
+A quotation is wording the selected document attributes to an authority, not an
+arbitrary excerpt containing a reference. Its locator contains `unit_id`,
+`quotation_as_written` and `occurrence_index`. `complete` remains an LLM
+judgment with mechanical clipping checks. New quotations nested under a citation
+require `attribution: explicit`: the document must clearly establish the
+association, including ordinary legal citation notation. Proximity alone is
+insufficient. Apparent authority quotations without a clear association remain
+in `unattributed_quotations` with `attribution: uncertain` and a required nonblank
+`reason` explaining ambiguity, missing context or OCR problems. Preserve visible
+fragments with `complete: false`; never reconstruct unreadable wording.
+Propositions describe the document's claims, not verified holdings.
+
+Python enumerates literal and formatting-tolerant matches, maps them to canonical
+source positions, merges equivalent occurrences in source order, and applies the
+index within the supplied unit. It does not broaden to another unit or guess a
+replacement occurrence. Existing window ownership and clipping safeguards remain.
+The shared matcher tolerates whitespace/case/typography and invisible soft
+hyphens, not spelling changes, semantic similarity or visible hyphen removal.
+
+After locating a citation, Python extracts its original wording and up to 300
+characters of context on each side within the supplied window, recording context
+offsets and clipping. An independently identified quotation can be longer than
+that excerpt. Case-name validation is separate: unconfirmed wording in the
+excerpt neither invalidates a citation location nor proves absence from the
+whole document. No authority-level name fallback converts an unconfirmed field
+into source fact.
+
+Quotation text is shared by source version and original range, with distinct
+citation attributions retained. Identical wording at other positions or versions
+remains separate. Source locations, metadata warnings, quotation resolution,
+partial/unavailable text and attribution uncertainty travel to the controller
+separately. Failures record attempted text, unit, index and candidate locations.
+Citation-location coverage can complete while quotation limitations remain;
+neither is a substantive legal-verification result.
+
+Unclear-attribution reasons are saved per attribution entry, independently of
+source-location success. Shared quotation text is stored once; result
+`extraction.unattributed_quotations` entries reference its quotation ID and source
+location with their individual reasons. A citation's `quotation_ids` contains
+explicit associations only; internal/historical non-explicit attempts are
+separately referenced by `unattributed_quotation_ids`, retaining the reported
+association for inspection. They do not erase the citation or quotation wording.
+
+Legacy inferred associations remain readable and are qualified as unresolved
+on deep-copied reporting views; original artifacts and source-based IDs are
+unchanged. Reasons remain visible in citation-review reporting even if a later
+overview omits the quotation. Counts describe the latest extraction observation;
+previous unresolved attribution issues remain listed. The controller inspects
+reasons and chooses further reading, research, notes or a qualified finding. No
+automatic retry or new quotation-completion gate is added. Existing unconfirmed
+citation-location completion checks still apply. Extraction version 5 prevents
+older checkpoints from certifying the explicit-only policy.
+
+A resolved quotation establishes wording in the reviewed document only. The
+controller may search primary opinions with that wording and compare alterations,
+omissions, attribution and context. A search miss does not establish fabrication.
+There is no automatic comparison workflow or separate quotation-verification LLM.
+The extraction plan version prevents old checkpoints certifying the changed
+operation. New citation detectors, eyecite-generated anchors and replacing
+occurrence counting remain deferred.
+
+### Candidate recovery across source interruptions
+
+When a valid citation/quotation locator has no complete match, legal extraction
+can return source-exact fragment candidates. It does not classify or remove
+headers, footers, stamps, footnotes or intervening body text. Complete literal
+and formatting-tolerant matches retain their existing behavior. Invalid units,
+nonpositive/noninteger indexes and out-of-range indexes on complete matches do
+not trigger broader searches.
+
+The reusable fragment utility normalizes a search view with original-position
+mapping, indexes maximal leading whole-token fragments beginning in the supplied
+unit, and looks for the exact remaining query tokens later in the same window.
+It does not omit query words or repair inside-word breaks. Paired candidates
+require known same/adjacent PDF pages and compatible document parts/table cells;
+unknown structure permits leading evidence only. Unrecorded non-whitespace
+content between blocks also prevents pairing. Geometric reading order remains
+unverified. This is bounded candidate discovery, not exhaustive arbitrary-gap
+matching.
+
+Candidate groups share indexed trailing ranges rather than materializing a
+cross-product of repeated fragments. Ranking prefers paired candidates, longer
+leading fragments, smaller gaps, then source order; rank never establishes
+identity. The original occurrence index is retained but not applied to fragment
+candidates. No first alternative is silently accepted.
+
+`interruption_recovery` reports candidate counts, source ranges/pages/blocks,
+query-token coverage, source-exact fragment and gap text where it fits, and SQL
+navigation references. The full intervening range stays inspectable. Large text
+is explicitly marked `body_not_presented` rather than displayed as a misleading
+complete excerpt. Additional recovery output defaults to **2,000 estimated
+tokens including metadata** (`LEGAL_FRAGMENT_RECOVERY_TOKENS`). Omitted alternatives
+are counted; their compact index remains in the research artifact's
+`interruption_candidates` field. Original target text remains in its pinned
+source artifact and file ranges; artifact JSON offsets and original-text offsets
+are distinct.
+
+A fragment is not a complete citation or contiguous quotation. Recovery keeps
+the original location unresolved, quotation text unconfirmed, and completeness
+limitations visible. The controller can inspect original ranges, use a verified
+fragment for further research, or preserve a qualified finding in notes. There
+is no required retry sequence, automatic acceptance tool or header-classification
+step. Other phrase-reading tools are unchanged. Extraction checkpoint versioning
+prevents earlier checkpoints from certifying this changed behavior.

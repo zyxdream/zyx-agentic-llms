@@ -296,7 +296,7 @@ def test_failed_question_calls_do_not_become_pinned_clarifications(context_row, 
     assert completed_bytes(row) == before
 
 
-@pytest.mark.parametrize('bad_result', ['missing', 'empty', 'oversized', 'incomplete'])
+@pytest.mark.parametrize('bad_result', ['missing', 'empty', 'invalid', 'incomplete'])
 def test_invalid_summary_preserves_previous_valid_checkpoint(context_row, monkeypatch, bad_result):
     row = context_row
     payload = json.loads(row.payload_json)
@@ -309,13 +309,127 @@ def test_invalid_summary_preserves_previous_valid_checkpoint(context_row, monkey
             raise token_budget.IncompleteStructuredOutput('Output was incomplete')
         if bad_result == 'missing':
             return None
-        return SimpleNamespace(summary='' if bad_result == 'empty' else 'oversized ' * 1000)
+        return SimpleNamespace(summary='' if bad_result == 'empty' else 123)
     monkeypatch.setattr(base, 'chat_completion_parse', invalid)
     before = completed_bytes(row)
     with pytest.raises(agent_context.CompactionError):
         prepare(row)
     assert checkpoint(row) == prior
     assert completed_bytes(row) == before
+
+
+@pytest.mark.parametrize('summary_tokens', [4011, 12000])
+def test_summary_target_overrun_is_accepted_without_shortening(context_row, monkeypatch, summary_tokens):
+    row = context_row
+    monkeypatch.setattr(agent_context, 'SUMMARY_TOKENS', 4000)
+    monkeypatch.setattr(agent_context, 'BATCH_TOKENS', 100000)
+    request = request_for(row)
+    baseline = token_budget.estimate_text_request(request)
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'context-test',
+        token_budget.SAFETY_MARGIN + 256 + baseline + 20000)
+    add_group(row, [{'artifact_id': 'original', 'text': 'source evidence ' * 25000}])
+    # Match the Sullivan failure's exact count without copying private case text
+    # into a test or requiring an ignored live-run artifact on CI.
+    summary = ' finding' * summary_tokens
+    assert agent_context.token_count(summary) == summary_tokens
+    before = completed_bytes(row)
+    prompts = summary_provider(monkeypatch, summary)
+    token = claim(row)
+    result = prepare(row, request, token=token)
+    assert len(prompts) == 1
+    assert checkpoint(row)['summary'] == summary.strip()
+    token_budget.validate_text_request({**request, 'input': result})
+    assert prepare(row, request, token=token) == result
+    assert len(prompts) == 1
+    assert completed_bytes(row) == before
+
+
+def test_complete_input_overflow_is_shortened_and_remeasured(context_row, monkeypatch):
+    row = context_row
+    request = request_for(row)
+    budget = token_budget.usable_input_budget(request)
+    add_group(row, [{'text': 'new evidence ' * 8000}])
+    summaries = [' finding' * (budget * 2), ' finding' * budget, 'Keep source-1; unresolved.']
+    prompts = []
+    def summarize(prompt, schema, **kwargs):
+        prompts.append(prompt)
+        return SimpleNamespace(summary=summaries[len(prompts) - 1])
+    monkeypatch.setattr(base, 'chat_completion_parse', summarize)
+    before = completed_bytes(row)
+    token = claim(row)
+    result = prepare(row, request, token=token)
+    assert len(prompts) == 3  # Ordinary compaction plus two shortening calls.
+    assert all('Shorten the conversation summary' in p for p in prompts[1:])
+    assert checkpoint(row)['summary'] == summaries[-1]
+    token_budget.validate_text_request({**request, 'input': result})
+    assert prepare(row, request, token=token) == result
+    assert len(prompts) == 3
+    assert completed_bytes(row) == before
+
+
+@pytest.mark.parametrize('shrinks', [True, False])
+def test_shortening_is_bounded_and_reports_complete_input_budget(context_row, monkeypatch, shrinks):
+    row = context_row
+    request = request_for(row)
+    budget = token_budget.usable_input_budget(request)
+    add_group(row, [{'text': 'new evidence ' * 8000}])
+    prompts = []
+    def summarize(prompt, schema, **kwargs):
+        prompts.append(prompt)
+        count = budget * (4 - len(prompts)) if shrinks else budget * 3
+        return SimpleNamespace(summary=' finding' * count)
+    monkeypatch.setattr(base, 'chat_completion_parse', summarize)
+    before = completed_bytes(row)
+    with pytest.raises(agent_context.CompactionError, match=f'usable input budget is {budget}'):
+        prepare(row, request)
+    assert len(prompts) == 3
+    assert checkpoint(row)['summary'] == (' finding' * (budget if shrinks else budget * 3)).strip()
+    assert completed_bytes(row) == before
+
+
+def test_fixed_input_overflow_does_not_request_useless_shortening(context_row, monkeypatch):
+    row = context_row
+    payload = json.loads(row.payload_json)
+    payload['agent_context']['input'].append({'role': 'user', 'content': 'fixed requirements ' * 20000})
+    row.payload_json = service.encode(payload); db.session.commit()
+    # No compactable source history can remove fixed requirements.
+    prompts = summary_provider(monkeypatch, 'Keep source-1.')
+    with pytest.raises(agent_context.CompactionError, match='estimated tokens; its usable input budget'):
+        prepare(row)
+    assert len(prompts) == 1  # Existing small history is compacted first.
+
+
+def test_retry_reuses_shortening_saved_before_checkpoint_commit(context_row, monkeypatch):
+    row = context_row
+    request = request_for(row)
+    add_group(row, [{'text': 'new evidence ' * 8000}])
+    large = ' finding' * (token_budget.usable_input_budget(request) * 2)
+    small = 'Keep source-1; unresolved.'
+    prompts = []
+    def summarize(prompt, schema, **kwargs):
+        prompts.append(prompt)
+        return SimpleNamespace(summary=small if 'Shorten the conversation summary' in prompt else large)
+    monkeypatch.setattr(base, 'chat_completion_parse', summarize)
+    original_save = agent_context._save
+    interrupted = False
+    def save(row, key, value):
+        nonlocal interrupted
+        if key == 'working_context' and value['summary'] == small and not interrupted:
+            interrupted = True
+            raise SoftTimeLimitExceeded()
+        return original_save(row, key, value)
+    monkeypatch.setattr(agent_context, '_save', save)
+    with pytest.raises(SoftTimeLimitExceeded):
+        prepare(row, request)
+    assert len(prompts) == 2
+    assert json.loads(row.payload_json)['agent_context']['compaction_parts']
+    service.stop(row, 'Worker stopped during summary shortening')
+    service.retry(row)
+    tasks.dispatch(row)
+    result = prepare(row, request)
+    assert len(prompts) == 2
+    assert checkpoint(row)['summary'] == small
+    token_budget.validate_text_request({**request, 'input': result})
 
 
 def test_retry_reuses_successful_compaction_batches(context_row, monkeypatch):

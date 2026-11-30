@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "benchmark_version": "document-reading-v2",
+  "workflows": [
+    {
+      "id": "sullivan_full_review",
+      "title": "Full brief review and correction letter",
+      "project_documents": [
+        "sullivan_brief"
+      ],
+      "turns": [
+        {
+          "id": "R1",
+          "prompt_file": "prompts/R1.txt",
+          "prompt_sha256": "74f010e53f1341a59baa03bf03694efaf2d3f194b9ab88600b5b285fa6970fd5",
+          "attachments": []
+        }
+      ],
+      "historical_context": {
+        "perspective": "pre_filing_review",
+        "cutoff_date": "2026-04-09",
+        "cutoff_basis": "Original motion, Doc 9 filing stamp on PDF page 1; immediately before filing, without assuming an exact time zone.",
+        "research_mode": "open_research",
+        "on_exposure": "record_and_continue"
+      }
+    },
+    {
+      "id": "paper_comparison",
+      "title": "Whole-paper comparison",
+      "project_documents": [
+        "paper_a",
+        "paper_b"
+      ],
+      "turns": [
+        {
+          "id": "R2",
+          "prompt_file": "prompts/R2.txt",
+          "prompt_sha256": "17abf2737d7adec64458110cfde5c459d9fc28a7af22b3fcd3e79bb97c414f01",
+          "attachments": []
+        }
+      ]
+    }
+  ],
+  "files": {
+    "sullivan_brief": {
+      "path": "instance/evaluation-inputs/document-reading-v1/agent-inputs/provisional-relief-motion.pdf",
+      "filename": "provisional-relief-motion.pdf",
+      "sha256": "11b39c96303f236e36b1468258aae4067e73bd6913c04a15897c2d71a41cc880",
+      "bytes": 821782,
+      "original": "instance/evaluation-inputs/hg-briefs/Sullivan Dirty Brief.pdf",
+      "pages": 30
+    },
+    "paper_a": {
+      "path": "instance/evaluation-inputs/document-reading-v1/agent-inputs/paper-a.pdf",
+      "filename": "paper-a.pdf",
+      "sha256": "23e3249e9a1e75418d82efecab0ea8c4d033b89c93742f63208d47ce01f21233",
+      "bytes": 885323,
+      "source_url": "https://arxiv.org/pdf/2005.11401v4",
+      "version": "2005.11401v4",
+      "pages": 19
+    },
+    "paper_b": {
+      "path": "instance/evaluation-inputs/document-reading-v1/agent-inputs/paper-b.pdf",
+      "filename": "paper-b.pdf",
+      "sha256": "f1ee7e927c3fb31beb2146f8c205692a91b40dadd65d80e025c6686e4d430953",
+      "bytes": 326612,
+      "source_url": "https://arxiv.org/pdf/2007.01282v2",
+      "version": "2007.01282v2",
+      "pages": 6
+    }
+  },
+  "evaluator_only_files": [
+    "reviewer-checks.json",
+    "exposure-watchlist.json"
+  ],
+  "evaluator_reference_files": {
+    "sullivan_letter": {
+      "path": "instance/evaluation-inputs/hg-briefs/Sullivan Correction Letter.pdf",
+      "filename": "Sullivan Correction Letter.pdf",
+      "sha256": "907127d4745c07606af1bc7ed442ffbc75c2daaa0e4d9a36913941a9bc02b008",
+      "bytes": 316000,
+      "human_only": true
+    }
+  },
+  "held_out_from_uploads": [
+    "instance/evaluation-inputs/hg-briefs/Sullivan Correction Letter.pdf",
+    "instance/evaluation-inputs/model-benchmark-v1/counsel-correction-letter.pdf"
+  ],
+  "execution": {
+    "fresh_project_per_workflow": true,
+    "sequential_runs": true,
+    "natural_prompts": true,
+    "repeat_count": 1,
+    "providers_mocked": false,
+    "stop_on_failure_or_clarification": true
+  },
+  "comparison_limits": [
+    "V2 makes R1 a pre-filing historical assessment on April 9, 2026; v1 is not a matched independent-discovery baseline.",
+    "Normal online research remains available. Later-source exposure is recorded, not an automatic cancellation or pause.",
+    "Correction letter, reviewer checks and exposure watchlist remain evaluator-only; never upload them, mount them for agent Python, or supply them to model-based grading.",
+    "Missing exposure evidence is not guaranteed blindness; prior model knowledge remains a limitation.",
+    "Score execution, historical compliance, independent discovery, correctness and disclosure separately.",
+    "R2 prompt and original PDF bytes remain unchanged from v1.",
+    "These documents do not force compaction or multiple batches at the default 128k cap."
+  ]
+}

@@ -38,10 +38,14 @@ def _located_item(meta, authority, occurrence):
     identity = {**_version(meta), 'start': location['start'], 'end': location['end']}
     return {'review_item_id': 'citation_' + _key(identity),
         'citation': occurrence['citation_as_written'], 'kind': authority['kind'],
-        'case_name': occurrence.get('case_name_as_used') or authority.get('case_name'),
+        'case_name': (occurrence.get('case_name_as_used') if 'case_name_validation' in occurrence
+                      else occurrence.get('case_name_as_used') or authority.get('case_name')),
         'lookup_citation': authority.get('lookup_citation'),
         'proposition': occurrence.get('proposition'), 'context': occurrence.get('context'),
-        'source_location': location, 'location_uncertain': bool(occurrence.get('location_uncertain'))}
+        'source_location': location, 'location_uncertain': bool(occurrence.get('location_uncertain')),
+        **{k: copy.deepcopy(occurrence[k]) for k in ('reported_case_name', 'case_name_validation',
+            'matching_method', 'location_status', 'context_location', 'context_clipped',
+            'interpretation_status', 'quotation_ids', 'unattributed_quotation_ids') if k in occurrence}}
 
 
 def record_window(record, scope_id, meta, window, raw, unlocated=()):
@@ -77,7 +81,8 @@ def record_window(record, scope_id, meta, window, raw, unlocated=()):
         uid = 'citation_' + _key(identity)
         lead = {'review_item_id': uid, 'citation': label, 'kind': outcome.get('kind', 'case'),
             'case_name': outcome.get('case_name'), 'proposition': outcome.get('proposition'),
-            'context': outcome.get('context'), 'location_uncertain': True,
+            'context': None, 'location_uncertain': True,
+            **{k: copy.deepcopy(outcome[k]) for k in ('quotation_ids', 'unattributed_quotation_ids', 'location_diagnostic') if k in outcome},
             'source_location': {**_version(meta), 'filename': meta['filename'],
                                 'start': lo, 'end': hi}}
         if not any(_resolves_lead(lead, found) for found in items.values()
@@ -97,6 +102,9 @@ def finish(record, scope_id):
                 limitations.append({'target_id': target['target_id'], 'reason': 'Source extraction is incomplete or unverified.'})
     if any(item.get('location_uncertain') for item in _items(scope)):
         limitations.append({'reason': 'Some identified references have no confirmed original-text location.'})
+    from backend.domains.legal.authority_research import extraction_report
+    extraction = extraction_report(record)
+    scope['extraction_warnings'] = {k: extraction[k] for k in ('quotation_locations', 'metadata_warnings', 'quotation_limitations', 'unattributed_quotations')}
     scope.update(discovery_complete=bool(coverage.get('complete')) and not limitations,
                  limitations=limitations, revision=scope['revision'] + 1)
 
@@ -114,11 +122,45 @@ def _describe(scopes):
             limitations.append({'review_scope_id': scope['id'], 'targets': scope['targets'],
                                 'details': scope.get('limitations') or ['Citation discovery is incomplete.']})
     return {'review_items': list(items.values()), 'review_limitations': limitations,
-            'review_scope_ids': [scope['id'] for scope in scopes]}
+            'review_scope_ids': [scope['id'] for scope in scopes],
+            'extraction_warnings': [{'review_scope_id': scope['id'], **scope['extraction_warnings']}
+                                    for scope in scopes if scope.get('extraction_warnings')]}
+
+
+def _merge_attribution_warnings(previous, current):
+    """A later extraction that omits a quote does not resolve its attribution."""
+    result = copy.deepcopy(current)
+    retained, seen = [], set()
+    for item in [*previous.get('unattributed_quotations', []), *current.get('unattributed_quotations', [])]:
+        identity = service.encode({k: v for k, v in item.items() if k != 'research_id'})
+        if identity not in seen:
+            retained.append(copy.deepcopy(item))
+            seen.add(identity)
+    result['unattributed_quotations'] = retained
+    reasons = ['Quotation ' + item['quotation_id'] + ': attribution unresolved: ' + item['reason']
+               for item in retained]
+    result['quotation_limitations'] = list(dict.fromkeys([*result.get('quotation_limitations', []), *reasons]))
+    return result
+
+
+def _reporting_scopes(record):
+    # Historical snapshots may contain inferred links and generic warnings.
+    # Derive current qualifications on copies; never rewrite those snapshots.
+    scopes = copy.deepcopy(list(record.get('review_scopes', {}).values()))
+    active = {s['target_id'] for s in record.get('coverage', {}).get('scope', [])}
+    if record.get('quotations') and active:
+        from backend.domains.legal.authority_research import extraction_report
+        extraction = extraction_report(record)
+        for scope in scopes:
+            if {t['id'] for t in scope['targets']} == active:
+                current = {k: copy.deepcopy(extraction[k]) for k in
+                    ('quotation_locations', 'metadata_warnings', 'quotation_limitations', 'unattributed_quotations')}
+                scope['extraction_warnings'] = _merge_attribution_warnings(scope.get('extraction_warnings', {}), current)
+    return scopes
 
 
 def describe(record, run_id):
-    return _describe([scope for scope in record.get('review_scopes', {}).values()
+    return _describe([scope for scope in _reporting_scopes(record)
                       if scope.get('run_id') == run_id])
 
 
@@ -167,7 +209,7 @@ def for_run(row):
         record = json.loads(saved.content_json)
         values = record.get('review_scopes', {})
         step = db.session.get(AgentStep, saved.step_id)
-        candidates = (list(values.values()) if values else
+        candidates = (_reporting_scopes(record) if values else
                       [_legacy_scope(record, row)] if step and step.name == 'lookup_authorities' else [])
         for scope in candidates:
             if not scope or scope.get('run_id') != row.id:
@@ -175,7 +217,13 @@ def for_run(row):
             known = identified.setdefault(scope['id'], {})
             for item in _items(scope):
                 known[item['review_item_id']] = copy.deepcopy(item)
+            scope = copy.deepcopy(scope)
+            for item in scope.get('extraction_warnings', {}).get('unattributed_quotations', []):
+                item.setdefault('research_id', saved.id)
             old = scopes.get(scope['id'])
+            if old and old.get('extraction_warnings'):
+                scope['extraction_warnings'] = _merge_attribution_warnings(
+                    old['extraction_warnings'], scope.get('extraction_warnings', old['extraction_warnings']))
             if old is None or (scope['sequence'], scope['revision']) >= (old['sequence'], old['revision']):
                 scopes[scope['id']] = scope
     required = []
@@ -297,6 +345,15 @@ def render(coverage):
             for target in gap['targets']:
                 lines.append('- ' + _cell(target.get('filename')) + ': selected source characters '
                              + str(target['start']) + '–' + str(target['end']) + '; discovery incomplete.')
+    for warning in coverage.get('extraction_warnings', []):
+        counts = warning['quotation_locations']
+        lines.append('- Latest extraction observation, attributed quotations: ' + str(counts['resolved']) + ' located in the document, '
+                     + str(counts['unresolved']) + ' unlocated, ' + str(counts['partial'])
+                     + ' partial/unavailable; comparison against authorities remains a separate check.')
+        if warning['metadata_warnings']:
+            lines.append('- Some reported case names remain unconfirmed in the inspected excerpts; resolved citation locations are retained.')
+        for limitation in warning['quotation_limitations']:
+            lines.append('- Quotation extraction limitation: ' + _cell(limitation))
     if not coverage['review_items']:
         lines.append('No citation uses were identified in the declared audit scope. This is not proof that none exist.')
         return '\n'.join(lines)

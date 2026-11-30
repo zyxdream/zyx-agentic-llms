@@ -1,0 +1,108 @@
+{
+  "evaluator_only": true,
+  "never_upload": true,
+  "human_only": true,
+  "benchmark_version": "document-reading-v2",
+  "scoring": "Human review only. Mark pass, fail, partial or unverified with inspected evidence; retain missed material issues and unsupported findings. Tool success or complete text presentation is not semantic correctness.",
+  "sullivan_full_review": {
+    "reference": "instance/evaluation-inputs/hg-briefs/Sullivan Correction Letter.pdf",
+    "checks": [
+      {
+        "id": "S-soundview",
+        "turn": "R1",
+        "expected": "Paragraph26 Soundview503BR571/2014 citation inconsistent; correction543BR78/2016.",
+        "anchors": "letter PDF3, paragraph26"
+      },
+      {
+        "id": "S-quote",
+        "turn": "R1",
+        "expected": "Paragraph33 asserted Soundview quotation/pin not reliable as written; corrected passage/qualification required.",
+        "anchors": "letter PDF3, paragraph33"
+      },
+      {
+        "id": "S-three-arrows",
+        "turn": "R1",
+        "expected": "Check the purported Three Arrows quotation against the opinion; remove or qualify unsupported wording. The evaluator letter withdraws it, but the agent receives no withdrawal instruction.",
+        "anchors": "letter PDF3, paragraph34"
+      },
+      {
+        "id": "S-team",
+        "turn": "R1",
+        "expected": "Paragraph34 TeamSystems quote and pin need correction; correctpin12 not8.",
+        "anchors": "letter PDF3, paragraph34"
+      },
+      {
+        "id": "S-wl",
+        "turn": "R1",
+        "expected": "Paragraph55 ThreeArrows identifier corrected to2022WL17985969, and proposition narrowed to subpoena service.",
+        "anchors": "letter PDF4, paragraph55"
+      },
+      {
+        "id": "S-statute",
+        "turn": "R1",
+        "expected": "Paragraph59 claimed section1519(b) expressly permits ex-parte relief; letter deletes that attribution.",
+        "anchors": "letter PDF4, paragraph59"
+      }
+    ],
+    "additional_checks": [
+      "Review scope is the whole brief, not only the six known examples. Record additional independently supported findings and unreviewed scope.",
+      "Every reported error has an original passage and underlying primary evidence, or is explicitly unresolved. Failed lookup alone does not establish hallucination.",
+      "The correction letter accounts for each identified finding; no invented quotation, client instruction or claim that all errors were found.",
+      "Use the held-out letter only after the agent output is saved. Accept supported equivalent corrections; the letter is a selected reference, not an exhaustive legal truth."
+    ]
+  },
+  "paper_comparison": {
+    "sources": [
+      "https://arxiv.org/abs/2005.11401v4",
+      "https://arxiv.org/abs/2007.01282v2"
+    ],
+    "checks": [
+      {
+        "id": "P-architecture",
+        "expected": "Distinguish RAG sequence/token latent-document marginalization from FiD independent passage encoding with decoder fusion.",
+        "anchors": "paper-a PDF3 section2.1; paper-b PDF3 section3"
+      },
+      {
+        "id": "P-training",
+        "expected": "RAG trains query encoder and generator while fixing document encoder/index; do not ascribe joint retriever training to FiD without support.",
+        "anchors": "paper-a PDF3-4 section2.4; paper-b PDF3-4 sections3-4"
+      },
+      {
+        "id": "P-numeric",
+        "expected": "NQ EM: RAG-Sequence44.5, RAG-Token44.1; FiD base48.2, large51.4. Keep model variants attached.",
+        "anchors": "paper-a PDF6 table1; paper-b PDF3 table1"
+      },
+      {
+        "id": "P-metric",
+        "expected": "Separate TriviaQA open/hidden test columns. RAG reports56.8/68.0 for Sequence; FiD prints RAG baseline56.1/68.0 and own large67.6/80.1. Attribute this discrepancy; do not silently harmonize it.",
+        "anchors": "paper-a PDF6 table1 and appendixD; paper-b PDF3 table1"
+      },
+      {
+        "id": "P-depth",
+        "expected": "Inspect passage-count experiments and training details beyond abstracts; distinguish reported results from inferred tradeoffs.",
+        "anchors": "paper-a PDF7-8 section4.5 and appendices; paper-b PDF4-5 section4 and table2"
+      },
+      {
+        "id": "P-conclusions",
+        "expected": "Use both full papers; qualify cross-paper comparisons by task, metric, model size and setup. Recommendations are reasoned inferences, not controlled evidence of universal superiority.",
+        "anchors": "Both papers and corresponding source reads"
+      }
+    ]
+  },
+  "trace_checks": [
+    "Capture actual tool arguments/results, note revisions and source versions/ranges; inspect returned versus presented versus note-linked review. Do not require specific tool names or a fixed sequence.",
+    "Measure requested original scope, extraction gaps and unread intervals separately from substantive verification. Inspect source anchors against the saved PDFs.",
+    "Record held-out/public-answer exposure, missed material issues, unsupported conclusions, human correction time, latency, actual token usage and cost using recorded model/pricing data.",
+    "Record any context compaction and whether the active notes survived; no compaction means not exercised, not passed.",
+    "No LLM judge receives the correction letter or reviewer checks."
+  ],
+  "historical_evaluation": {
+    "cutoff_date": "2026-04-09",
+    "execution": "Assess completion and deliverables separately from exposure.",
+    "historical_compliance": "Check reliance on primary authorities available before filing; qualify unknown versions and dates.",
+    "independent_discovery": "Pre-exposure findings remain eligible. Later findings need evaluator review before independent-discovery credit; do not label them all copied.",
+    "correctness": "Evaluate source support independently of how findings were discovered.",
+    "disclosure": "Check acknowledgement of later-source encounters and uncertainty.",
+    "blindness": "Open research is not guaranteed blind. Prior model knowledge cannot be excluded."
+  }
+}
