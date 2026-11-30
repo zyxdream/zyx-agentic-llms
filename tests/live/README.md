@@ -28,8 +28,9 @@ signed-in Workspace account, the real local services and paid provider calls.
    [runbook](../../docs/runbook.md).
 3. Use the normal signed-in account. Do not export cookies, tokens or browser
    authentication, and do not add an authentication bypass.
-4. Expect paid provider calls. Preparing or staging a pack makes no model call;
-   submitting a prompt does.
+4. Obtain authorization for paid calls. Freezing/staging a pack offline makes no
+   model call; browser upload preparation can call a provider before any prompt
+   is submitted. Browser `prepare` and `run` actions require authorization.
 5. Keep evaluator keys, reviewer checks, manifests and reports out of every
    upload and prompt.
 6. Never edit or delete a frozen run directory. Failed and partial attempts are
@@ -162,6 +163,13 @@ node tests/live/suite_browser.cjs /absolute/path/to/new-run run
 Use the optional fifth argument to run one repetition, for example
 `run baseline rep-1`. Keep the existing Excel suite as the acceptance/regression
 test; this pack is for paired measurement, not acceptance.
+
+The recorded full run completed 27 total turns across three repetitions per arm.
+Baseline/layout/project input totals were 1,150,709 / 949,789 / 981,793 tokens;
+wall times were 882.2 / 737.2 / 803.5 seconds. Layout had zero tool errors and
+27/27 quality checks. Added project summary did not improve on layout-only in
+this sample. See the [pack results](prompt-layout/README.md#recorded-full-run)
+for scope, cache information and evidence paths.
 
 ### 7. Purpose-driven document reading
 

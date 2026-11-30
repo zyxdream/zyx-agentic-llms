@@ -1,14 +1,13 @@
 # Flexible drafting test inputs
 
-Fictional inputs copied byte-for-byte from the previously validated local
-spreadsheet closeout case. Follow
-[the UI test scenario](../../scenarios/flexible-document-drafting-live-case.md).
+Fictional invoice and ledger inputs for spreadsheet-to-document evaluation.
+Upload `invoices.xlsx` and `accounting/ledger.csv` for the core task; the unrelated
+`marketing/ledger.csv` tests duplicate-name handling and scope selection.
+Ask the agent to reconcile invoices and payments, explain overdue balances as of
+November 8, 2026, and draft a source-linked Markdown summary. Preserve leading-zero
+invoice identifiers and keep unsupported assumptions explicit.
 
-Upload `invoices.xlsx` and `accounting/ledger.csv` for the core test.
-`marketing/ledger.csv` is the optional unrelated duplicate-name input.
-`expected-results.json` and `original-sha256.json` are tester-side checks;
-do not upload them as source evidence.
-
-The reporting cutoff is November 8, 2026. The core combined scenario was run
-locally on November 9, 2026; see
-[the observed results](../../scenarios/spreadsheet-to-markdown-live-results-2026-11-09.md).
+`expected-results.json` contains evaluator-side calculations and
+`original-sha256.json` records input identity. Never upload either as source
+material. Use the normally authenticated Workspace and the authorization,
+capture and review rules in [the live evaluation registry](../../live/README.md).

@@ -2,7 +2,7 @@
 
 ## Historical perspective and open research
 
-R1 now asks the agent to act as counsel reviewing the motion immediately before
+R1 asks the agent to act as counsel reviewing the motion immediately before
 its **April 9, 2026 filing**. The date comes from the original motion's filing
 stamp (Doc 9, PDF page 1), not the held-out correction letter. Primary authorities
 must have been available at that point. Publication/effective dates are different
@@ -54,7 +54,7 @@ mistyped artifact ID, corrected before writer generation.
 Both initial lookups used overview, not an exhaustive occurrence audit. Unresolved
 citation locations changed from 19/132 to 11/124, with 113 located in both runs;
 unresolved unique quotation locations changed from 12/58 to 6/55. The extracted
-sets differed, so these counts do not establish improved discovery recall or
+sets differed, so these counts do not establish finding a greater share of all relevant references or
 isolate the effect of prompt wording. The specific wrong-starting-unit defect
 remained. Later correction-related sources were listed at step 17 and a correction
 was cited in search synthesis at step 115; the final report disclosed exposure.
@@ -110,7 +110,7 @@ that a current response is byte-identical; the audit claims identity only when
 an explicit saved content hash matches. It never downloads, extracts or sends
 held-out documents to a model. Do not silently rerun exposed or failed attempts.
 
-## Validation and later execution
+## Validation and execution
 
 Preparing this pack, validation, and freezing a run directory make no provider
 calls. The first live attempt is recorded above. Upload
@@ -122,7 +122,7 @@ browser and owned services; see the [live registry](../README.md).
 # Offline validation only; safe to run without a browser or provider.
 .venv/bin/python tests/live/document-reading/prepare.py --validate-only
 
-# Later, freeze a new ignored run directory without contacting a provider.
+# Freeze a new ignored run directory without contacting a provider.
 .venv/bin/python tests/live/document-reading/prepare.py --label document-reading-v2 --cdp-port 64954
 
 # Only after authorization; these commands can upload and call paid providers.
@@ -139,6 +139,17 @@ final chat results, Markdown, screenshots and DOCX files, and stops on ordinary
 failure or clarification. Do not resubmit an admitted run. The wrapper collects
 after the child exits and preserves a failed driver's exit status even if
 collection also fails. Exposure accounting never controls application execution.
+
+The browser observer has a 35-minute observation limit. An observer timeout does
+not stop the application run. Inspect its saved ID using
+`tests/live/model-benchmark/status.py`; never submit the same prompt again merely
+to keep watching. The driver's preparation waits for a visible Send button and
+can fail while the agent is busy. Once the application reaches completion, reuse
+the same run directory and existing run ID to capture the result. Record observer
+failures separately from application failures and explicit application retries.
+The pack can be `partial` when only R1 was requested; inspect the selected turn's
+status to decide whether that case completed.
+
 
 The pack collector reuses the scoped evidence collector and adds
 `contamination-audit.json` and `CONTAMINATION-REPORT.md`. It inspects saved tool
@@ -248,7 +259,7 @@ for new runs: first content-read and first-save steps, later updates, the last
 explicit review's considered observations, and pre-compaction checkpoint decisions.
 Older records without this tracking remain qualified. Inspect the notes themselves
 for useful findings, uncertainty and source links; no minimum save count or fixed
-reading/research sequence earns a pass. No new live run is implied by these reports.
+reading/research sequence earns a pass. These diagnostics report observations; they do not award a quality pass.
 
 ## Offline citation-location diagnostic replay
 

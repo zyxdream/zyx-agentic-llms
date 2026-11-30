@@ -44,8 +44,18 @@ Extraction indexes are displayed as extraction blocks rather than document
 paragraph numbers. Historical manifests retain their existing location labels.
 The parser uses no LLM inference or text correction. Existing LLM summaries
 remain separate and receive source text with compact locations, not the expanded
-layout manifest. Query interpretation and location-aware retrieval are separate
-follow-up work.
+layout manifest. Document cards expose available native location capabilities.
+`search_sources` accepts structured locations and query alternatives; unresolved
+restrictions do not silently expand to the whole file. `read_documents` supports
+query-free full/selective reading with source-version-bound progress and durable
+notes. See [retrieval and reading](agent-harness.md#scoped-source-retrieval).
+
+**Canonical extracted text** means the saved parser output used for character
+positions. Python supplies zero-based offsets with an exclusive end; rendered
+page headers, summaries and normalized search text do not change those positions.
+Native locations are labels or structure actually recorded from the document,
+such as a PDF page position or a DOCX numbered paragraph. A text extraction block
+or a source unit supplied to citation extraction is not a native paragraph label.
 
 ## Interface behavior
 
@@ -65,7 +75,7 @@ The existing file types and quotas are unchanged. Unsupported formats, Office lo
 
 Folder names are added to catalog responses with one bounded query when folders are present. Existing folder IDs and source identities are unchanged. The New project folder chooser remains naming-only.
 
-## Verification
+## Recorded interface verification
 
 - **501 backend tests passed**, with `ZYX_E2E=1 ZYX_REPLAY_E2E=1 ZYX_PYTHON_LIVE=1`, external provider calls blocked/mocked, real isolated Redis/Celery and Docker checks enabled, and temporary databases/storage.
 - **108 component tests passed** and the production build compiled successfully.
@@ -76,7 +86,7 @@ Backend XML is under ignored `artifacts/workspace-documents/`; browser reports/s
 
 Workspace’s six owned local services were refreshed after confirming no active requests or preparation jobs. Frontend 3010 and API 5010 returned HTTP 200. Every application table fingerprint stayed unchanged, including the existing account, project and conversations; other-project listener PIDs were unchanged.
 
-Folder synchronization, attachment-to-project promotion and a combined gallery of all generated artifacts remain deferred. No pushes were made.
+Folder synchronization, attachment-to-project promotion and a combined gallery of all generated artifacts remain deferred.
 
 ## Adjustable tabs follow-up
 
@@ -85,7 +95,5 @@ Projects, conversation and the right dock now share one horizontal layout at eve
 Repeated opening selects an existing tab. Closing the active tab selects its left neighbour, or the first remaining tab. Closing the last hides the dock. Hiding keeps all tabs; closing/reopening Output keeps unsaved text in memory until navigation or page unload, where existing warnings apply. Hidden/inactive tab contents stay mounted, preserving scroll, expanded summaries and independent file-reader ranges. Conversation changes reset mounted view state and retain existing navigation guards.
 
 When preferred widths cannot fit, Projects collapses first; the right dock then narrows to 280px, preserving at least 320px for conversation. If both cannot fit, the dock hides and a short widening notice appears. Growing the window restores automatic reductions without changing saved widths. A manually expanded project list remains accessible on narrow windows when the dock is hidden. No full-screen inspector replaces the conversation.
-
-This follow-up changes no backend APIs, accounts, data or services and makes no pushes.
 
 Validation for the adjustable-tabs follow-up: **110 component tests**, **99 browser workflows**, and the production build passed. Browser coverage includes tab deduplication/closing/reopening with unsaved Output, independent readers, pointer/keyboard resizing, saved widths, narrow-window hiding/restoration and the retained agent/cancellation/reload workflows. Backend code was unchanged in this follow-up.

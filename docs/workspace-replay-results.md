@@ -1,15 +1,40 @@
 # Workspace mock-live verification
 
-## Current baseline (2026-11-19)
+## Current offline verification (2026-11-30)
 
-At the current role-settings baseline, the offline backend suite recorded **966 passed, 20 skipped,
+At application commit `56a649c`, the offline backend command completed with
+**1,183 passed, 20 skipped, zero failures** in **409.81 seconds**:
+
+```sh
+ZYX_E2E=1 .venv/bin/python -m pytest -q -p tests.offline_guard
+```
+
+External provider calls used test responses; databases and storage were temporary. The optional
+Redis/Celery and Docker checks were not enabled in this run. Frontend component,
+build and browser suites were not rerun for this documentation review. Their
+recorded results below describe their own code/date/flags, not a current universal
+pass count.
+
+The suite covers structured retrieval, original-text offsets, independent
+citation/quotation fields, explicit attribution, interruption candidates,
+reading observations and note checkpoints, soft summary targets, complete-input
+budget checks, durable retry, drafting and atomic publication.
+
+Paid-provider results are separate. The [live registry](../tests/live/README.md)
+records the completed historical Sullivan case and the full 27-turn prompt-layout
+comparison, including source exposure and unresolved work. Successful execution,
+mechanical validation and substantive quality are distinct judgments.
+
+## Recorded runtime baseline (2026-11-19)
+
+At that role-settings baseline, the offline backend suite recorded **966 passed, 20 skipped,
 0 failures**. The replay + Docker suite recorded **986 passed, 0 failures**. Re-run the
 commands rather than assuming these counts. The sections below record earlier
 replay and isolation passes and their counts at the time.
 
 The former Case Assistant browser suite was archived during the slim-down. It has now been adapted into the current Workspace API and shell, with a persistent test-only runner. Production authentication has no test-mode bypass.
 
-## Latest isolation follow-up
+## Recorded isolation verification (2026-11-12)
 
 After giving Workspace independent services, credentials and local authentication, the full matrix passed again: **469 backend tests, zero skipped; 86 frontend component tests; 54 browser workflows; production build passed**. A real frontend/backend first-run and reload smoke check also passed, and restarting Workspace left the other application running with unchanged listener PIDs. See [local isolation verification](local-isolation.md). The matched performance measurements below describe the earlier slim-down comparison; they were not rerun for the authentication/service-isolation change.
 
@@ -80,14 +105,16 @@ No slowdown was detected in this controlled sample. This comparison excludes mod
 
 The saved benchmark command was also verified with three additional before/after pairs; all twelve checks passed in every run, with 8.4% lower median whole-process time. Raw samples for that runner check are in `artifacts/workspace-replay/benchmark-runner-check/`.
 
-The original five-pair benchmark samples are saved under `artifacts/workspace-replay/performance/`. Reproduce them with `python tests/e2e/benchmark.py --baseline d8e334c --repeat 5` in the project Python environment.
+The original five-pair benchmark samples are saved under `artifacts/workspace-replay/performance/`. Reproduce them with `.venv/bin/python tests/e2e/benchmark.py --baseline d8e334c --repeat 5` in the project Python environment.
 
 ## Runtime and scope notes
 
 The local execution image was created by copying the current runtime code onto the already-installed local execution image, without network access. A clean rebuild from the Debian Dockerfile could not complete with networking disabled because its package layer was not cached. Runtime behavior was tested; a clean image build will be exercised by the configured CI workflow when it is run.
 
-The browser runner, backend commands, artifact locations and isolation details are documented in `tests/e2e/README.md`. GitHub Actions is configured to run the full backend/worker/Docker matrix and mocked browser suite; it has not been run remotely because no code was pushed.
+The browser runner, backend commands, artifact locations and isolation details are documented in `tests/e2e/README.md`. GitHub Actions configures the backend/worker/Docker matrix and mocked browser
+suite. Local results do not establish remote CI status; inspect the corresponding
+CI run separately.
 
 ## Project documents and attachments follow-up
 
-The current input/output separation passes **501 backend tests**, including the real isolated Redis/Celery and Docker checks, **108 component tests**, **96 browser workflows**, and the production build. The browser count includes 18 new document-library/attachment cases. Existing cancel, reload, clarification, retry, version conflicts, downloads, polling and stale-response checks remain covered. See [the behavior and verification details](project-documents-and-attachments.md).
+The recorded input/output check run passed **501 backend tests**, including the real isolated Redis/Celery and Docker checks, **108 component tests**, **96 browser workflows**, and the production build. The browser count includes 18 new document-library/attachment cases. Existing cancel, reload, clarification, retry, version conflicts, downloads, polling and stale-response checks remain covered. See [the behavior and verification details](project-documents-and-attachments.md).

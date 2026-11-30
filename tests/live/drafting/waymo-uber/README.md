@@ -1,7 +1,7 @@
 # Waymo / Uber live drafting evaluation
 
 Status: **executed live through the browser on 2026-11-14**. Seven scenarios /
-ten turns completed using the current local server and real OpenAI providers,
+ten turns completed using that recorded local server and real OpenAI providers,
 after explicit user approval. All core source-fidelity, drafting, text-preservation
 and rollback checks passed; one Python tool error recovered. All ten Outputs and
 DOCX downloads were verified. Run times were 11–170 seconds (median 72 seconds),
@@ -69,7 +69,7 @@ chats so facts and drafts cannot leak from a previous task.
 6. Capture run/model/timing/tool evidence in ignored `artifacts/`. The existing
    `scripts/live_acceptance_report.py --project-ids <new IDs>` can export scoped
    read-only run evidence. Record the current commit **and** uncommitted change
-   identifier because the current implementation has not been committed.
+   identifier when the working tree is dirty.
 
 Starting cases makes real provider calls. Preparing the pack alone does not
 start any. Keep the historical-source cases source-only as prompted. They do not require

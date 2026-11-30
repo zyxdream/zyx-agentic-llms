@@ -30,8 +30,9 @@ environment overrides only when a deployment needs a different value.
 | `utility` | `gpt-6-luna` | medium | Compaction, conversation brief, editor-write check |
 | `court_format` | `gpt-6-luna` | medium | Pleading format resolution |
 
-The rule is deliberate: luna for high-volume or low-logic work, `gpt-6.1-sol`
-medium for logic-heavy and accuracy-critical work.
+These are role defaults, not a claim that a particular model is optimal or that
+research/extraction requires no reasoning. Evaluation records retain every role's
+model and effort so a helper change is visible in whole-system comparisons.
 
 ## Optional overrides
 

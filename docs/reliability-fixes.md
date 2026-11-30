@@ -1,13 +1,13 @@
-# Research and spreadsheet reliability
+# Source, context and spreadsheet reliability
 
-This pass retains the existing agent loop, Flask/Celery/Redis/SQLAlchemy design,
-artifact ownership, cancellation, version history, and exact-file downloads.
-It adds no agent tool, database migration, frontend change, provider, or reviewer.
+This document summarizes application safeguards and their limits. The controller
+chooses follow-up; Python validates source positions, identifiers, saved-state
+ownership and file readiness. These checks do not establish semantic correctness.
 
 ## 1. Blocked research pages
 
-Previously an HTTP-200 access interstitial could become a searchable passage.
-The source reader now recognizes conservative combinations of a gate-like HTML
+HTTP 200 alone does not establish readable source content.
+The source reader recognizes conservative combinations of a gate-like HTML
 title and instructions addressed to the visitor. Ordinary articles discussing
 access restrictions remain readable. It checks both new retrievals and old cached
 HTML without modifying historical artifacts.
@@ -72,8 +72,7 @@ See the [runtime contract](../backend/python_runtime/README.md) for examples.
 
 ## Final-file verification gap
 
-Previously the agent could check a recalculated scratch copy but publish an
-earlier XLSX without stored formula results. The server now checks the exact
+Checking a scratch copy does not verify the delivered XLSX. The server checks the exact
 selected file before completion and rejects unreadable workbooks, missing formula
 results and Excel error cells through the existing recoverable tool-error loop.
 It rechecks file identity/hash under publication locks and records the successful
@@ -82,17 +81,50 @@ See [file delivery](file-delivery.md#selected-excel-file-readiness) for limits a
 failure behavior. Business-rule correctness, cache freshness and visual quality
 remain separate evaluation concerns; this adds no model reviewer or forced research.
 
-## Validation
+## Source locations and independent fields
 
-The affected backend tests cover retrieval and historical-cache rejection,
-self-contained references, strict serialization, controller/drafting/version
-continuity, and actual Docker/Calc checks for input relationships, error recovery,
-text fitting, and original-file preservation. There are 295 passing checks in
-the affected set. The generic date test detects a disconnected input; the fitting
-test covers merged and wrapped text and effective grouped column widths.
+Legal extraction returns a supplied source unit, copied expression and local
+occurrence index. Python tries literal and formatting-tolerant matching, retaining
+positions in unchanged canonical text. A source unit is a bounded exact text
+portion, not necessarily a native paragraph. The occurrence index selects a
+repeated expression within that unit; it does not count reading calls.
 
-The exact previously misclassified access page was also replayed offline and is
-now reported as blocked. Natural provider/browser evaluations and downloaded-file
-reviews are retained under the ignored `artifacts/live-reliability-fixes-*`
-directories. Those evaluations distinguish deterministic behavior from remaining
-model decisions and do not establish a latency distribution or universal quality.
+Citation location, case-name wording, quotation location/completeness, attribution
+and support in a primary authority are independent. A failed field does not erase
+verified fields. Linked quotations require explicit association in the document;
+unclear associations retain separate reasons and source evidence. Source
+interruptions produce inspectable fragment/gap candidates without deleting text
+or automatically claiming a complete match. The controller decides useful
+follow-up; an unlocated citation cannot be marked assessed in an audit.
+
+## Reading notes and context
+
+Query-free reading tracks returned, presented and note-linked original intervals
+against source versions. Purpose-specific notes start after useful reading and
+retain findings, uncertainty and unfinished checks. Before compaction removes
+presented activity without a notes decision, the same controller saves an update
+or confirms no update is needed. These review records do not prove comprehension.
+
+The conversation summary is separate from reading notes. Its 4k size is a soft
+target; the complete input must fit the configured model window after response
+reservation and safety margin. If ordinary history compaction cannot achieve
+that, up to two summary-shortening calls are attempted. Successful shrinking
+work is saved for retries. Notes, original sources and earlier immutable revisions
+remain available. See [the harness](agent-harness.md) for exact interfaces.
+
+## Validation and remaining limits
+
+Tests cover blocked-source reads, matching and original-offset mapping, independent
+field preservation, legacy records, source interruption candidates, note receipts
+and checkpoints, compaction recovery, exact material IDs, and selected-file checks.
+Opt-in Docker/Calc checks cover nominated input/output relationships, cache
+readiness, text fitting and preservation of original files.
+
+Live execution is recorded in [the registry](../tests/live/README.md). The completed
+historical Sullivan review exercised over-target summaries and maintained notes;
+it also retained unresolved locations, two access failures and a recovered
+artifact-ID typo. Prompt guidance does not eliminate wrong-unit selection or ID
+transcription errors. Historical open-web research may encounter later corrections;
+benchmark exposure accounting is separate from application-wide source policy.
+No test count, completed run or readable download establishes universal accuracy,
+exhaustive review, legal currency or a latency guarantee.

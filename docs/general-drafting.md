@@ -1,6 +1,6 @@
 # General drafting and controller assessment
 
-## Included
+## Controller behavior
 
 The existing controller uses a general reasoning loop: understand the request,
 gather suitable material, create or revise, then assess fulfillment. It can repeat
@@ -44,7 +44,10 @@ become permanent file roles. Moving draft references resolve to exact candidates
 for the saved metadata. Omitted purposes remain unspecified. Analysis, writing and
 verification receive guidance to use these purposes under the original request,
 keep source contents as data and avoid copying unrelated facts from style examples.
-Existing compaction notes preserve requirements, purposes and outstanding checks.
+The conversation summary preserves requirements, purposes and outstanding checks.
+Active reading sessions separately supply the latest purpose-specific notes and
+scope information. These are generated working records, not original evidence;
+select detailed entries and original passages explicitly when needed.
 
 Authority research records are cumulative snapshots. When one operation selects a
 snapshot and its ancestors or siblings, the server keeps the most complete snapshot
@@ -58,8 +61,15 @@ If the resolved set still exceeds the model context budget, drafting, analysis a
 verification return a recoverable tool error instead of stopping the run. The error
 names the request estimate, the allowance, per-material and per-kind token totals,
 and the applied resolution. The controller can retry with fewer materials. A request
-that cannot fit even without supporting evidence, or a budget failure outside those
-material tools, remains fatal.
+that cannot fit even without supporting evidence stops the run. Controller input
+overflow first uses the existing history-compaction and bounded summary-shortening
+path; see [context management](agent-harness.md#context-management).
+
+Material IDs are validated before the writer or analyst is called. Correcting a
+rejected ID requires another controller decision and material selection, but it
+does not redo completed research or discard an existing draft. A later successful
+`revise_draft` may apply focused replacements; it need not regenerate the whole
+document. The saved operation records `editing_method` and replacement count.
 
 ## Factual corrections and requested edits
 
@@ -92,7 +102,7 @@ The first revision of an uploaded document uses the accepted prepared source's
 exact extracted text as canonical Markdown. Filenames, page labels and provenance
 stay outside the editable body. Both uploaded-target `revision_mode` values
 (`general_revision` and `preserve_original`) are compatibility names for the same
-4B patch/rewrite engine. Workspace targets continue to use `general_revision`.
+validated patch/rewrite engine. Workspace targets continue to use `general_revision`.
 The old agent paragraph-selection/edit/reconstruction branch is no longer called;
 legacy shared utilities remain available but are outside agent dispatch.
 
@@ -101,7 +111,7 @@ extra import candidate or visible editor write before final publication. Importi
 an unchanged uploaded body can still create the first result candidate because
 that body is not yet the Workspace working draft. Subsequent unchanged revisions
 remain no-ops. Original upload bytes/text are never edited, and all later revisions
-continue from the 4A working candidate.
+continue from the application-owned working candidate.
 
 ## Validation and boundaries
 
@@ -115,26 +125,18 @@ follow-up editing. A real Redis/Celery replay reads the saved draft before finis
 
 These mocked checks establish data flow and application behavior, not live writing
 quality or latency. Native Word layout, fuzzy patching, automatic long-document
-batching and specialized completeness validators remain deferred. Context limits
+editing/rewrite orchestration and specialized semantic completeness validators
+remain deferred. Query-free long-document reading and progress tracking are
+implemented separately; they do not guarantee that an entire rewrite fits one
+writer call. Context limits
 still apply without silent truncation or a fallback to the retired editing path.
 No frontend changes or database migration are required. Existing accounts, stored
 documents, candidates and confirmed version history are retained.
 
-The initial general drafting update passed **625 offline backend tests** (**17 skipped**),
-**9 real Redis/Celery workflows passed** (**1 skipped**), and **9 affected browser
-workflows passed**. External providers were mocked throughout. The runtime replay
-includes material-purpose handoff, shared uploaded-first editing and controller
-inspection of the saved working draft before final publication. These results do
-not establish live model quality or latency.
-
-Duplicate-purpose follow-up: **118 affected offline checks passed**, including
-all four material-using tools and the previously rejected Cedar call structure.
-The exact recorded call now combines both purposes without changing its raw
-arguments. A fresh natural-request browser run completed in **39 seconds**,
-with **zero tool errors**, a **684-word** draft and a verified DOCX download.
-That model supplied one combined purpose itself; duplicate normalization was
-exercised by the recorded offline replay and operation-handoff checks.
-
+Recorded live and deterministic results are indexed in the
+[evaluation registry](../tests/live/README.md) and
+[validation records](workspace-replay-results.md). Those measurements are dated
+observations, not guarantees for every document or model.
 
 ## CourtListener court information
 
@@ -216,16 +218,8 @@ may require restarting at zero. Matches and misses cover only the suffix searche
 Controller guidance suggests shorter terms, surrounding text and useful existing
 sources after misses, before repeating broad research. The controller still chooses
 its next action; no fixed research sequence or automatic citation assessment is added.
-Offline replays establish retrieval and metadata behavior. Live model adoption and
-latency measurement remain separate validation.
-
-Validation: **360 affected offline backend checks passed**, including controller
-handoff/reload, matching/navigation, source ownership, court metadata, citation
-completion and the existing context-budget guards. The saved Soundview replay
-reported the original phrase absent, matched `irreparable harm` at original-text
-positions `[123753, 123769)`, returned one passage and fetched the body once. Frozen
-benchmarks remained unchanged; live model behavior and latency were not evaluated.
-
+Offline replays establish retrieval and metadata behavior. Live adoption,
+latency and substantive correctness require separately recorded evaluation.
 
 ## Published reporter pinpoints
 
@@ -296,7 +290,6 @@ versions are not rewritten. The controller uses the supplied count for ordinary
 length checks rather than counting raw Markdown URL fragments. No automatic edit,
 publication condition, extra model call, new tool or migration is introduced.
 
-The recorded Coomer candidate remains 921 words under the old raw-Markdown regex
-and is 855 using visible text, within the user's requested 700–900 range. The
-offline replay reads the frozen benchmark without changing it. Live behavior and
-latency validation remain deferred to the combined test round.
+Word-count regressions use saved Markdown, including a Coomer candidate counted
+as 855 visible words. Frozen benchmark artifacts remain unchanged. Live results
+are recorded separately in the evaluation registry.

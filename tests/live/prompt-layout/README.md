@@ -2,6 +2,9 @@
 
 Paired E1–E3 benchmark for comparing prompt layout and project-summary effects.
 
+Normal application requests use the v3 message layout. The switch below enables
+controlled comparison arms; it does not change the default role-model table.
+
 ## Arms
 
 | Arm | Layout | Project summary | Purpose |
@@ -11,6 +14,24 @@ Paired E1–E3 benchmark for comparing prompt layout and project-summary effects
 | `project` | v3 session-memory messages | on | Measure project familiarity |
 
 Each arm has three conversations: `rep-1`, `rep-2`, `rep-3`. Each conversation runs E1 (review), E2 (recalculate) and E3 (variance). Project documents are uploaded once per arm and reused across its repetitions.
+
+## Recorded full run
+
+All 27 turns completed: nine per arm across three repetitions. The saved report
+is `artifacts/prompt-comparison-20261126/FULL-RESULTS.md`; raw run evidence is under
+`artifacts/prompt-layout-prompt-layout-smoke-20261127-002707/report-full/`.
+The directory name does not limit these results to the initial smoke run.
+
+| Arm | Input tokens | Wall time | Tool errors | Recorded quality checks |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 1,150,709 | 882.2 s | 2 | 26/27 |
+| layout | 949,789 | 737.2 s | 0 | 27/27 |
+| project | 981,793 | 803.5 s | 1 | 27/27 |
+
+Layout-only used fewer input tokens and less wall time in this sample. Added
+project summary did not outperform layout-only. These are three repetitions of
+one Excel workflow, not a statistical-significance or cross-domain guarantee.
+Cache ratios and provider time are recorded separately in the full report.
 
 ## Important: enable the benchmark switch
 

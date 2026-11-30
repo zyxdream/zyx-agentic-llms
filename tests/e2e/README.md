@@ -30,7 +30,9 @@ The Playwright server bundles a separate test entry under `tests/e2e/browser/`. 
 
 The browser matrix covers cancellation outcomes, confirmation/reload, retry, connection failures, late responses across conversations/projects, two-tab isolation, staged artifacts, version conflicts and wrong-document responses, uploads and source exclusions, 100/101-file limits, more than 200 status polls, source inspection, downloads and safe output rendering. It also checks that active runs have one status poller rather than repeated conversation metadata reads.
 
-The browser matrix has 54 conversation/interface checks, 24 navigation/layout checks and 18 document-library/attachment checks. These cover folder naming without file upload, separate explicit folder import, creation/rename/name conflicts, deletion/busy responses, lazy lists, stale responses, per-conversation panels, unsaved Output edits, sidebar reflow, keyboard focus and desktop/mobile layouts. Input checks cover Project documents versus prompt attachments, direct file picking, folder review/cancellation/limits, partial transfer failure/retry, late-transfer removal fencing, reload/follow-up persistence and one shared catalog/poller. Former Fast/Deep cases verify minimal copy and model-free requests. Production defaults remain chat-first; older regression cases also exercise restored Attachments preferences. Real-worker replay requests omit model fields to exercise the saved backend default.
+The browser matrix covers conversation/interface behavior, navigation/layout,
+document-library/attachment handling, adjustable tabs and explicit file delivery.
+Use the runner output for the current test count. These cover folder naming without file upload, separate explicit folder import, creation/rename/name conflicts, deletion/busy responses, lazy lists, stale responses, per-conversation panels, unsaved Output edits, sidebar reflow, keyboard focus and desktop/mobile layouts. Input checks cover Project documents versus prompt attachments, direct file picking, folder review/cancellation/limits, partial transfer failure/retry, late-transfer removal fencing, reload/follow-up persistence and one shared catalog/poller. Former Fast/Deep cases verify minimal copy and model-free requests. Production defaults remain chat-first; older regression cases also exercise restored Attachments preferences. Real-worker replay requests omit model fields to exercise the saved backend default.
 
 Results, traces on failure, screenshots on failure and JSON/HTML reports are written under ignored `artifacts/workspace-replay/`.
 
@@ -44,4 +46,4 @@ This extracts the chosen pre-refactor Git commit into a temporary directory and 
 
 This benchmark measures local deterministic runtime overhead. It does not measure live model latency, cloud OCR latency, semantic model quality, production concurrency or service-level guarantees.
 
-See `docs/workspace-replay-results.md` for the current observed results and the old-to-new coverage map.
+See `docs/workspace-replay-results.md` for dated observed results and the recorded coverage map.

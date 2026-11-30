@@ -1,97 +1,77 @@
-# Refactoring scope and remaining work
+# Implementation status and remaining work
 
-## Current status (2026-11-18)
+## Current implementation
 
-Application commit `babd860` is the current fixed-code baseline. The host runtime
-is Python 3.11. Model choices are role-based in `config/models.json`: preparation
-and utility work use `gpt-6-luna`, while controller, analysis, writer and verifier
-use `gpt-6.1-sol` medium. Automatic dependency version PRs are disabled; updates
-follow the quarterly batches and compatibility gate in
-[dependency updates](dependency-updates.md). The live three-workflow legal
-benchmark completed 10/10 turns with zero context-budget errors and zero
-whole-run retries; the S1 drafting request that previously aborted now resolves
-duplicate research snapshots before dispatch. Recorded suites and baselines are in
-[the live registry](../tests/live/README.md); setup and operation are in the
-[runbook](runbook.md); the agent design is in [agent harness](agent-harness.md).
+Workspace is a local document agent on Flask, SQLAlchemy, Redis and Celery, with
+Docker-isolated Python execution. SQL owns run progress, saved sources, drafts
+and publication. The controller chooses tools; the application enforces scope,
+source versions, worker ownership, cancellation and context limits.
 
-The sections below are the historical refactor record. Their test counts and
-"not yet run" statements describe the state at the time of that pass, not the
-current tree.
-
-Local Git history was rewritten on 2026-11-18, before the first push, to remove
-private case documents and legacy branded assets. Commit hashes in older notes
-were remapped to the rewritten history. An ignored backup bundle of the
-pre-rewrite history is kept under `instance/backups/`; do not push it.
-
-## Included in this implementation
-
-| Area | Result |
+| Area | Current behavior |
 | --- | --- |
-| Local environment | One `dev-monica` public configuration, private root `.env`, app-owned SQLite baseline, namespaced Redis queues and results, private storage paths. Dedicated Redis process/port, independent local accounts, own Python environment, private copied provider/OCR credentials; no original-project services reused. |
-| Agent design | Original LLM-controlled sequential decision/tool loop retained in `agent_tasks.py` and `ai/agent_tools.py`, with SQL leases, saved steps/artifacts, context compaction, publication guards, cancellation and explicit retry. |
-| Helpers | Required `everything.py` state/publication/brief helpers moved to `workspace/state.py`; uploaded-original revision helpers moved to `documents/revisions.py`; role model settings moved to `ai/model_settings.py`. `everything.py` removed. |
-| Celery | Agent tasks, document preparation and brief updates retained. Version-0 planning/extraction chains, chords, work rows and execution-version selectors removed. Beat reconciles pending deliveries. |
-| Model boundary | Provider protocol, capability declaration and normalized decision/checkpoint result added. Existing OpenAI transport, retries, structured-output and reasoning replay retained. Only the existing provider is supported in this pass. |
-| Legal expertise | Research, sources, citation handling and court formatting grouped in `domains/legal`. Legal tools and specialist instructions can be disabled. Source links open official/provider sources instead of an application CaseViewer. |
-| Core capabilities | Conversation, uploads, source preparation/retrieval, web research, Python/spreadsheets, analysis, drafting/revision, verification, clarification, saved results and exports retained. |
-| Frontend | Minimal purple/pink Workspace shell. Project/conversation selection, scope-aware uploads, preparation status/exclusions, original-text inspection, progress, clarification, cancel/retry, safe result rendering, saved artifacts, Markdown editing with version conflicts, downloads. |
-| Removed products | Guided drafters, standalone Smart Search/Doc Search, standalone Hallucination Guard, reviewer, CaseViewer, Word add-in, voice/practice, business dashboards, marketing/tenant assets and old deployment/release automation. Agent source retrieval, citation verification and DOCX exports remain. |
-| Database | Independent initial migration for the retained tables. Canonical documents and ordered conversation turns remain separate from auxiliary JSON state. Operational usage counters retained; guided/Hallucination Guard metrics removed. |
-| Regression coverage | Retained active agent/ingestion/legal/export/storage checks, new Workspace API and migration checks, frontend component and shell behavior checks. |
+| Local environment | Independent `dev-monica` configuration, ignored root `.env`, SQLite under `instance/`, owned Redis on 6390, frontend 3010 and API 5010. |
+| Agent execution | Save each decision and tool result, execute one step per worker invocation, and resume saved work on explicit Retry. No fixed retrieval/drafting/verification pipeline. |
+| Source preparation | `attachment-blocks-v4` retains canonical extracted text, offsets and available native structure. PDF paragraph numbers and reading order are not inferred. Existing preparations are not rewritten. |
+| Source search | Structured questions, lexical alternatives, phrases and locations; shared excerpts, request attribution, fair bounded delivery and repeatable SQL-backed continuation. |
+| Document reading | Full/selective reading sessions for summaries, comparisons, style examples and reviews. Track returned, presented and note-linked source ranges separately. |
+| Reading notes | Start useful notes early, update material changes and keep immutable revisions outside conversation compaction. A pre-compaction checkpoint requires a save or explicit no-change decision for unreviewed presented activity. |
+| Context | Compaction starts at 80% of usable input. The conversation summary aims for 4k tokens but may exceed it when the complete input fits; actual complete-input overflow permits up to two shortening calls. |
+| Legal extraction | Source-unit locators, independent citation/quotation locations, source-exact context, case-name warnings, explicit-only quotation associations and separately retained uncertain quotations with reasons. |
+| Source interruptions | Return original fragment and intervening-text candidates; do not automatically identify headers, remove text or promote a fragment to a verified complete occurrence. |
+| Legal research | CourtListener lookup, explicit opinion selection, readable-source caches, phrase alternatives and conservative reporter-page evidence. Primary-source support remains a separate assessment. |
+| Drafting | Selected materials carry per-operation purposes. Create a full candidate, apply validated focused patches or a rewrite, retain versions, and publish atomically. |
+| File delivery | Select exact generated-file IDs. Check identity and stored bytes; selected XLSX files also require readable formula results and no error cells. |
+| Models | OpenAI adapter; `config/models.json` assigns controller/analysis/writer/verifier to `gpt-6.1-sol` and the remaining roles to `gpt-6-luna`, at medium effort. Runs freeze their settings. |
+| Evaluation | Offline regressions use temporary resources and provider doubles. Opt-in live packs retain raw evidence, input hashes, model settings, failures and qualified quality judgments. |
 
-Removed files were archived outside the project during implementation. The original source project and its databases/uploads were left untouched. Workspace now uses its own environment, credentials, local accounts and storage; previous private settings were archived without being loaded. No commits or pushes were made for this refactor.
+**Canonical extracted text** is the saved parser output that defines source
+positions. A **checkpoint** is saved execution or review state used to resume
+work; a notes checkpoint is answered by the controller, not the user.
 
-## Deliberately deferred
+Current behavior is detailed in [the agent harness](agent-harness.md),
+[architecture](architecture.md), [runbook](runbook.md),
+[completion validation](completion-validation.md) and
+[general drafting](general-drafting.md). Measured results are in
+[validation records](workspace-replay-results.md) and the
+[live suite registry](../tests/live/README.md); a completed run is not a legal
+accuracy or exhaustive-discovery guarantee.
 
-1. **Second provider and full cross-provider proof.** The runtime now has an adapter boundary, but checkpoint formats, structured helpers, context budgets and capability negotiation must be exercised with a second real adapter before claiming model independence.
-2. **Dynamic skills, tool installation and MCP.** This pass creates module boundaries and an explicit registry; it does not implement plugin discovery, skill packaging, installation or external tool permission policies.
-3. **New domain packages.** Healthcare and insurance need their own instructions, tools, data sources and evaluation tasks. No domain quality claims follow from the architecture alone.
-4. **Production operations.** Hosting, TLS, secret management, database sizing/multi-host suitability, backups, monitoring, rate limits, deployment automation and service-level testing need a deployment-specific plan. Existing task limits and Docker isolation were preserved, not certified as sufficient for every deployment.
-5. **Visual/product work.** Finished identity/logo, richer document editing, collaboration, responsive interaction polish and onboarding remain future work. This is the basic working shell.
-6. **Optional helper cleanup.** Older shared document/OCR utilities and their dependencies remain where removing them could endanger retained behavior. They do not restore the removed product routes or fixed pipelines.
-7. **Live acceptance.** Mocked browser workflows and real isolated Redis/Celery/Docker replays are now covered. Paid-provider semantic evaluation, cloud OCR smoke testing and production load testing remain separate work. Local authentication and a real frontend/backend first-run browser smoke check are covered by the isolation follow-up.
+## Current limitations
 
-## Preservation checks
+- Native PDF paragraph identity, OCR correctness and missing content remain
+  explicit limitations. Vector retrieval/reranking, automatic paper alignment,
+  delegated readers, PDF/OCR table reconstruction and visual-layout imitation
+  are not implemented.
+- Citation-start guidance reduces avoidable mistakes but does not prevent every
+  wrong unit or altered expression. New Python-generated citation anchors are
+  deferred. Field-level uncertainty remains visible; follow-up is a controller
+  decision rather than an automatic retry cycle.
+- Exact artifact IDs can still be mistyped by a model. The application rejects
+  unavailable or unauthorized IDs before material-using model calls; it never
+  silently remaps them.
+- Full document-text presentation does not establish comprehension, exhaustive
+  issue detection or complete authority verification. Reading notes and audit
+  outcomes record decisions, not a proof of semantic correctness.
+- Open-research historical benchmarks may encounter later corrections or prior
+  model knowledge. Exposure is recorded and disclosed; strict blindness and
+  automatic independent-discovery credit are not claimed.
+- Fuzzy draft patches, automatic long-document editing/rewrite orchestration,
+  native Word-layout editing and automatic semantic approval are deferred.
+- A second provider, dynamic skills/MCP installation, additional domain packages,
+  production authentication/administration, monitoring, backups, load testing
+  and deployment hardening require separate implementation and evaluation.
 
-The important contracts are saving a request before dispatch, immutable source versions, one active run per conversation, lease-based ownership of worker writes, separate conversation/document identity, version-checked editor saves, atomic draft/turn publication, durable clarification, and cancellation that fences late workers. Tests exercise these contracts using real SQLite transactions and mocked external boundaries.
+## Preservation requirements
 
-## Initial refactor verification (superseded by the replay results below)
+Save requests before dispatch. Keep one active run per conversation. Recheck
+source versions and ownership on reads, retries and publication. Only the current
+leased worker may write. Keep source preparations, note revisions, candidates and
+frozen evaluation records immutable. Publish draft, conversation turn, file
+selection and completion state atomically. Cancellation must prevent late writes.
 
-- Backend: **442 passed, 7 skipped** with `ZYX_E2E=1` and the external-network guard.
-- Frontend: **83 passed** across seven suites.
-- Frontend build: passed with `CI=true`.
-- Independent baseline: upgrade, metadata comparison and downgrade passed against a temporary database. The new app-owned `instance/zyx-agentic-llms.db` was initialized separately.
-- Startup: health endpoint responded and only six application Celery tasks registered (agent advancement, document preparation/reconciliation, run reconciliation/failure handling, and conversation brief updates).
-- Source audit: no version-0 selectors/work models or chain/chord orchestration remain in backend code; no unresolved Python global references were found; `git diff --check` passed.
-
-At that stage, Docker, cloud OCR, a live model session and remote CI had not been exercised. The follow-up verification now includes real Docker and Redis/Celery execution, 457 backend passes with no skips, 83 component passes, and 54 browser workflows passing twice. See [the current replay report](workspace-replay-results.md). Paid-provider semantic evaluation, cloud OCR and remote CI remain unrun. The working tree remains uncommitted for review.
-
-## Local isolation follow-up
-
-The previous shared-service development instructions have been replaced. Workspace uses frontend 3010, backend 5010, dedicated Redis 6390 and its own account database; the original application remains unchanged. The complete matrix now passes 469 backend, 86 frontend component and 54 browser tests, plus a real first-run/reload smoke check. Local authentication and isolation regressions are included. See [local isolation details and verification](local-isolation.md).
-
-## Draft continuity (4A)
-
-Implemented: one persistent working draft, rejection of older editing/publication
-bases, explicit confirmed-version rollback through chat, and atomic confirmed
-snapshots on manual save/final publication. Existing candidates are retained.
-[Behavior and validation](draft-versions.md).
-
-## Workspace editing (4B)
-
-Implemented: focused text replacements within the existing revision call, full
-rewrites for broad transformations, all-or-nothing patch validation, metadata
-preservation and no-op revision handling. Full candidates and 4A continuity remain.
-[Behavior, validation and remaining work](draft-edits.md).
-
-The subsequent general drafting update unifies uploaded-first editing with 4B.
-Deferred: native Word-layout editing, fuzzy matching, automatic long-document
-batching and semantic verification. No new version-history UI is included.
-
-## General drafting and material purposes
-
-Implemented: per-operation material purposes, controller guidance to assess actual
-results against the user request, compaction continuity, and shared uploaded-first /
-Workspace patch/rewrite editing. Existing tools and optional verification remain;
-no task-specific writing workflows or semantic publication gate are introduced.
-[Behavior, interfaces and validation](general-drafting.md).
+Use only this repository's independent database and services. Existing accounts,
+documents and stored histories are not replaced to adopt these features. Private
+source files, provider credentials, raw live artifacts and browser sessions remain
+ignored. The private interview document stays local and is not part of the
+published tree. Historical source-history backups under `instance/backups/`
+remain private and must not be pushed.

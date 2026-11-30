@@ -164,7 +164,8 @@ containers, pandas analysis, formula recalculation, error recovery, output reuse
 and an authenticated generated-file download:
 
 ```sh
-ZYX_PYTHON_LIVE=1 pytest -q tests/test_python_execution.py tests/test_agent_spreadsheets.py
+ZYX_E2E=1 ZYX_PYTHON_LIVE=1 .venv/bin/python -m pytest -q -p tests.offline_guard \
+  tests/test_python_execution.py tests/test_agent_spreadsheets.py
 ```
 
 Spreadsheet preparation and source-context regressions can run without Docker.
@@ -174,8 +175,8 @@ doubles; they do not claim a live LLM evaluation or production deployment.
 
 ## Document PDF exports
 
-The same image now includes LibreOffice Writer. Rebuild it when deploying the
-Markdown document feature. The web process uses a fixed Writer conversion
+The same image includes LibreOffice Writer. Rebuild it when runtime code or
+dependencies change. The web process uses a fixed Writer conversion
 helper to convert a saved DOCX to PDF in a restricted container; it does not
 execute model-written code for document downloads. Markdown, HTML and DOCX
 exports do not need Docker. The `python_run` output types remain CSV/XLSX/JSON.

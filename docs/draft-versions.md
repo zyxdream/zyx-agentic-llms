@@ -1,6 +1,6 @@
-# Draft versions: 4A
+# Working drafts and confirmed versions
 
-## Included
+## Working-draft state
 
 Each run has one application-owned `agent_context.working_candidate_id` in its
 saved SQL payload. `working_draft` resolves to this candidate, or to the run's
@@ -47,7 +47,7 @@ metadata and their saved candidates. Unpublished candidates cannot be selected a
 confirmed versions. Older manual versions that were never retained cannot be
 reconstructed. No candidates or historical records are removed.
 
-## Focused editing and rewrites: 4B
+## Focused editing and rewrites
 
 Workspace revisions now default to exact text replacements for focused changes.
 The existing writer call selects patch or rewrite from the requested scope. The
@@ -58,15 +58,15 @@ unless requested. An unchanged result creates no candidate.
 
 Candidates still hold complete resulting documents. Only final publication changes
 Output, and existing conflict/cancellation/rollback behavior is retained. The existing
-version and publication controls remain unchanged. The subsequent general drafting
-update adds material purposes and shares the first-upload editing engine.
+version and publication controls remain unchanged. Material purposes and uploaded-first editing use the same
+[general drafting](general-drafting.md) interfaces.
 [Editing behavior, tests and remaining limits](draft-edits.md).
 
 Deferred: fuzzy patch application, document segmentation and automatic semantic
 verification. Text outside the selected patch ranges is preserved exactly; the
 model remains responsible for choosing the right passages and for rewrite quality.
 
-## 4A validation
+## Validation
 
 `tests/test_working_draft.py` covers the payroll correction/citation sequence, stale
 edit and publication rejection, initial uploads, extra creates, immutable report
@@ -77,12 +77,8 @@ and compaction. Migration tests check schema parity and preservation. The existi
 mocked browser and real Redis/Celery replays cover editor save/publication races,
 reload, retry, downloads and recovery.
 
-Verified for this implementation: the full offline backend suite passed **563**
-tests (**16 skipped**); the real Redis/Celery replay passed **8** (**1 skipped**);
-and the affected browser replay passed **9** workflows. Providers were mocked.
-The migration upgrade/downgrade and schema-parity checks passed. The local
-`zyx-agentic-llms.db` was backed up and upgraded to `0004_published_draft_versions`;
-all pre-existing table records matched before/after hashes, retaining one account
-and five documents. Database integrity was `ok`, all six owned services restarted,
-and the frontend returned HTTP 200 at localhost:3010. These 4A checks did not assess live-provider quality or 4B edit generation.
-The subsequent 4B checks are recorded in the editing document.
+The tests use provider doubles and temporary databases. Live and runtime results
+are recorded separately in [the evaluation registry](../tests/live/README.md)
+and [validation records](workspace-replay-results.md). Routine setup uses the
+independent fresh-database baseline; do not replace or upgrade an older source
+collection to adopt these features.

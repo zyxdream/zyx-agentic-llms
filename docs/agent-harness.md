@@ -32,6 +32,24 @@ Two consequences matter:
 
 ## Components and durable records
 
+Terms used below:
+
+- **Canonical extracted text:** saved parser output used for original source
+  positions; normalized search text and rendered response headers do not replace it.
+- **Native location:** structure recorded from the document, such as an encoded
+  page label or a DOCX numbered paragraph, rather than an inferred text index.
+- **Artifact:** a saved result or navigation record with its own ID. A file ID,
+  preparation-version ID and operation-result artifact ID are different references.
+- **Purpose-specific notes:** controller-authored findings, evidence links and
+  unfinished checks for active reading. Their revisions remain immutable; the
+  latest brief is pinned, meaning kept in controller input outside compactable history.
+- **Conversation summary:** generated context replacing older exchanges in later
+  model inputs; it is neither source evidence nor a replacement for reading notes.
+- **Checkpoint:** saved progress or a pending notes-review decision. Notes
+  checkpoints are handled by the controller and are not user approval requests.
+- **Lease:** a time-limited SQL ownership token. Only its current worker may
+  write; expired or replaced workers cannot publish late results.
+
 ```mermaid
 flowchart LR
   UI["React Workspace<br/>3010"] --> API["Flask API<br/>5010"]
@@ -124,9 +142,13 @@ The controller input uses dedicated messages rather than one large JSON blob:
 6. **Current state.** A user message containing current date, current draft
    metadata and the authoritative working-draft state.
 7. Pinned user clarifications, when any exist.
-8. A generated working-notes block, when older history has been compacted.
+8. A generated conversation summary, when older history has been compacted.
 9. Remaining saved step groups, oldest first: each model call, its arguments,
    and the matching tool result.
+
+Active reading sessions also supply pinned purpose-specific notes and their
+status: revision, last save/review, and reading/research observations received
+since that decision. These are separate from the generated conversation summary.
 
 Project-level documents, earlier chat documents and generated files each appear
 exactly once. Current attachments use full cards; earlier and project documents
@@ -161,6 +183,9 @@ new range-boundary validation or whole-request coverage enforcement.
 | Context | `search_chat_history` | Compact snippets and turn IDs from completed earlier chat turns, excluding the most recent two |
 | Context | `search_sources` | Structured scoped lexical/phrase search; bounded original excerpts, separate match attribution, native-location outcomes and stable continuation |
 | Context | `read_sources` | Exact original ranges or saved artifacts, pageable by character offset |
+| Reading | `read_documents` | Full/selective reading sessions, stable per-file pages and explicit progress without search queries |
+| Reading | `save_reading_notes` | Immutable purpose-specific notes revisions and source-linked detailed entries |
+| Reading | `confirm_reading_notes_current` | Review decision without changing notes; advertised only for a pending pre-compaction checkpoint |
 | Context | `web_search` | Generated search summary plus observed links (not full page text) |
 | Research | `lookup_authorities` | Citation discovery, CourtListener lookup, coverage and conflicts |
 | Research | `search_legal_sources` | CourtListener or web search added to one research record |
@@ -369,7 +394,7 @@ records; detailed notes and original evidence are still selected explicitly.
 Completion discloses reading scope, extraction gaps and outstanding questions;
 successful text presentation never establishes substantive review completion.
 
-Budgets (estimated tokens, configurable):
+Budgets use application token estimates; source and reading-notes limits are configurable:
 
 | Item | Default | Meaning |
 | --- | ---: | --- |
@@ -399,7 +424,8 @@ does not change web fetching or memory.
 
 ### Authorization, not trust
 
-The model can only name IDs it has seen, but naming an ID is not authorization.
+The model should copy IDs from the catalogue or saved results. It can still
+mistype or invent them; naming an ID is not authorization.
 Every operation rechecks:
 
 - the run and conversation still own the artifact;
@@ -418,30 +444,39 @@ can correct the call; the application never silently remaps an ID.
 flowchart TB
   HIST["Full SQL step history"] --> GROUPS["Whole model/tool groups<br/>after the compaction checkpoint"]
   GROUPS --> EST["Estimate next request tokens"]
-  EST -->|"at or below 80% of budget"| SEND["Send to controller"]
-  EST -->|"above target"| PICK["Compact the longest oldest prefix<br/>that leaves room for a 4k summary"]
-  PICK --> SUM["Summarize groups into rolling notes<br/>24k-token batches, cached per part"]
+  EST -->|"within 80% target or no groups left"| FINAL["Measure complete input<br/>against usable model allowance"]
+  EST -->|"above target with history remaining"| PICK["Select oldest whole groups<br/>allowing for a roughly 4k summary"]
+  PICK --> REVIEW{"Presented reading activity<br/>without a notes decision?"}
+  REVIEW -->|"yes"| NOTES["Same controller saves notes<br/>or confirms no update needed"]
+  NOTES --> EST
+  REVIEW -->|"no"| SUM["Generate conversation summary<br/>24k-token batches, cached per part"]
   SUM --> SAVE["Save summary + through_sequence"]
   SAVE --> GROUPS
-  SEND --> FINAL["Final preflight against the hard budget"]
   FINAL -->|"fits"| LLM["Controller call"]
-  FINAL -->|"does not fit"| ERR["ContextBudgetExceeded"]
+  FINAL -->|"too large; summary can shrink"| SHORT["At most two summary-shortening calls<br/>measure the complete input again"]
+  SHORT --> FIT{"Fits usable input allowance?"}
+  FIT -->|"yes"| LLM
+  FIT -->|"no"| ERR["Recoverable stopped run<br/>explicit Retry resumes saved work"]
+  FINAL -->|"fixed input cannot fit"| ERR
 ```
 
 - Context limits are declared per model (for the current OpenAI models, a
   1,050,000-token window, minus a default 128,000-token output reserve and a
-  2,048-token safety margin).
+  2,048-token safety margin). These defaults leave 919,952 input tokens; the
+  compaction target is approximately 736,000. The separate 128k new-source batch
+  allowance does not limit the accumulated conversation.
 - Compaction targets 80% of the usable input budget, leaving room for the rolling
   notes and the final preflight.
 - Only whole decision/observation groups are compacted. The full history stays in
-  SQL; the summary is generated working notes, not evidence.
+  SQL; the summary is generated conversation context, not original evidence or
+  controller-authored reading notes.
 - Summaries preserve exact artifact/source IDs, the current candidate,
   clarifications, material purposes, verification-target pairs, unresolved
   findings and outstanding checks.
 - Summarization itself is batched and checkpointed, so a long compaction can
   resume instead of restarting.
-- The 4,000-token summary size is a soft target, not an acceptance limit. A
-  4,011-token summary does not require another call merely to remove 11 tokens.
+- The 4,000-token summary size is a soft target, not an acceptance limit.
+  An over-target summary does not require shortening merely to hit that target.
   Actual summary size counts toward the complete request. If history compaction
   still leaves that request above its usable input allowance, make at most two
   additional summary-shortening calls, preserving successful shrinking work in
@@ -484,7 +519,7 @@ only those into observations; every other budget error stops the run.
 
 | Event | Behavior |
 | --- | --- |
-| Invalid tool arguments or unknown ID | Saved error observation; controller retries |
+| Invalid tool arguments or unknown ID | Saved error observation; controller chooses correction or another useful action. Invalid material IDs are rejected before writer generation. |
 | Preparation or source-version failure | Fatal; no tool execution against a stale snapshot |
 | Provider/controller failure | User-facing controller error; explicit Retry resumes saved steps |
 | Compaction failure | Saved checkpoint retained; explicit Retry continues |
@@ -569,7 +604,7 @@ See the [live suite registry](../tests/live/README.md) for the recorded baseline
 3. A worker writes only while it holds a valid lease.
 4. Source snapshots and artifacts are immutable.
 5. Tool arguments are validated against the current authorized scope.
-6. Compaction never replaces evidence; it replaces repeated history with notes.
+6. Compaction replaces older history with a conversation summary; original evidence and purpose-specific notes remain saved separately.
 7. Publication is atomic and version-checked.
 8. Cancellation fences late results.
 9. A recoverable error is an observation; an irreducible one stops the run.
@@ -615,9 +650,9 @@ A failed citation-occurrence mapping remains outstanding until addressed or
 explicitly disclosed; later related searches or an overview do not complete that
 original audit. Supported work may advance while other gaps remain open.
 
-Automatic interpretation of paragraph labels, vector retrieval and new legal
-citation-matching algorithms remain deferred. Purpose-driven reading and coverage
-tracking are described above; they do not establish native paragraph identity.
+Automatic interpretation of paragraph labels, vector retrieval and
+Python-generated citation anchors remain deferred. Purpose-driven reading and
+coverage tracking do not establish native paragraph identity.
 
 ### Locator queries and generated extraction code
 
@@ -653,12 +688,27 @@ paragraph-extraction regex is introduced.
 
 ### Citation locations and attributed quotations
 
-`lookup_authorities` research responses identify references using supplied
+The extraction model used by `lookup_authorities` identifies references using supplied
 `unit_id`, `citation_as_written` and `occurrence_index`, retaining `kind`, nullable
 `case_name` and nullable interpreted `proposition`. New strict responses also
 contain per-mention `quotations`, `unattributed_quotations` and `limitations`.
-The old model-written `context` quotation is no longer requested. Historical
-saved records remain unchanged and readable.
+Surrounding context is reconstructed by Python, not reproduced by the model.
+Historical saved records remain unchanged and readable.
+
+A **source unit** is an exact bounded portion of supplied extracted text with an
+ID and original offsets. It is not necessarily a legal paragraph or PDF page.
+The model selects the unit containing the first character of its returned
+expression, even when the expression continues into later units. Selecting the
+unit containing only its identifying number can fail validation. The guidance
+requires faithful wording and checking adjacent units; it does not guarantee
+that a model chooses correctly.
+
+`occurrence_index` is the one-based position among matches of that same expression
+starting in the selected unit. It does not count citations in general, page
+numbers or reading calls. Rereading a unit does not increment it; another unit
+has its own sequence. Longer documents use the same local rule within each
+supplied extraction window. Durable source identity uses file/preparation version
+and verified offsets; a changed source or unit partition requires fresh resolution.
 
 A quotation is wording the selected document attributes to an authority, not an
 arbitrary excerpt containing a reference. Its locator contains `unit_id`,
@@ -722,6 +772,9 @@ operation. New citation detectors, eyecite-generated anchors and replacing
 occurrence counting remain deferred.
 
 ### Candidate recovery across source interruptions
+
+An interruption is intervening source text separating pieces of a reference or
+quotation. The term does not mean that text is irrelevant or can be discarded.
 
 When a valid citation/quotation locator has no complete match, legal extraction
 can return source-exact fragment candidates. It does not classify or remove

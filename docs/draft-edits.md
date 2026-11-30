@@ -1,4 +1,4 @@
-# Workspace editing: 4B
+# Focused draft editing and rewrites
 
 ## Behavior
 
@@ -24,20 +24,19 @@ editing method and replacement operations. Title/export settings and other docum
 metadata are preserved unless requested; title-only and layout-only revisions are
 supported. Existing section-based drafts use the existing Markdown adapter on edit.
 Unchanged results create no candidate or history entry. Explicit deletion may leave
-an empty body. Newly created documents retain the full-result creation schema. The subsequent
-[general drafting update](general-drafting.md) also routes the first uploaded-draft
-revision through this same engine, using accepted extracted text.
+an empty body. Newly created documents retain the full-result creation schema. The first uploaded-document revision uses this same engine with accepted
+extracted text; see [material selection and drafting](general-drafting.md).
 
 ## Continuity, saving and failure
 
-[4A](draft-versions.md) continues to own the current candidate, ancestry, publication
+[Working-draft state](draft-versions.md) owns the current candidate, ancestry, publication
 and confirmed rollback. Reading or verifying does not select an older edit base.
 Rollback creates a new working candidate, which can then be patched normally.
 Cancellation and failed tool results cannot advance the working draft. A newer
 manual editor save remains protected by the existing publication-time conflict
 checks; a private candidate can finish but cannot overwrite that save.
 
-No public HTTP/API schema, frontend or database migration is required by 4B. Existing
+No public HTTP/API schema, frontend or database migration is required by this editing path. Existing
 candidate artifacts remain readable. Full snapshots remain the storage format;
 patches reduce writer output for focused edits, not retained-version durability.
 Existing input/context limits still apply.
@@ -54,15 +53,14 @@ now goes through patch generation/application before publication and DOCX downlo
 Browser regressions retain draft staging, editor save, conflict, reload and download
 coverage.
 
-Uploaded-first editing is now shared with 4B; see the general drafting update.
+Uploaded-first and Workspace editing share the same patch/rewrite engine.
 Deferred: native original-file layout editing, fuzzy matching, automatic long-document
 batching and semantic verification. Exact application guarantees preservation
 outside chosen patch ranges. Model selection of those ranges and the quality of
 rewritten passages still require evaluation; mocked tests do not establish live
 model quality or latency.
 
-Verified in this pass: **604 backend tests passed** (**16 skipped**), **8 real
-Redis/Celery replays passed** (**1 skipped**), and **9 affected browser workflows
-passed**. All provider boundaries were mocked. The worker replay performs an actual
-patch-based Workspace revision before final publication and DOCX download. No
-frontend build or live-provider quality/latency claim is made by these checks.
+These checks establish editing and publication behavior with provider doubles.
+Recorded live and runtime results are in [the evaluation registry](../tests/live/README.md)
+and [validation records](workspace-replay-results.md). They do not establish
+that every model-generated patch is semantically correct.

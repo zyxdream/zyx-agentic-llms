@@ -1,6 +1,6 @@
 # Published-page evidence for quotations
 
-New CourtListener source caches preserve explicit `span.star-pagination` boundaries.
+CourtListener source caches preserve explicit `span.star-pagination` boundaries.
 When the already-returned HTML and case citations identify one publication, those
 boundaries can be returned immediately as page evidence. The
 reader extracts text and boundary positions together. It does not align HTML
@@ -92,13 +92,8 @@ and [CourtListener archive-path construction](https://github.com/freelawproject/
 
 Offline checks cover delivery, completion safeguards, association, cache replacement,
 reload, failures/retries, legacy calls and prompt budgets. They do not establish live
-model judgment or latency. Live validation is deferred to the later combined test round.
-
-Validation for this update: **456 affected offline backend checks passed**, including
-existing small-context compaction guards, citation-review completion safeguards,
-controller/material handoff, source navigation and working-draft regressions.
-Providers were mocked. No live tests were run for this update.
-
+model judgment or latency. Consult the [live registry](../tests/live/README.md)
+for recorded cases and their tested scope.
 
 ## Cache fallback across saved research snapshots
 
@@ -123,9 +118,9 @@ cache qualifies.
 
 Offline regression coverage includes the frozen Pure C2/C3 snapshot structure,
 with `Rule 405(b)` resolving to the saved page1138 evidence and no download.
-Frozen benchmark files remain unchanged. Live validation is deferred.
+Frozen benchmark files remain unchanged. Content review and page verification
+remain separate; a successful live review does not certify every reporter pinpoint.
 
-Validation: **504 affected offline backend tests passed** with mocked providers,
-including source authorization, cross-snapshot reuse, publication/working-draft
-checks and prompt budgets. All921 existing benchmark files retained their hashes.
-No live tests were run for this fix.
+Regression tests cover source authorization, cross-snapshot reuse, publication,
+working-draft continuity and prompt budgets. Live-case evidence remains separate
+from these provider-mocked tests; see the evaluation registry.

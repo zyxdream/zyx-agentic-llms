@@ -16,9 +16,10 @@ work.
 | Capability | Behavior |
 | --- | --- |
 | Conversation and projects | Projects hold reusable documents; conversations hold prompt attachments, runs and Output. |
-| Source preparation | PDFs, DOCX, text, Markdown, CSV and XLSX are prepared into an immutable per-request snapshot with page/sheet locations. |
-| Retrieval | Search and read exact original ranges, not a lossy summary. Gaps and extraction limits are reported. |
-| Research | Web search for current information; optional legal research with CourtListener lookup, authority snapshots and read passages. |
+| Source preparation | PDF, DOC/DOCX, TXT, CSV and XLSX uploads are prepared into an immutable per-request snapshot with available page/sheet locations. |
+| Retrieval | Structured lexical/phrase searches with explicit file/location scope, shared excerpts, source offsets and repeatable continuation. |
+| Document reading | Query-free full or selective reading for summaries, comparisons, style examples and reviews; track reading progress and save purpose-specific notes. |
+| Research | Web research and optional legal tools; keep citation locations, quotation wording, attribution and primary-authority verification separate. |
 | Analysis | Saved analysis over selected materials, with explicit per-operation purposes. |
 | Computation | Isolated Docker Python for spreadsheet inspection, reconciliation, formula recalculation and generated CSV/XLSX. |
 | Drafting | Markdown candidates from materials or uploaded originals; focused replacements or full rewrites; confirmed versions and rollback. |
@@ -96,10 +97,13 @@ Key properties:
 - **Scope is rechecked, not trusted.** A tool can only use IDs from the request's
   snapshot and this run's artifacts. Unknown, out-of-scope and wrong-kind IDs
   become error observations.
-- **Context is engineered.** Older completed work is compacted into generated
-  notes at 80% of the model's usable input budget, preserving exact IDs,
-  clarifications, purposes and unresolved findings. The full history remains in
-  SQL.
+- **Reading and memory are distinct.** Search finds candidate evidence; full
+  reading tracks which original ranges were returned and presented to the
+  controller. Purpose-specific notes preserve findings and unfinished checks.
+- **Context is bounded.** Compaction replaces older conversation history with a
+  generated summary at 80% of usable model input. It cannot overwrite reading
+  notes or source records. The 4k summary size is a soft target; the complete
+  model-input allowance is the hard boundary.
 - **Evidence is bounded.** Selected materials are de-duplicated across cumulative
   research snapshots. An oversized material request returns a recoverable error
   with per-material token totals so the controller can retry with less; an
@@ -112,7 +116,8 @@ Key properties:
 
 | Group | Tools |
 | --- | --- |
-| Context | `list_documents`, `search_sources`, `read_sources`, `web_search` |
+| Context | `list_documents`, `search_sources`, `read_sources`, `read_documents`, `search_chat_history`, `web_search` |
+| Reading notes | `save_reading_notes`, `confirm_reading_notes_current` (only at a pending pre-compaction checkpoint) |
 | Legal research | `lookup_authorities`, `search_legal_sources`, `read_authority` |
 | Analysis | `analyze_material`, `python_run` |
 | Drafting | `create_draft`, `revise_draft`, `verify_draft`, `list_draft_versions`, `restore_draft` |
@@ -121,6 +126,12 @@ Key properties:
 The full design — state machine, prompt assembly, compaction algorithm, failure
 taxonomy, publication invariants and extension points — is in
 [agent harness design](docs/agent-harness.md).
+
+Source positions refer to **canonical extracted text**: the saved text produced
+from an upload, before search normalization or display formatting. Python owns
+its zero-based character offsets and exclusive end positions. A located citation
+or quotation establishes wording in that document, not correctness or support in
+the cited authority. Missing native paragraph metadata remains explicit.
 
 ## Run it locally
 
@@ -145,10 +156,10 @@ Docker, verification and troubleshooting steps are in the
 
 ## Configuration and storage
 
-- `MODEL_PROVIDER=openai` selects the supported adapter. Model choices are
-  role-based in `config/models.json`: preparation and utility work use
-  `gpt-6-luna`, while controller, analysis, writer and verifier use
-  `gpt-6.1-sol` at medium effort.
+- `MODEL_PROVIDER=openai` selects the supported adapter. Defaults in
+  `config/models.json` use `gpt-6.1-sol` for controller, analysis, writer and
+  verifier, and `gpt-6-luna` for preparation, research, search, utility and court
+  formatting, all at medium effort.
 - `WORKSPACE_MODEL_<ROLE>` and `WORKSPACE_EFFORT_<ROLE>` are optional per-role
   overrides. New runs save one `model_settings` snapshot; retries retain it. There
   is no frontend model selector and no fast/deep mode. See

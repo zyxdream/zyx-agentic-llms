@@ -133,7 +133,7 @@ fail startup instead of connecting to another application.
 For cloud OCR, create `.private/aws/credentials` with a `[workspace]` profile and
 mode 600; the client never falls back to global AWS credentials.
 
-## 5. Tokenizer cache
+## 5. Token budgets and tokenizer cache
 
 Document reading uses `DOCUMENT_READING_INPUT_TOKENS=128000` for each new rendered
 source batch and `READING_NOTES_BRIEF_TOKENS=8000` for the active working brief.
@@ -143,6 +143,25 @@ batch setting in the ignored root `.env` to reduce per-step reading size; restar
 the API and agent worker after configuration changes. These settings do not cap
 total controller context or move the existing 80%-of-usable-input compaction
 threshold. See [reading behavior and coverage](agent-harness.md#reading-for-a-purpose-with-explicit-coverage).
+
+These limits apply to different objects:
+
+| Limit | Default | Behavior |
+| --- | ---: | --- |
+| New source-reading batch | 128,000 estimated tokens | Original text plus its rendered metadata, paged by the reader and reduced for available context. |
+| Active reading notes | 8,000 estimated tokens | Pinned brief, questions and references; detailed entries stay saved separately. Oversized note updates return a tool error. |
+| Conversation summary | 4,000-token target | Valid overruns are accepted when the complete controller input fits. |
+| Complete controller input | 919,952 estimated tokens for the default 1,050,000-token models | Model window minus 128,000 reserved response tokens and 2,048 safety tokens; explicit response limits change this allowance. |
+| Start conversation compaction | 80% of usable input, approximately 736,000 tokens with those defaults | Compact older completed history; retain the full SQL record. |
+
+The response reservation and source-reading batch happen to use the same 128k
+number; they are independent. Compaction means replacing older conversation
+exchanges in subsequent model inputs with a generated summary. Reading notes
+remain separate. Before compacting presented reading/research activity not yet
+covered by a note decision, the controller must save notes or confirm no update
+is needed. If ordinary compaction still cannot fit the complete input, at most
+two summary-shortening calls are attempted. A slight overrun of the 4k target
+alone does not cause failure or another call.
 
 The offline guard blocks network access, so prewarm public tokenizer data once:
 
@@ -283,14 +302,10 @@ npm run build
 npm run test:e2e
 ```
 
-Current role-settings baseline (2026-11-19), Python 3.11.18:
-
-| Check | Result |
-| --- | --- |
-| Offline backend | 966 passed, 20 skipped, 0 failures |
-| Frontend component | Run the suite; it is the source of truth |
-| Frontend build | Passed |
-| Browser replay | Run the suite; it is the source of truth |
+Record the date, code identity, enabled flags and actual result for each check.
+See [validation records](workspace-replay-results.md) for measured results.
+Offline backend success does not mean the opt-in Docker/Redis checks or browser
+suite ran; execute those separately when needed.
 
 The replay suite launches its own Redis and containers. It never points at the
 running local database, Redis namespace or storage.
@@ -322,6 +337,24 @@ with a dedicated profile, for example:
 Sign in at `http://localhost:3010` in that window and leave the tab open. Do not
 export cookies or credentials.
 
+For query-free document reading, use the separate
+[document-reading pack](../tests/live/document-reading/README.md). It exercises
+historical whole-brief review and paper comparison. Evaluator references, including
+the correction letter, must never enter uploads, Python inputs, follow-ups or
+model grading. Open web research may still expose later commentary; the pack
+records that exposure and continues. Completion, legal correctness and independent
+discovery are evaluated separately.
+
+The model-benchmark browser observer stops watching after 35 minutes; that does
+not cancel an admitted application run. Inspect the saved run ID with
+`.venv/bin/python tests/live/model-benchmark/status.py /absolute/path/to/run` and inspect SQL/logs
+read-only. Do not click Send again. The shared browser driver's preparation stage
+waits for a visible Send button, so restarting it while the agent is busy may fail
+before observation resumes. Once SQL reports completion, the existing run directory
+can be passed to the same runner to capture its result without a new submission.
+Keep observer errors distinct from application failures. Collect available evidence
+after either outcome; leave frozen reports unchanged.
+
 ## 12. Troubleshooting
 
 | Symptom | Cause and fix |
@@ -336,7 +369,12 @@ export cookies or credentials.
 | `python_run` reports Docker unavailable | Start Docker Desktop and run `docker info`; rebuild the image if it is missing. |
 | PDF export fails | The Docker image or LibreOffice is missing; rebuild `backend/python_runtime`. |
 | Preparation stays `summarizing` or `failed` | Check `instance/dev/documents.log`. Re-upload the file. Encrypted or image-only PDFs may need OCR. |
-| A run stays `running` with no progress | Check `instance/dev/agent.log` and `scripts/dev.py status`. Use the UI Retry to resume saved steps; do not edit the database. |
+| A run stays `running` on one step | Check `instance/dev/agent.log`, the saved step and `scripts/dev.py status`. Research, drafting or multi-batch compaction can occupy a step while calls continue. Do not resubmit an active run or edit SQL. Explicit Retry is for a stopped/failed run and resumes saved work. |
+| Missing paragraph location or `no_match` | Inspect the file's location capabilities and exact supplied source unit. Extraction indexes are not native paragraph labels. Use original reads or a new discovery search as appropriate; a failed location does not establish a false citation. |
+| A quotation is located but its citation or attribution is unresolved | Treat those fields separately. Inspect the reason and original context or continue primary research; verified wording alone does not verify attribution or legal support. |
+| Invalid material/artifact ID before drafting | Copy the exact saved operation-result ID. A file ID, preparation-version ID, or mistyped ID is not interchangeable. Validation occurs before writer generation; the controller may correct the call. |
+| Notes checkpoint pending | The controller must use `save_reading_notes` or `confirm_reading_notes_current` with the supplied checkpoint and revision. This does not require a user answer. Check notes/review artifacts if it fails. |
+| Compaction stops the run | Inspect the specific error: empty/incomplete summary, ownership/version failure, or complete input still too large. Summary length above 4k alone is allowed. Preserve saved batches and notes; explicit Retry resumes valid work. |
 | Worker exits with `SIGABRT` / `objc[...] fork()` | macOS Objective-C fork-safety crash. `scripts/dev.py` sets `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`; restart services and retry the preparation. |
 | `context_budget` tool error | The selected material set is too large. Keep one research snapshot per topic plus the passages actually needed, or shorten the draft/instructions. Repeating the same selection fails again. |
 | `database is locked` | More than one backend/worker set is writing, or a CLI write transaction is open. Stop stray processes and use `sqlite3 -readonly` for inspection. |
@@ -358,7 +396,7 @@ export cookies or credentials.
 | `instance/cache/tiktoken/` | Public tokenizer cache | Yes; re-run the cache script |
 | `instance/browser-evaluation/` | Dedicated Chrome profile | Yes, when not in use |
 | `artifacts/` | Ignored run evidence and reports | Yes, after recording the run |
-| `.env`, `.private/` | Secrets | Never commit; rotate if exposed |
+| `.env`, `.private/` | Local secrets and private records; personal notes may live under `.private/notes/` | Never commit private contents; rotate exposed credentials |
 
 Before deleting anything, confirm it belongs to this repository. Workspace never
 reads another checkout's database, Redis, storage or virtual environment.

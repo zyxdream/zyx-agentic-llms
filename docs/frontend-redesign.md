@@ -1,10 +1,10 @@
-# Workspace frontend redesign
+# Workspace frontend
 
-The interface now uses a chat-first layout, an indented project sidebar, and an optional document/source inspector. The agent runtime, local account, database schema, and independent ports are unchanged.
+The interface uses a chat-first layout, an indented project sidebar, and an optional document/source inspector. The agent runtime, local account, database schema, and independent ports are unchanged.
 
 ## Navigation and project creation
 
-- The desktop sidebar is 280px wide. Project rows have an expansion control, folder icon, name, new-conversation button, and Rename/Delete menu. Conversation rows are indented and have a Rename menu.
+- The desktop sidebar defaults to 280px and can be resized. Project rows have an expansion control, folder icon, name, new-conversation button, and Rename/Delete menu. Conversation rows are indented and have a Rename menu.
 - Conversation lists load when needed and are cached by project. Selection and expanded projects survive reload in per-tab session storage. Late list and mutation responses cannot reverse navigation or restore a deleted project.
 - New project opens a focused dialog. Users can type a name directly, or choose a folder and use its name or a separate custom name. Native directory picking is feature-detected, with a directory-input fallback and manual naming always available.
 - Folder selection reads only name metadata. It neither reads file bytes nor imports documents, stores an absolute path, or establishes live folder access.
@@ -37,8 +37,14 @@ No new endpoints or database migrations are required. Existing project/conversat
 
 ## Verification
 
-Following the copy/model-settings update, the full matrix passes **496 backend tests**, including real Redis/Celery, Docker, deletion/admission races, server defaults, and legacy/resubmission settings preservation; **96 component tests**; and **78 browser scenarios**. The browser matrix contains 54 conversation/interface checks and 24 navigation/layout checks; obsolete model-selector cases now check minimal copy and model-free request payloads. The production build passes. Sidebar checks cover inline reflow on desktop and narrow screens, remembered state, unsent-text preservation, keyboard focus, menus and cancelling an active request while collapsed. See [the copy/model-settings follow-up](model-settings.md).
+Component and mocked browser checks cover navigation, per-tab state, document
+libraries, adjustable tabs, unsaved editor content, cancellation, stale responses,
+version conflicts, downloads and safe rendering. Run the commands in the
+[runbook](runbook.md#10-verification); this page does not pin suite counts.
+Recorded interface results are in [validation records](workspace-replay-results.md),
+with local screenshots/reports under ignored `artifacts/` directories.
 
-The live Workspace services were restarted on frontend 3010/backend 5010/Redis 6390. Every application table and account hash was unchanged, and the other application's listener PIDs remained unchanged. The existing signed-in browser session still renders Workspace. Verification used temporary test data and mocked external providers, with no paid model calls.
-
-The document/attachment follow-up passes **501 backend tests**, **108 component tests**, **96 browser scenarios**, and the production build. Its browser matrix includes 18 input-library/attachment cases alongside the existing 78 workflows. Reports live under ignored `artifacts/frontend-redesign/`, `artifacts/workspace-replay/` and `artifacts/workspace-documents/`. Explicit folder import is available from Project documents; live folder synchronization, automatic conversation naming, project pinning/archiving/reordering, and production deployment remain deferred. No pushes were made.
+Folder import is explicit; live folder synchronization, automatic conversation
+naming, project pinning/archiving/reordering and production deployment are not
+implemented. Backend reading notes and compaction checkpoints operate within the
+existing run UI; they are not new user-approval dialogs.

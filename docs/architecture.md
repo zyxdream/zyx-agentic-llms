@@ -43,8 +43,13 @@ flowchart LR
 - `backend/workspace/state.py`, `backend/util/workspace_store.py`: auxiliary state and canonical document/conversation persistence.
 - `backend/document_preparation_tasks.py`, `backend/util/attachment_parser.py`, `backend/util/prepared_retrieval.py`: durable source preparation and versioned retrieval.
 - `backend/util/document_reading.py`: purpose-driven original reading, version-bound SQL navigation, presentation coverage and immutable working-note revisions. Uses existing run artifacts; no separate database or worker pipeline.
+- `backend/util/reading_checkpoints.py`: records tool observations received by the controller and which were considered in note saves/reviews; requires a notes decision before compacting unreviewed reading activity.
+- `backend/util/agent_context.py`: assembles controller inputs, preserves pinned reading notes, compacts older history into a conversation summary and checks the complete input budget.
+- `backend/util/scoped_retrieval.py`, `backend/util/source_context.py`: structured source search, bounded shared excerpts, version-checked continuation and original-range reads.
+- `backend/util/source_matching.py`, `backend/util/source_fragments.py`: formatting-tolerant matching with original offsets, and discontinuous source-fragment candidates that preserve intervening text without classifying it as a header.
 - `backend/util/document_drafts.py`, `backend/util/document_exports.py`: shared uploaded/Workspace patch and rewrite authoring and export. `backend/documents/revisions.py` retains legacy helpers outside agent dispatch.
 - `backend/domains/legal/`: optional legal tools, source readers, citation handling and court formatting.
+- `backend/domains/legal/authority_mentions.py`: independently resolves citation/quotation wording against supplied source units; metadata and legal-support checks remain separate.
 - `backend/util/python_execution.py`, `backend/python_runtime/`: the existing container execution boundary.
 - `frontend/src/workspace/`: chat-first shell, per-project navigation, project dialogs, conversation, composer, optional inspector, and saved-result views.
 - `frontend/src/upload/`: source preparation, transport, admission limits, and prompt-scoped exclusions.
@@ -58,19 +63,32 @@ Clarification saves the question and releases execution until the user answers. 
 
 Source preparations have their own independent checkpointed workers and queue. Those continuations are ingestion infrastructure, not the removed version-0 agent pipeline.
 
+Document-reading sessions use saved source versions and original-text intervals.
+Progress distinguishes text returned by tools, text presented in a successful
+controller input, and ranges linked to controller-authored notes. None establishes
+comprehension or exhaustive review. Search continuation and reading cursors are
+navigation records, not evidence materials. A cursor is a server-issued reference
+to a stable saved page; repeating it returns that page.
+
+Purpose-specific notes are immutable revisions outside compactable history. When
+older presented reading activity has no note-save/review decision, context
+preparation gives the controller a save-or-confirm checkpoint before summarizing
+it. This checkpoint is not a question to the user. The conversation summarizer
+can replace history in the next input but cannot rewrite notes or original sources.
+
 The sidebar and inspector hold only presentation state in per-tab session storage. Folder selection during project naming does not establish a filesystem connection. Project deletion refuses active runs or preparations and serializes with admission using a short project write lock. See [frontend behavior and validation](frontend-redesign.md).
 
 ## Continuous working draft and confirmed versions
 
-Drafting now follows one application-owned working candidate per request. Immutable
+Drafting follows one application-owned working candidate per request. Immutable
 candidates remain saved, while only final publication changes Output. Explicit
 manual saves and final publications retain confirmed snapshots for chat-requested
-rollback. See [4A behavior, storage and boundaries](draft-versions.md).
+rollback. See [working-draft storage and boundaries](draft-versions.md).
 
 Workspace revisions use the existing writer call to return text replacements or a
 complete rewrite. The application validates and assembles a full immutable candidate
-before 4A advances the working reference. Unchanged revisions save no candidate.
-See [4B editing and failure behavior](draft-edits.md).
+before the application advances the working reference. Unchanged revisions save no candidate.
+See [editing and failure behavior](draft-edits.md).
 
 The controller receives explicit per-operation material purposes and is guided to
 assess the actual saved result before completion. Uploaded-first revisions use

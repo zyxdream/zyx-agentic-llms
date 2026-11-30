@@ -1,6 +1,9 @@
 # Citation-review completion validation
 
-The controller still chooses its research actions. Publication requires outcomes for every identified use in the current request's declared audit scopes.
+The controller chooses its research actions. When it declares a citation audit
+scope using `lookup_authorities(mode="audit")`, publication requires an outcome
+for every identified citation use in that scope. An overview lookup records
+examples and variants; it does not create an exhaustive occurrence audit.
 
 Before each controller decision, `agent_tools.definitions(row)` generates a fresh completion schema from `citation_review.completion_options(row)`. The `review_item_id` choices are current required items; `evidence_ids` choices are authorized saved source/research artifacts, including eligible historical evidence in the same conversation. The lists use existing IDs. They are distinct from provider source IDs and authority IDs. Empty option sets constrain the respective arrays to be empty. Oversized enums are explicitly logged and described as a fallback to execution-time validation; legitimate choices are not silently truncated. Static `definitions()` remains available for compatibility.
 
@@ -8,6 +11,21 @@ Before each controller decision, `agent_tools.definitions(row)` generates a fres
 
 For structurally valid completion arguments, `preflight()` collects all recoverable reference, duplicate, status, evidence and missing-outcome errors. Failure preserves `error` and readable `message`, and adds `code`, `issues` (field path, code, supplied value, explanation) and `missing_review_items`. Malformed arguments first return field-level schema errors. Raw calls remain saved. No partial outcomes are accepted, no IDs are guessed, and no publication occurs until all checks pass. Cancellation, source-version checks, ownership, working-draft selection and file-verification behavior remain enforced.
 
-This targets the nine rejected completion calls in the November 17 baseline. The three revision-call errors and one Python-call error are outside this change. Schema restrictions do not establish whether a valid evidence ID supports a finding; semantic quality remains separate.
+Citation location, case-name wording, quotation location/completeness, quotation
+attribution and legal support are independent outcomes. Python preserves verified
+fields when another field fails. Unclear quotation associations retain their
+source evidence and individual reasons. Verified quotation wording does not
+establish attribution or support in the primary authority. The unresolved-citation
+location rule remains: that citation use cannot be marked `assessed`. There is no
+mandatory retry of every failed field or separate quotation-completion cycle.
 
-Validation: affected citation-review, controller, context-budget and drafting-material tests run with mocked providers. The recorded first Coomer completion is replayed offline to demonstrate simultaneous reporting of one unknown review ID, two disallowed statuses, four invalid evidence references and one missing item. Live behavior is measured separately with the original natural C1 prompt and original opposition in a new project; frozen benchmarks are never overwritten.
+Completion-schema validity does not establish that a valid evidence ID supports a
+finding. The controller must keep outstanding work visible, especially for
+exhaustive reviews, and may investigate or explicitly disclose unresolved items.
+See [extraction and field validation](agent-harness.md#citation-locations-and-attributed-quotations).
+
+Offline tests cover citation-review schemas, controller handoff, independent
+field preservation, legacy reporting, context budgets and publication safeguards.
+Recorded completion failures are replayed without modifying frozen evidence.
+Live execution and legal-quality judgments are recorded separately in the
+[evaluation registry](../tests/live/README.md).

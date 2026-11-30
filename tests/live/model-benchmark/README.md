@@ -64,8 +64,12 @@ Preparation freezes the pack, configuration and code identity in a new ignored
 run directory without contacting a model. An optional `waymo`, `sullivan` or
 `coomer` final argument selects one workflow in the browser runner. It resumes
 admitted run IDs instead of resubmitting and stops on failure or clarification.
-Retain every failed/recovered attempt; browser failures and model/tool failures
-are separate. Never export credentials, browser authentication or private model
+The observer's 35-minute timeout does not cancel the application. Monitor the
+saved run ID read-only; do not resubmit it. The driver's preparation requires a
+visible Send button, so it cannot resume watching through that path while the
+agent is busy. Once SQL reports completion, the same directory/run ID can be
+used to capture the result. Retain failed observer attempts separately from
+application failures and explicit retries. Never export credentials, browser authentication or private model
 reasoning. Earlier frozen runs must not be edited.
 
 Capture includes exact requests, source/tool observations, function-call choices,
@@ -87,7 +91,7 @@ a quotation or its application; an unsuccessful search does not prove invalidity
 Explicit unresolved outcomes are correct disclosure but incomplete substantive
 review. Use the held-out checks as selected examples, not an exhaustive answer.
 
-Version 2 changes both prompts and agent inputs. Its current OpenAI baseline is
+Version 2 changes both prompts and agent inputs. Its recorded all-luna OpenAI baseline is
 `artifacts/model-benchmark-openai-budget-recovery-r2-20261118-202204`, run on
 application commit `4d42f56` with `gpt-6-luna` at medium effort: 10/10 turns,
 3180.594 agent seconds, 275 LLM calls, 26,926,920 tokens, 12 tool errors, zero

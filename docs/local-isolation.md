@@ -37,7 +37,9 @@ From this repository:
 
 The process manager records only its own process groups and checks PID start times before stopping them. It refuses occupied application ports. It does not attach to, stop, migrate or delete another application's resources. Web and worker processes use Workspace's own shared database/storage, as required by the preserved system design.
 
-Open http://localhost:3010 and choose your account credentials. The live database has been left without a test account or test documents.
+Open http://localhost:3010. A fresh database offers local owner-account creation;
+an existing database retains its account, projects and documents. Benchmark
+projects are not automatically removed after evaluations.
 
 ## Verification
 
@@ -50,7 +52,7 @@ The final local checks passed on November 12, 2026:
 - **Independent stop/start:** Workspace ports 3010/5010/6390 closed and reopened; the other application's listener PIDs on 3000/5000/6379 were unchanged throughout. All six Workspace services were left running.
 - Dedicated Redis data directory, private credential permissions, project-owned dependency paths, ignored/untracked credential/runtime files, Python syntax, CI YAML and diff whitespace checks passed.
 
-Reports are under ignored `artifacts/workspace-isolation/`; browser replay traces/results also use `artifacts/workspace-replay/`. CI prewarms public tokenizer data before enabling the external-network guard. These checks made no paid model request or cloud OCR call. Production load testing, cloud OCR acceptance and paid-provider semantic evaluation were not part of this change. No commits or pushes were made.
+Reports are under ignored `artifacts/workspace-isolation/`; browser replay traces/results also use `artifacts/workspace-replay/`. CI prewarms public tokenizer data before enabling the external-network guard. These checks made no paid model request or cloud OCR call. Production load testing, cloud OCR acceptance and paid-provider semantic evaluation were not part of this change. These recorded checks are separate from later application and live-evaluation changes.
 
 ## Database and Word add-in cleanup
 
