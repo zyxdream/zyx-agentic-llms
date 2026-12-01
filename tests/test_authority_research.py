@@ -170,7 +170,8 @@ def capture_discovery_model(monkeypatch, mentions):
     def parse(prompt, schema, **kwargs):
         payload = json.loads(prompt)
         calls.append({'input': payload, 'schema': schema, 'options': kwargs})
-        window = next(research._iter_lookup_windows(payload['original_text']))
+        supplied = ''.join(unit['text'] for unit in payload['source_units'])
+        window = next(research._iter_lookup_windows(supplied))
         rows = anchored_mentions(mentions, window)
         for row in rows:
             row.pop('context', None)
@@ -210,7 +211,8 @@ def test_discovery_receives_exact_original_and_compact_all_candidate_findings(op
     assert len(calls) == 1 and calls[0]['schema'] is research.DiscoveredAuthorities
     payload = calls[0]['input']
     assert payload['original_assignment'] == json.loads(ops.row.data_json)['query']
-    assert payload['purpose'] == args.purpose and payload['original_text'] == text
+    assert payload['purpose'] == args.purpose
+    assert 'original_text' not in payload
     assert payload['mode'] == 'overview'
     assert payload['extraction_range'] == payload['context_range'] == {'start': 0, 'end': len(text)}
     assert ''.join(unit['text'] for unit in payload['source_units']) == text
@@ -278,8 +280,10 @@ def test_discovery_receives_saved_assignment_without_expanding_selected_targets(
         assert payload['original_assignment'] == assignment
         assert payload['purpose'] == args.purpose
         assert payload['mode'] == mode
-        assert payload['original_text'] == api_text
-        assert '88 U.S. 999' not in payload['original_text']
+        assert 'original_text' not in payload
+        supplied = ''.join(unit['text'] for unit in payload['source_units'])
+        assert supplied == api_text
+        assert '88 U.S. 999' not in supplied
     saved = record(result['research_id'])
     assert [record(meta['text_artifact_id'])['text'] for meta in saved['targets']] == [
         body if whole_file else selected, standalone]
@@ -780,7 +784,8 @@ def test_full_file_scan_uses_canonical_text_beyond_preview_and_original_blocks(o
     calls = []
     monkeypatch.setattr(sources, 'lookup_citations', lambda text, **kw: (calls.append(text) or [], None))
     needle = '42 U.S.C. § 1983'
-    def discover(part, purpose, **kwargs):
+    def discover(purpose, **kwargs):
+        part = kwargs['window']['text']
         return [] if needle not in part else anchored_mentions([{'kind': 'statute', 'citation_as_written': needle,
             'context': '42 U.S.C. § 1983 appears near the end.', 'proposition': None, 'case_name': None}], kwargs['window'])
     monkeypatch.setattr(research, '_discover_mentions', discover)

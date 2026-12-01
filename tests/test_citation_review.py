@@ -22,8 +22,8 @@ REAVES='649 F.3d 862'
 OTHER='450 F.3d 1132'
 
 
-def discover(text, purpose, **options):
-    window=options['window'];found=[]
+def discover(purpose, **options):
+    window=options['window'];text=window['text'];found=[]
     for citation in [REAVES,OTHER]:
         positions=[];start=0
         while (position:=text.find(citation,start))>=0:

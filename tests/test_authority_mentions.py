@@ -102,7 +102,7 @@ def test_actual_extraction_prompt_explains_starting_units_without_extra_fields(m
     monkeypatch.setattr(research.service, 'before_call', lambda: None)
     text = 'The reference continues across supplied units.'
     w = next(research._iter_lookup_windows(text, blocks=[{'start': 14}]))
-    research._discover_mentions(text, 'Check references', original_assignment='Review this source',
+    research._discover_mentions('Check references', original_assignment='Review this source',
         courtlistener_findings={}, mode='audit', window=w, model='offline-test', reasoning_effort='medium')
     source, prompt = captured[0]
     assert source['source_units'] == w['units']

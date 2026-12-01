@@ -697,7 +697,9 @@ Historical saved records remain unchanged and readable.
 
 A **source unit** is an exact bounded portion of supplied extracted text with an
 ID and original offsets. It is not necessarily a legal paragraph or PDF page.
-The model selects the unit containing the first character of its returned
+The discovery prompt supplies the source text once through `source_units`; the
+saved assignment and operation purpose are requirements, not additional source
+text. The model selects the unit containing the first character of its returned
 expression, even when the expression continues into later units. Selecting the
 unit containing only its identifying number can fail validation. The guidance
 requires faithful wording and checking adjacent units; it does not guarantee
