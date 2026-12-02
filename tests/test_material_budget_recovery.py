@@ -150,6 +150,23 @@ def test_resolution_does_not_add_an_already_selected_passage_twice():
     assert summary['passages_added'] == []
 
 
+def test_resolution_keeps_kept_snapshot_passages_as_references():
+    materials = [research_material('A', sources_count=1, reads=1, passages=['P1']),
+                 research_material('B', parent='A', sources_count=2, reads=2,
+                                   passages=['P1', 'P2'])]
+    artifacts = [*materials, passage_material('P1'), passage_material('P2')]
+    resolved, summary = resolver(artifacts).resolve_material_set(copy.deepcopy(materials))
+    # B already references P1 and P2; keeping B does not embed either passage.
+    assert [item['artifact_id'] for item in resolved] == ['B']
+    assert summary['deduplicated'][0]['passages_added'] == []
+    assert summary['passages_added'] == []
+    assert all(item.get('kind') == 'authority_research' for item in resolved)
+    # Explicit passage selection is the reliable way to supply their text.
+    resolved, summary = resolver(artifacts).resolve_material_set(
+        copy.deepcopy([materials[1], passage_material('P1'), passage_material('P2')]))
+    assert [item['artifact_id'] for item in resolved] == ['B', 'P1', 'P2']
+
+
 def test_resolution_is_a_noop_without_research_snapshots():
     materials = [{'artifact_id': 'draft', 'kind': 'draft'}]
     resolved, summary = resolver(materials).resolve_material_set(copy.deepcopy(materials))

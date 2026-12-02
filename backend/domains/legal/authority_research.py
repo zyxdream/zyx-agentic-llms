@@ -202,7 +202,21 @@ def resolve_artifact(ops, uid, kind=None):
     return json.loads(saved.content_json)
 
 
-def catalogue(row):
+def _read_passages(record, limit=10):
+    """Compact index of saved passage IDs for recovery after compaction."""
+    entries = []
+    for source in record.get('sources') or []:
+        for read in source.get('reads') or []:
+            if not read.get('artifact_id'):
+                continue
+            entries.append({'artifact_id': read['artifact_id'],
+                'source_id': source.get('id'), 'start': read.get('start'), 'end': read.get('end'),
+                'opinion_id': read.get('opinion_id'), 'opinion_type': read.get('opinion_type'),
+                'title': source.get('title'), 'url': source.get('url')})
+    return entries[-limit:], len(entries)
+
+
+def catalogue(row, *, include_passages=False):
     """Compact research heads for initialization/list_documents, never bodies."""
     records = (AgentArtifact.query.join(service.Workflow,
                AgentArtifact.run_id == service.Workflow.id)
@@ -216,7 +230,7 @@ def catalogue(row):
     for record, value in decoded:
         if record.id in parents:
             continue
-        result.append({'research_id': record.id, 'purpose': value.get('purpose', ''),
+        entry = {'research_id': record.id, 'purpose': value.get('purpose', ''),
             'discovery_mode': value.get('discovery_mode'),
             'authorities': len(value.get('authorities', [])), 'sources': len(value.get('sources', [])),
             'coverage_complete': value.get('coverage', {}).get('complete', False),
@@ -224,7 +238,11 @@ def catalogue(row):
             'targets': [{key: target[key] for key in ('id', 'kind', 'filename', 'file_id', 'revision_id', 'start', 'end')
                          if key in target} for target in value.get('targets', [])],
             'created_at': record.created_at.isoformat(),
-            'summary': 'Saved authority research; earlier findings apply to their recorded target versions.'})
+            'summary': 'Saved authority research; earlier findings apply to their recorded target versions.'}
+        if include_passages:
+            passages, count = _read_passages(value)
+            entry.update(read_passages=passages, read_passage_count=count)
+        result.append(entry)
     return result
 
 

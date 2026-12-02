@@ -174,8 +174,17 @@ class MaterialUse(Arguments):
 
 
 class Analyze(Arguments):
-    instructions: str = Field(min_length=1)
-    material_ids: list[str] = Field(description='Saved operation-result artifact IDs, including authority research and retrieved passage_artifact_id values. working_draft and current_draft are allowed; earlier legal research must belong to this same chat. Use actual retrieved authority passages for new case-holding or reasoning claims. Do not supply uploaded file_id or prepared_artifact_id values; read original ranges first.')
+    instructions: str = Field(min_length=1, description=(
+        'What to assess and how. When the request concerns quotation accuracy, copy the preserved quotation '
+        'verbatim, including brackets and ellipses, and give the search expression separately; do not '
+        'paraphrase the quotation or substitute the search expression for it.'))
+    material_ids: list[str] = Field(description=(
+        'Saved operation-result artifact IDs, including authority research and retrieved passage_artifact_id values. '
+        'A research snapshot records citations and sources but does not embed the text of passages it references; '
+        'include the passage_artifact_id for each passage whose wording and context will be assessed. '
+        'working_draft and current_draft are allowed; earlier legal research must belong to this same chat. '
+        'Use actual retrieved authority passages for new case-holding or reasoning claims. Do not supply uploaded '
+        'file_id or prepared_artifact_id values; read original ranges first.'))
 
     material_uses: list[MaterialUse] = Field(description=(
         'Purpose of each selected material for this operation, using its exact material_ids reference. '
@@ -207,7 +216,7 @@ class Revise(Analyze):
 
 class Verify(Analyze):
     target: str = Field(description='working_draft, a saved draft candidate artifact_id, current_draft, or an authorized uploaded draft file_id; not a prepared_artifact_id.')
-    check_citations: bool = Field(description='Look up authorities in this target before preparing the report. Saves identity/source-discovery research; this does not automatically read opinions or verify quotations or propositions. Further search and reading are separate tools.')
+    check_citations: bool = Field(description='Look up authorities in this target before preparing the report. Saves identity/source-discovery research; this does not automatically read opinions or supply opinion passage text. For quotation or support checks, include the relevant passage_artifact_id values in material_ids. Further search and reading are separate tools.')
 
 
 class Question(Arguments):
@@ -222,13 +231,22 @@ class RestoreDraft(Arguments):
 class CitationReviewResult(Arguments):
     review_item_id: str = Field(min_length=1, description='Exact review_item_id returned by an audit lookup or completion error.')
     status: Literal['assessed', 'unresolved']
-    finding: str = Field(min_length=1, pattern=r'\S', description='What was checked and established, or what remains unchecked and why. Assessed does not mean correct or fully verified.')
+    finding: str = Field(min_length=1, pattern=r'\S', description=(
+        'What was checked and established, or what remains unchecked and why. State the check scope: '
+        'citation identity, quotation wording, attribution, legal support or pinpoint. A quotation-wording '
+        'or legal-support finding requires a retrieved authority passage in evidence_ids, not citation/search '
+        'metadata alone. Assessed does not mean correct or fully verified.'))
     evidence_ids: list[str] = Field(description='Saved original-source/passage or research artifact IDs supporting the finding; [] is permitted for unresolved work. Not draft IDs or generated analysis.')
 
 
 
 class Complete(Arguments):
-    citation_review_results: list[CitationReviewResult] = Field(description='One outcome for EVERY review_item in the current request audit scopes; [] when no audit was declared. Resubmit the full list after a rejected completion. The application adds a coverage table to your final response; do not duplicate it. Reading an opinion alone is not an assessment.')
+    citation_review_results: list[CitationReviewResult] = Field(description=(
+        'One outcome for EVERY review_item in the current request audit scopes; [] when no audit was declared. '
+        'Resubmit the full list after a rejected completion. State which checks the finding covers; an '
+        'identity-only finding may cite research metadata, but a quotation-wording or legal-support finding '
+        'requires a retrieved authority passage. Reading an opinion alone is not an assessment. The application '
+        'adds a coverage table to your final response; do not duplicate it.'))
     response: str = Field(min_length=1)
     candidate_id: str | None = Field(description='Use working_draft to publish the current working candidate (or its exact ID); older candidates are rejected. null leaves the editor draft unchanged.')
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
@@ -523,12 +541,14 @@ class Operations:
         return list(dict.fromkeys(ids))
 
     def resolve_material_set(self, materials):
-        """Collapse duplicate research snapshots without dropping read passages.
+        """Collapse duplicate research snapshots without dropping distinct passages.
 
         Research records are cumulative, so selecting a snapshot and its
         ancestors or siblings repeats the same corpus. Keep the most complete
-        snapshot and add the distinct passages read in the others. Passages are
-        the actual evidence; the dropped bodies are mostly repeated metadata.
+        snapshot and add passages referenced only by the snapshots it replaces.
+        The kept snapshot's own passages remain references; selecting a research
+        snapshot does not embed their text. Pass each needed passage_artifact_id
+        explicitly when the operation must compare passage wording.
         """
         from backend.util.document_preparation import PreparationError
         requested = [item.get('artifact_id') for item in materials]
@@ -704,7 +724,7 @@ class Operations:
                 'current_draft': 'current_draft',
                 'chat_thread_id': self.state.get('chat_thread_id'),
                 'draft_document_id': self.state.get('draft_document_id'),
-                'authority_research': catalogue(self.row)}
+                'authority_research': catalogue(self.row, include_passages=True)}
 
     def python_run(self, args):
         from backend.util.agent_python import execute

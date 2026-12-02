@@ -221,11 +221,19 @@ Legal controller, analysis and verification prompts distinguish locating wording
 from assessing a quotation. Preserve the quotation separately from search
 expressions, compare it with the actual authority passage and surrounding
 context, and assess material wording, omissions, speaker and whether the
-opinion adopts or rejects the proposition. Report textual accuracy, attribution
-and legal support separately, with source locations and unresolved limitations.
-Extraction continues copying quotations faithfully, including brackets and
-omissions. Automated bracket/ellipsis-gap matching and visible word-break
-repair remain deferred; the formatting-tolerant matcher is unchanged.
+opinion adopts or rejects the proposition. Treat bracketed text as an edit,
+check within-word and whole-span changes against the actual referent and scope,
+distinguish annotations from substantive insertions, and treat ellipses as
+omission only; a bracket or ellipsis is not itself an inaccuracy. If the
+authority passage is not supplied, the prompts require reporting the quotation,
+attribution and support as unverified rather than inferring from a search hit
+or citation metadata. Report textual accuracy, attribution and legal support
+separately, with source locations and unresolved limitations. A research
+snapshot records passage references but does not embed their text; analysis and
+verification therefore select passage_artifact_id values explicitly. Extraction
+continues copying quotations faithfully, including brackets and omissions.
+Automated bracket/ellipsis-gap matching and visible word-break repair remain
+deferred; the formatting-tolerant matcher is unchanged.
 
 `text_origin` is `retrieved`, `saved_text`, or `unavailable`. A phrase miss still
 saves the retrieved source text for later direct reading. Reuse concerns the

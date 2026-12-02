@@ -3,9 +3,14 @@ import json
 
 import pytest
 
+from backend import agent_tasks as tasks
 from backend.ai import base
+from backend.ai.agent_tools import Analyze, CitationReviewResult, Complete, Verify
+from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
 from backend.domains.legal.instructions import QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE
+from backend.models import AgentArtifact
+from backend.util import workspace_service as service
 from tests.test_agent_controller import agent, call, last_result, operation, tick
 from tests.test_document_preparation import app
 
@@ -31,6 +36,7 @@ def test_actual_controller_and_auxiliary_requests_receive_appropriate_guidance(
 
     def complete(prompt, **kwargs):
         assert (QUOTATION_REVIEW_GUIDANCE in kwargs['sys_prompt']) is legal
+        assert ('Assess only from supplied authority passages' in kwargs['sys_prompt']) is legal
         assert 'Compare quotation wording, speaker and context.' in prompt
         seen.append(tool)
         return 'Textual accuracy, attribution and support require source evidence.'
@@ -78,9 +84,12 @@ def test_search_evidence_and_preserved_quotation_reach_analysis_without_certific
 
     def complete(prompt, **kwargs):
         assert QUOTATION_REVIEW_GUIDANCE in kwargs['sys_prompt']
+        assert 'Assess only from supplied authority passages' in kwargs['sys_prompt']
         assert quoted in prompt  # The original quotation is not replaced by the search expression.
         if scenario != 'miss':
             assert text in prompt  # Includes the rejection, not just the matching fragment.
+        else:
+            assert text not in prompt  # Metadata selection does not supply opinion passage text.
         calls.append(prompt)
         return 'A located phrase alone does not establish the court’s position; review remains qualified.'
 
@@ -118,3 +127,55 @@ def test_actual_extraction_prompt_and_resolver_preserve_brackets_and_omissions(m
     assert resolved['quotation_as_written'] == quote
     assert body[resolved['start']:resolved['end']] == quote
     assert resolved['authority_comparison'] == 'pending' and len(calls) == 1
+
+
+def test_quotation_guidance_requires_bracket_review_and_missing_passage_disclosure():
+    for phrase in ('Treat bracketed text as the drafter',
+                   'An ellipsis permits omission',
+                   'Assess only from supplied authority passages',
+                   'report the quotation, attribution and support as unverified'):
+        assert phrase in QUOTATION_REVIEW_GUIDANCE
+    assert 'verbatim' in Analyze.model_fields['instructions'].description
+    assert 'brackets and ellipses' in Analyze.model_fields['instructions'].description
+    assert 'does not embed the text of passages' in Analyze.model_fields['material_ids'].description
+    assert 'does not automatically read opinions or supply opinion passage text' in \
+        Verify.model_fields['check_citations'].description
+    assert 'quotation-wording' in CitationReviewResult.model_fields['finding'].description
+    assert 'retrieved authority passage' in CitationReviewResult.model_fields['finding'].description
+    assert 'identity-only' in Complete.model_fields['citation_review_results'].description
+
+
+def test_bracketed_quotation_and_passage_reach_analysis_verbatim(agent, monkeypatch):
+    quoted = 'The statute require[s] proof of injury.'
+    source_text = 'The statute requires proof of injury. The court so held.'
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([], None))
+    monkeypatch.setattr(research, '_discover_mentions', lambda *a, **kw: [])
+    operation(agent, monkeypatch, 'lookup_authorities', {
+        'targets': [{'file_id': None, 'draft_id': None, 'text': quoted,
+                     'start': None, 'end': None}],
+        'mode': 'overview', 'purpose': 'Compare the preserved quotation.', 'research_id': None})
+    step = tasks.steps(agent).filter_by(kind='tool').first()
+    passage_id = 'passage-bracket-test'
+    db.session.add(AgentArtifact(id=passage_id, run_id=agent.id, step_id=step.id,
+        kind=research.SOURCE_KIND, content_json=json.dumps({
+            'kind': research.SOURCE_KIND, 'role': 'passage', 'text': source_text,
+            'match_found': True, 'original_query_found': False,
+            'matched_query': 'proof of injury', 'match_start': 13, 'match_end': 28,
+            'page_evidence': [], 'matched_published_pages': None}),
+        created_at=service.now()))
+    db.session.commit()
+    calls = []
+
+    def complete(prompt, **kwargs):
+        assert QUOTATION_REVIEW_GUIDANCE in kwargs['sys_prompt']
+        assert quoted in prompt
+        assert source_text in prompt
+        assert 'proof of injury' in prompt
+        calls.append(prompt)
+        return 'Wording, attribution and support reported separately.'
+
+    monkeypatch.setattr(base, 'chat_completion', complete)
+    operation(agent, monkeypatch, 'analyze_material', {
+        'instructions': f'Compare the preserved quotation "{quoted}" with the authority passage.',
+        'material_ids': [passage_id]})
+    assert len(calls) == 1

@@ -21,8 +21,16 @@ QUOTATION_REVIEW_GUIDANCE = (
     'A search hit locates wording; it does not verify the complete quotation, attribution or legal support. '
     'Keep search expressions separate from the preserved quotation. Compare the preserved quotation '
     'with the actual authority passage and surrounding context. Check material wording, omissions, speaker '
-    'and whether the opinion adopts or rejects the proposition. Report textual accuracy, attribution '
-    'and support separately, with source locations and unresolved limitations. '
+    'and whether the opinion adopts or rejects the proposition. '
+    'Treat bracketed text as the drafter\'s edit: check within-word changes ([T]he, require[s]), whole-span '
+    'substitutions against the actual referent, actor, object, number, tense and scope, and distinguish '
+    'annotations ([sic], [emphasis added]) from substantive insertions ([not]). An ellipsis permits omission '
+    'only; qualifications, exceptions, negations and attribution cannot be dropped. A bracket or ellipsis is '
+    'not a wildcard and does not by itself make a quotation inaccurate. If the passage does not show whether '
+    'the opinion adopts or rejects the proposition, read further or report it unresolved. '
+    'Assess only from supplied authority passages; if the passage is not supplied, report the quotation, '
+    'attribution and support as unverified. Report textual accuracy, attribution and support separately, '
+    'with source locations and unresolved limitations. '
 )
 
 

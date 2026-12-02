@@ -93,6 +93,28 @@ def test_controller_describes_scope_modes_without_automatic_verification():
     assert 'Discovery mode does not automatically add source reading' in agent_tasks.system_instructions()
 
 
+def test_list_documents_exposes_compact_read_passage_index(agent, monkeypatch):
+    operation(agent, monkeypatch, 'list_documents', {})
+    step = agent_tasks.steps(agent).filter_by(kind='tool').first()
+    research_id = 'test-research-with-reads'
+    content = {'kind': 'authority_research', 'purpose': 'Read an opinion.',
+        'targets': [], 'authorities': [], 'coverage': {},
+        'sources': [{'id': 'source-1', 'title': 'Smith v. Jones',
+                     'url': 'https://example.com/opinion',
+                     'reads': [{'artifact_id': 'passage-1', 'start': 0, 'end': 120,
+                                'opinion_id': 7, 'opinion_type': 'lead-opinion'}]}]}
+    db.session.add(AgentArtifact(id=research_id, run_id=agent.id, step_id=step.id,
+        kind='authority_research', content_json=json.dumps(content),
+        created_at=workspace_service.now()))
+    db.session.commit()
+    operation(agent, monkeypatch, 'list_documents', {})
+    listed = next(item for item in last_result(agent)['authority_research']
+                  if item['research_id'] == research_id)
+    assert listed['read_passage_count'] == 1
+    assert listed['read_passages'][0]['artifact_id'] == 'passage-1'
+    assert listed['read_passages'][0]['start'] == 0
+
+
 def test_writer_gets_actual_passages_and_keeps_research_provenance(agent, monkeypatch):
     # These are source artifacts, not model-generated holdings or case metadata.
     step = agent_tasks.steps(agent).filter_by(kind='tool').first()

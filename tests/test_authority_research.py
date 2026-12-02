@@ -406,6 +406,22 @@ def test_overview_examples_expand_to_audit_occurrences_without_rewriting_prior_w
     assert research.catalogue(ops.row)[0]['discovery_mode'] == 'audit'
 
 
+def test_catalogue_passage_index_is_opt_in_and_compact(ops, monkeypatch):
+    base, source_id = add_web_source(ops, monkeypatch, 'Alpha rule. Beta rule.')
+    monkeypatch.setattr(sources, 'fetch_source', lambda source, **kw: {
+        'status': 'read', 'text': 'Alpha rule. Beta rule.',
+        'content_type': 'text/html', 'title': 'Rule'})
+    first = research.read(ops, read_args(base, source_id, query='Alpha'))
+    second = research.read(ops, read_args(first['research_id'], source_id, query='Beta'))
+    assert 'read_passages' not in research.catalogue(ops.row)[0]
+    indexed = research.catalogue(ops.row, include_passages=True)[0]
+    assert indexed['read_passage_count'] == 2
+    assert [entry['artifact_id'] for entry in indexed['read_passages']] == [
+        first['passage_artifact_id'], second['passage_artifact_id']]
+    assert all({'artifact_id', 'source_id', 'start', 'end'} <= set(entry)
+               for entry in indexed['read_passages'])
+
+
 def test_audit_repeated_same_paragraph_uses_and_short_forms_have_independent_locations(ops, monkeypatch):
     text = f'{CITATION} supports A; {CITATION} supports B. Later Id. supports C.'
     rows = [
