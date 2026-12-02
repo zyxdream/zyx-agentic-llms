@@ -199,7 +199,8 @@ def test_alternative_match_survives_controller_handoff_reload_and_occurrence_con
     assert response.status_code == 200
     saved = response.json['content']
     for field in ('query', 'original_query_found', 'matched_query', 'match_start', 'match_end',
-                  'start', 'end', 'next_start', 'locations'):
+                  'start', 'end', 'next_start', 'locations', 'read_status', 'text_origin',
+                  'reading_progress', 'match_found'):
         assert saved[field] == first[field]
     assert saved['text'] == body[first['start']:first['end']]
     assert saved['source_sha256'] == 'original-source-hash'
@@ -211,7 +212,9 @@ def test_alternative_match_survives_controller_handoff_reload_and_occurrence_con
         outputs = [json.loads(item['output']) for item in request['input']
                    if item.get('type') == 'function_call_output']
         previous = outputs[-1]
-        assert previous == (first if len(requests) == 1 else second)
+        assert previous == (first if len(requests) == 1 else second if len(requests) == 2 else page)
+        if len(requests) == 3:
+            return call('list_documents', {})
         return call('read_authority', arguments(research_id=previous['research_id'], source_id=source_id,
             query=previous['matched_query'] if len(requests) == 1 else None,
             alternative_queries=[], start=previous['match_end'] if len(requests) == 1 else previous['next_start']))
@@ -233,6 +236,12 @@ def test_alternative_match_survives_controller_handoff_reload_and_occurrence_con
     assert page['match_start'] is None and page['match_end'] is None
     assert page['text'] == body[page['start']:page['end']]
     assert page['source_artifact_id'] == first['source_artifact_id']
+    assert page['read_status'] == 'passage_returned' and page['match_found'] is None
+    assert page['text_origin'] == 'saved_text'
+    assert page['reading_progress']['status'] in {'partial', 'complete'}
+    # The next actual controller input receives the direct-read fields unchanged too.
+    assert tick(agent) == {'continued': True}
+    assert len(requests) == 3
     assert searches == [1] and fetches == [1]
     cache = json.loads(db.session.get(AgentArtifact, first['source_artifact_id']).content_json)
     assert cache['text'] == body
@@ -257,11 +266,13 @@ def test_controller_guidance_explains_recovery_and_both_continuation_options():
     from backend.domains.legal.instructions import SOURCE_NAVIGATION_GUIDANCE
     assert SOURCE_NAVIGATION_GUIDANCE in agent_tasks.system_instructions()
     guidance = ' '.join(SOURCE_NAVIGATION_GUIDANCE.split())
-    for term in ('shorter', 'surrounding text', 'sources already returned', 'broad research',
-                 'not a mandatory tool sequence', 'original_query_found', 'matched_query',
+    for term in ('shorter, unchanged fragments', 'selected source and starting offset',
+                 'Based on the unresolved question', 'read source text directly',
+                 'wording or a claim is absent or fabricated', 'original_query_found', 'matched_query',
                  'query=matched_query', 'alternative_queries=[]', 'start=match_end',
                  'query=null', 'start=next_start'):
         assert term in guidance
+    assert agent_tasks.system_instructions().count('When read_authority reports no phrase match') == 1
     description = agent_tools.TOOL_TYPES['read_authority'][1]
     assert 'match_found=True can mean an alternative matched' in description
     assert 'original_query_found' in description and 'one passage' in description

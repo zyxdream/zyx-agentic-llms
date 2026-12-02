@@ -1304,6 +1304,82 @@ def _cache_from_other_snapshot(ops, source, opinion):
     return None
 
 
+def _reading_progress(ops, source, fetched=None, returned=None):
+    """Count returned passages of one saved text, never comprehension or legal review.
+
+    Historical passage artifacts can establish identity through their cache. A
+    missing or unauthorized record is unknown coverage, not permission to count it.
+    """
+    from backend.util.document_preparation import PreparationError
+    body = fetched.get('text') if fetched else None
+    progress = {'status': 'unknown', 'total_characters': len(body) if isinstance(body, str) else None,
+                'unique_returned_characters': None, 'remaining_characters': None,
+                'overlap_with_previous_characters': None, 'first_unreturned_start': None}
+    if not isinstance(body, str):
+        return progress
+    fingerprint = hashlib.sha256(body.encode('utf-8')).hexdigest()
+    ranges, unknown, seen = [], False, set()
+    references = [item.get('artifact_id') for item in source.get('reads', [])]
+    references += source.get('passage_artifact_ids', [])
+    for uid in references:
+        if uid in seen:
+            continue
+        seen.add(uid)
+        try:
+            passage = resolve_artifact(ops, uid, SOURCE_KIND)
+            if passage.get('role') != 'passage' or passage.get('source_id') != source['id']:
+                unknown = True
+                continue
+            if 'opinion_id' not in passage:
+                unknown = True
+                continue
+            if passage.get('opinion_id') != fetched.get('opinion_id'):
+                continue
+            saved_hash = passage.get('text_sha256')
+            if not saved_hash:
+                cached = resolve_artifact(ops, passage['source_artifact_id'], SOURCE_KIND)
+                if (cached.get('role') != 'source_cache' or cached.get('source_id') != source['id']
+                        or cached.get('opinion_id') != fetched.get('opinion_id')
+                        or not isinstance(cached.get('text'), str)):
+                    unknown = True
+                    continue
+                saved_hash = hashlib.sha256(cached['text'].encode('utf-8')).hexdigest()
+            if saved_hash != fingerprint:
+                continue
+            lo, hi = passage.get('start'), passage.get('end')
+            if (type(lo) is not int or type(hi) is not int or not 0 <= lo < hi <= len(body)
+                    or passage.get('text') != body[lo:hi]):
+                unknown = True
+                continue
+            ranges.append((lo, hi))
+        except (ValueError, KeyError, PreparationError):
+            unknown = True
+    if unknown:
+        return progress
+    def merge(values):
+        merged = []
+        for lo, hi in sorted(values):
+            if merged and lo <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
+            else:
+                merged.append((lo, hi))
+        return merged
+
+    merged = merge(ranges)
+    overlap = 0
+    if returned:
+        lo, hi = returned
+        overlap = sum(max(0, min(hi, end) - max(lo, start)) for start, end in merged)
+        ranges.append(returned)
+        merged = merge(ranges)
+    count = sum(hi - lo for lo, hi in merged)
+    first = merged[0][1] if merged and merged[0][0] == 0 else 0
+    return {**progress, 'status': 'complete' if count == len(body) else 'partial' if count else 'not_started',
+            'unique_returned_characters': count, 'remaining_characters': len(body) - count,
+            'overlap_with_previous_characters': overlap,
+            'first_unreturned_start': first if first < len(body) else None}
+
+
 def read(ops, args):
     """Read a selected source or opinion, reusing its cached text for later searches and pages.
 
@@ -1331,12 +1407,20 @@ def read(ops, args):
         if source is None:
             raise ValueError('Source ID must come from this research record.')
     _check(ops)
-    match_info = {'query': args.query, 'original_query_found': None, 'matched_query': None,
+    match_info = {'query': args.query, 'match_found': None, 'original_query_found': None, 'matched_query': None,
                   'match_start': None, 'match_end': None,
                   'matched_published_pages': None, 'page_evidence': []}
     identity = {key: copy.deepcopy(source[key]) for key in
                 (*CASE_IDENTIFICATION_FIELDS, 'viewer_url', 'observations') if key in source}
     opinion = args.opinion_id
+    text_origin = 'unavailable'
+
+    def reporting(status, returned=None):
+        origin = 'unavailable' if status == 'source_unavailable' else text_origin
+        usable = fetched if origin != 'unavailable' else None
+        return {'read_status': status, 'text_origin': origin,
+                'reading_progress': _reading_progress(ops, source, usable, returned)}
+
     caches = source.setdefault('cached_sources', [])
     # The requested snapshot owns the cache decision. A chained descendant may
     # have its own pointer, but choosing it here would let an out-of-band change
@@ -1368,6 +1452,7 @@ def read(ops, args):
             source['cache_artifact_id'] = cache['artifact_id']
     if fetched is not None:
         cache_id = cache['artifact_id']
+        text_origin = 'saved_text'
     else:
         cache = None
         fetched = authority_sources.fetch_source(source, opinion_id=opinion,
@@ -1378,10 +1463,12 @@ def read(ops, args):
             uid = _persist(ops, record, parent)
             if fetched['status'] == 'invalid_selection':
                 return _observation(uid, record, **match_info, **identity, source_id=source['id'],
+                    **reporting('selection_required'),
                     error=True, error_code='invalid_opinion_id',
                     requested_opinion_id=fetched.get('requested_opinion_id'),
                     opinions=source['opinions'], next_start=None, message=fetched['error'])
             return _observation(uid, record, **match_info, **identity, source_id=source['id'], opinions=source['opinions'],
+                **reporting('selection_required'),
                 message='Choose a numeric opinion_id from these options; no opinion text was read.')
     # Recheck cached HTML too; old immutable challenge artifacts remain intact.
     fetched = authority_sources.reject_blocked_source(fetched)
@@ -1392,9 +1479,13 @@ def read(ops, args):
             'error': fetched.get('error') or 'Source text is unavailable.', 'opinion_id': opinion})
         uid = _persist(ops, record, parent)
         return _observation(uid, record, **match_info, **identity, **details, source_id=source['id'], error=True,
+            **reporting('source_unavailable'),
             next_start=None, read_error=fetched.get('error') or 'Source text is unavailable.',
             message='Source text was not read. Use another relevant readable source or disclose the coverage gap; '
                     'do not keep searching phrases in an access-challenge page.')
+    if text_origin != 'saved_text':
+        text_origin = 'retrieved'
+
     def save_cache(value, *, enriched=False):
         # Only the new research snapshot points to this immutable enrichment.
         # Replace aliases too: a first-match cache lookup must not select the old copy.
@@ -1429,6 +1520,7 @@ def read(ops, args):
         save_cache(fetched)
         uid = _persist(ops, record, parent)
         return _observation(uid, record, **match_info, **identity, source_id=source['id'], text='', start=args.start,
+            **reporting('end_of_source'),
             end=args.start, total_characters=len(body), next_start=None, end_of_source=True,
             message='There are no source characters at this offset; no passage was marked read.')
     lo = args.start
@@ -1442,11 +1534,13 @@ def read(ops, args):
                 match_info['matched_query'] = query
                 break
         if match is None:
+            match_info['match_found'] = False
             save_cache(fetched)
             uid = _persist(ops, record, parent)
             return _observation(uid, record, **match_info, **identity, source_id=source['id'], total_characters=len(body),
-                match_found=False, message='No supplied phrase was found at or after start, allowing for capitalization, whitespace, quotes, dashes and soft hyphens. This does not establish that the discussion or proposition is absent. Other phrases or paginated reading remain available.')
-        match_info.update(match_start=match[0], match_end=match[1])
+                **reporting('no_phrase_match'),
+                message='No supplied phrase was found at or after start, allowing for capitalization, whitespace, quotes, dashes and soft hyphens.')
+        match_info.update(match_found=True, match_start=match[0], match_end=match[1])
         lo = max(args.start, match[0] - MATCH_LEADING_CHARACTERS)
     hi = min(len(body), lo + PAGE_CHARACTERS)
     enriched = authority_sources.resolve_page_metadata(fetched, source,
@@ -1455,7 +1549,9 @@ def read(ops, args):
     fetched = enriched
     match_info.update(published_pages.for_passage(
         fetched, lo, hi, match_info['match_start'], match_info['match_end']))
+    delivery = reporting('passage_returned', (lo, hi))
     passage = {'kind': SOURCE_KIND, 'role': 'passage', 'source_id': source['id'], **match_info,
+        **delivery, 'text_sha256': hashlib.sha256(body.encode('utf-8')).hexdigest(),
         'research_id': parent,
         'source_artifact_id': cache_id, 'text': body[lo:hi], 'url': fetched.get('url') or source.get('url'),
         **identity,
@@ -1490,13 +1586,14 @@ def read(ops, args):
     # Give the controller the same passage-to-cache provenance supplied to analysis.
     # The cache identity does not extend the returned passage's reading scope.
     return _observation(uid, record, **match_info, **identity, source_id=source['id'], passage_artifact_id=passage_id,
+        **delivery,
         source_artifact_id=passage['source_artifact_id'],
         **{key: passage[key] for key in ('publication_source', 'pagination_resolution') if key in passage},
         text=passage['text'], start=lo, end=hi, next_start=passage['next_start'],
         url=passage['url'],
         total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],
         opinion_id=passage['opinion_id'],
-        opinion_type=passage['opinion_type'], match_found=True,
+        opinion_type=passage['opinion_type'],
         links=[{key: item[key] for key in ('id', 'url', 'title') if key in item} for item in discovered[:5]],
         link_count=len(discovered), links_truncated=len(discovered) > 5)
 

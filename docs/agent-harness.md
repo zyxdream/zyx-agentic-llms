@@ -203,6 +203,47 @@ new range-boundary validation or whole-request coverage enforcement.
 Legal tools are removed from both the schema and the executor when
 `WORKSPACE_LEGAL_ENABLED=0`.
 
+`read_authority` separates passage delivery from phrase search. `read_status`
+reports `passage_returned`, `no_phrase_match`, `end_of_source`,
+`selection_required` (including an invalid opinion selection), or
+`source_unavailable`. `match_found` is null when no search occurred, including
+direct reading with `query=null`; otherwise it reports whether the query or an
+alternative matched. `original_query_found` and `matched_query` distinguish
+the primary phrase from an alternative. Finding wording does not verify
+attribution, authority identity or legal support.
+
+Choose distinctive wording from a quotation or its surrounding context, with
+shorter unchanged fragments as useful alternatives. Phrase-miss recovery is
+described once in the controller's source-navigation guidance; tool results
+report the search outcome without repeating those instructions.
+
+Legal controller, analysis and verification prompts distinguish locating wording
+from assessing a quotation. Preserve the quotation separately from search
+expressions, compare it with the actual authority passage and surrounding
+context, and assess material wording, omissions, speaker and whether the
+opinion adopts or rejects the proposition. Report textual accuracy, attribution
+and legal support separately, with source locations and unresolved limitations.
+Extraction continues copying quotations faithfully, including brackets and
+omissions. Automated bracket/ellipsis-gap matching and visible word-break
+repair remain deferred; the formatting-tolerant matcher is unchanged.
+
+`text_origin` is `retrieved`, `saved_text`, or `unavailable`. A phrase miss still
+saves the retrieved source text for later direct reading. Reuse concerns the
+text body; additional metadata requests can still occur. Saved text is not
+necessarily text already returned to the controller.
+
+`reading_progress` reports total, unique returned and remaining character
+counts, current-passage overlap with earlier returns, and the first unreturned
+offset. Its status is `not_started`, `partial`, `complete`, or `unknown` when
+historical evidence cannot establish progress. Ranges are combined only for
+the same source, opinion and saved text identity. Complete means all characters
+of that extracted text have been returned, not complete extraction, actual
+controller receipt, understanding or legal review. Extraction gaps remain
+separate. Existing `opinion_read`/`source_read` flags mean some passage returned.
+The controller may continue, change queries or deliberately reread; overlap
+never suppresses a requested passage. Historical artifacts remain unchanged;
+missing fields and old `match_found=true` with a null query do not prove a match.
+
 ### Scoped source retrieval
 
 `search_sources` accepts `action`, `file_ids`, `requests`, and `continuation_id`.

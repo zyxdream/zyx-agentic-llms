@@ -162,7 +162,7 @@ def test_legacy_plain_read_has_no_phrase_match_metadata(ops, monkeypatch):
     searches = observe_phrase_searches(monkeypatch)
     result = research.read(ops, read_args(rid, sid))
     assert result['text'] == body and result['query'] is None
-    assert result['match_found'] is True
+    assert result['match_found'] is None
     assert result['original_query_found'] is None and result['matched_query'] is None
     assert result['match_start'] is None and result['match_end'] is None
     saved = record(result['passage_artifact_id'])
@@ -186,7 +186,7 @@ def test_unread_outcomes_do_not_claim_any_phrase_was_searched(ops, monkeypatch, 
         alternatives=['another phrase'], start=len(body) if outcome == 'exhausted' else 0))
     assert result['original_query_found'] is None and result['matched_query'] is None
     assert result['match_start'] is None and result['match_end'] is None
-    assert 'passage_artifact_id' not in result and 'match_found' not in result
+    assert 'passage_artifact_id' not in result and result['match_found'] is None
     assert searches == []
     source = record(result['research_id'])['sources'][0]
     assert source['passage_artifact_ids'] == [] and not source.get('reads')

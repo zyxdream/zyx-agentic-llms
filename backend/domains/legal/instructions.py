@@ -17,6 +17,15 @@ COURT_ATTRIBUTION_GUIDANCE = (
 )
 
 
+QUOTATION_REVIEW_GUIDANCE = (
+    'A search hit locates wording; it does not verify the complete quotation, attribution or legal support. '
+    'Keep search expressions separate from the preserved quotation. Compare the preserved quotation '
+    'with the actual authority passage and surrounding context. Check material wording, omissions, speaker '
+    'and whether the opinion adopts or rejects the proposition. Report textual accuracy, attribution '
+    'and support separately, with source locations and unresolved limitations. '
+)
+
+
 SYSTEM = (
     "Legal research is optional: use lookup_authorities, search_legal_sources and read_authority when useful. "
     "Each extends a saved snapshot; use its latest research_id and retain conflicts/uncertainty. "
@@ -40,6 +49,7 @@ SYSTEM = (
 )
 
 SYSTEM += COURT_ATTRIBUTION_GUIDANCE
+SYSTEM += QUOTATION_REVIEW_GUIDANCE
 
 SYSTEM += (
     '\nFor citation audits, select requested versions/ranges with lookup_authorities(mode=audit). '
@@ -57,15 +67,22 @@ SYSTEM += (
 
 
 SOURCE_NAVIGATION_GUIDANCE = (
-    '\nConsider a few purposeful alternative_queries for wording variations. The reader returns one passage. '
+    '\nUse distinctive wording from the quotation or surrounding source context. When useful, supply a few '
+    'shorter, unchanged fragments as alternative_queries to locate candidate passages. The reader returns one passage. '
     'original_query_found distinguishes the original phrase from matched_query; an alternative '
     'does not validate the original wording, quotation or legal proposition. '
-    'After a phrase miss, consider a shorter distinctive term, surrounding text or useful '
-    'sources already returned before repeating broad research. This is not a mandatory tool sequence; '
-    'choose freely. A miss does not establish absence of the discussion. Matches/misses apply '
-    'only from start. Next occurrence: same source, query=matched_query, alternative_queries=[], '
+    'When read_authority reports no phrase match, check the selected source and starting offset. '
+    'Based on the unresolved question, try another phrase, read source text directly, or investigate another source. '
+    'A failed phrase search alone does not establish that wording or a claim is absent or fabricated. '
+    'Next occurrence: same source, '
+    'query=matched_query, alternative_queries=[], '
     'start=match_end. Next chunk: query=null, alternative_queries=[], start=next_start; null ends reading. '
-    'A different phrase may need start=0.\n'
+    'read_status reports passage delivery separately from phrase matching; match_found=null means no search occurred. '
+    'text_origin=saved_text means Python reused stored text, not that you previously received it. '
+    'reading_progress counts unique returned characters of that saved text, not understanding or complete extraction. '
+    'Use overlap and remaining scope to choose continuation or deliberate rereading; neither is mandatory. '
+    'Legacy opinion_read/source_read mean some passage was returned, not that the whole opinion was read or verified. '
+    'Historical results may omit these fields or report match_found=true with query=null; that is not a phrase match.\n'
 )
 
 SYSTEM += SOURCE_NAVIGATION_GUIDANCE

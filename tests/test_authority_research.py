@@ -135,7 +135,7 @@ def test_blocked_source_never_creates_a_passage_or_marks_a_read(ops, monkeypatch
     result = research.read(ops, read_args(uid, source_id, query='important rule'))
     assert result['error'] and result['error_code'] == 'source_blocked'
     assert result['match_start'] is None and result['match_end'] is None and result['next_start'] is None
-    assert 'passage_artifact_id' not in result and 'match_found' not in result
+    assert 'passage_artifact_id' not in result and result['match_found'] is None
     assert result['url'] == challenge['url'] and result['requested_url'] == challenge['requested_url']
     saved = record(result['research_id'])
     assert not saved['sources'][0].get('reads') and not saved['sources'][0]['passage_artifact_ids']
