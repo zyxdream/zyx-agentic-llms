@@ -36,8 +36,111 @@ def inventory(*ids):
                                 for n,i in enumerate(ids)], 'next':None})
 
 
-def opinion():
-    return Response({'id':OPINION_ID, 'cluster':CASE_ID, 'plain_text':BODY})
+def opinion(identifier=OPINION_ID, opinion_type=None):
+    value = {'id':identifier, 'cluster':CASE_ID, 'plain_text':BODY}
+    if opinion_type:
+        value['type'] = opinion_type
+    return Response(value)
+
+
+@pytest.mark.parametrize('value,role,group', [
+    ('020lead', 'Majority', 'majority'),
+    ('lead-opinion', 'Majority', 'majority'),
+    ('015unanimous', 'Unanimous opinion', 'majority'),
+    ('025plurality', 'Plurality', 'plurality'),
+    ('030concurrence', 'Concurrence', 'concurrence'),
+    ('040dissent', 'Dissent', 'dissent'),
+    ('dissent', 'Dissent', 'dissent'),
+    (None, 'Unknown', 'other'),
+])
+def test_opinion_role_labels_are_display_and_grouping_only(value, role, group):
+    assert sources.opinion_role(value) == role
+    assert sources.opinion_role_group(value) == group
+
+
+def test_opinion_catalogue_adds_roles_caps_and_keeps_selected_visible():
+    source = {'opinions': [{'id': 7, 'type': '020lead'},
+                           {'id': 8, 'type': '040dissent'}]}
+    result = sources.opinion_catalogue(source, selected_id=8, selected_type='040dissent')
+    assert [row['opinion_id'] for row in result['case_opinions']] == [7, 8]
+    assert result['case_opinions'][1]['role'] == 'Dissent'
+    assert result['case_opinion_count'] == 2 and not result['case_opinions_truncated']
+    many = {'opinions': [{'id': i, 'type': '020lead'} for i in range(1, 25)]}
+    capped = sources.opinion_catalogue(many, selected_id=24, selected_type='020lead')
+    assert capped['case_opinion_count'] == 24 and len(capped['case_opinions']) == 20
+    assert capped['case_opinions'][0]['opinion_id'] == 1
+    assert capped['case_opinions'][-1]['opinion_id'] == 24
+    assert capped['case_opinions_truncated']
+
+
+def multi_case(*ids):
+    value = case_result(cluster_id=CASE_ID, name='Perrin v. Anderson', citation=CITATION)
+    value['clusters'][0]['sub_opinions'] = [
+        sources.API_BASE + f'opinions/{identifier}/' for identifier in ids]
+    return value
+
+
+def test_read_result_discloses_selected_opinion_role_and_case_map(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([inventory(OPINION_ID, OPINION_ID + 1), opinion()])
+    result = research.read(ops, read_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    assert result['opinion_role'] == 'Majority'
+    assert result['case_opinion_count'] == 2
+    assert [row['opinion_id'] for row in result['case_opinions']] == [OPINION_ID, OPINION_ID + 1]
+    assert [row['role'] for row in result['case_opinions']] == ['Majority', 'Dissent']
+    assert result['opinion_search'] == {'scope': 'selected_opinion',
+        'selected_opinion_id': OPINION_ID, 'other_opinion_ids': [OPINION_ID + 1]}
+    passage = record(result['passage_artifact_id'])
+    assert passage['opinion_role'] == 'Majority'
+    assert passage['case_opinions'] == result['case_opinions']
+    assert passage['opinion_search'] == result['opinion_search']
+
+
+def test_read_result_identifies_a_dissent_passage(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([inventory(OPINION_ID, OPINION_ID + 1),
+                   opinion(OPINION_ID + 1, '040dissent')])
+    result = research.read(ops, read_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID + 1, query='character'))
+    assert result['opinion_id'] == OPINION_ID + 1
+    assert result['opinion_role'] == 'Dissent'
+    assert result['opinion_search']['other_opinion_ids'] == [OPINION_ID]
+    assert record(result['passage_artifact_id'])['opinion_role'] == 'Dissent'
+
+
+def test_miss_is_scoped_to_the_selected_opinion_without_fetching_another(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([inventory(OPINION_ID, OPINION_ID + 1), opinion()])
+    result = research.read(ops, read_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='absent phrase'))
+    assert result['read_status'] == 'no_phrase_match'
+    assert result['opinion_role'] == 'Majority'
+    assert result['opinion_search'] == {'scope': 'selected_opinion',
+        'selected_opinion_id': OPINION_ID, 'other_opinion_ids': [OPINION_ID + 1]}
+    assert api[0] == []  # Only the selected opinion was fetched.
+
+
+def test_read_persists_inventory_when_the_source_started_without_opinions(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([inventory(OPINION_ID, OPINION_ID + 1), opinion()])
+    result = research.read(ops, read_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    saved = record(result['research_id'])['sources'][0]
+    assert [row['opinion_id'] for row in saved['opinions']] == [OPINION_ID, OPINION_ID + 1]
+    assert result['case_opinion_count'] == 2
 
 
 @pytest.mark.parametrize('value', [OPINION_ID, str(OPINION_ID), URL,

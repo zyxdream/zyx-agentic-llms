@@ -5,7 +5,7 @@ import pytest
 
 from backend import agent_tasks as tasks
 from backend.ai import base
-from backend.ai.agent_tools import Analyze, CitationReviewResult, Complete, Verify
+from backend.ai.agent_tools import Analyze, CitationReviewResult, Complete, ReadAuthority, Verify
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
 from backend.domains.legal.instructions import QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE
@@ -145,6 +145,17 @@ def test_quotation_guidance_requires_bracket_review_and_missing_passage_disclosu
     assert 'identity-only' in Complete.model_fields['citation_review_results'].description
 
 
+def test_opinion_identity_guidance_does_not_assume_the_lead_opinion():
+    assert 'miss applies only to the selected opinion' in \
+        ReadAuthority.model_fields['opinion_id'].description
+    assert 'Do not assume the first or lead opinion' in \
+        ReadAuthority.model_fields['opinion_id'].description
+    assert 'Use opinion_id, opinion_role and case_opinions' in QUOTATION_REVIEW_GUIDANCE
+    assert 'separate opinion' in QUOTATION_REVIEW_GUIDANCE
+    assert 'A miss applies only to the selected opinion' in SOURCE_NAVIGATION_GUIDANCE
+    assert 'Do not assume the first or lead' in SOURCE_NAVIGATION_GUIDANCE
+
+
 def test_bracketed_quotation_and_passage_reach_analysis_verbatim(agent, monkeypatch):
     quoted = 'The statute require[s] proof of injury.'
     source_text = 'The statute requires proof of injury. The court so held.'
@@ -177,5 +188,50 @@ def test_bracketed_quotation_and_passage_reach_analysis_verbatim(agent, monkeypa
     monkeypatch.setattr(base, 'chat_completion', complete)
     operation(agent, monkeypatch, 'analyze_material', {
         'instructions': f'Compare the preserved quotation "{quoted}" with the authority passage.',
+        'material_ids': [passage_id]})
+    assert len(calls) == 1
+
+
+def test_analysis_receives_opinion_role_and_case_map(agent, monkeypatch):
+    quoted = 'The statute require[s] proof of injury.'
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([], None))
+    monkeypatch.setattr(research, '_discover_mentions', lambda *a, **kw: [])
+    operation(agent, monkeypatch, 'lookup_authorities', {
+        'targets': [{'file_id': None, 'draft_id': None, 'text': quoted,
+                     'start': None, 'end': None}],
+        'mode': 'overview', 'purpose': 'Identify the opinion role.', 'research_id': None})
+    step = tasks.steps(agent).filter_by(kind='tool').first()
+    passage_id = 'passage-opinion-role-test'
+    opinion_map = [
+        {'opinion_id': 7, 'type': '020lead', 'role': 'Majority', 'role_group': 'majority'},
+        {'opinion_id': 8, 'type': '040dissent', 'role': 'Dissent', 'role_group': 'dissent'},
+    ]
+    db.session.add(AgentArtifact(id=passage_id, run_id=agent.id, step_id=step.id,
+        kind=research.SOURCE_KIND, content_json=json.dumps({
+            'kind': research.SOURCE_KIND, 'role': 'passage',
+            'text': 'The statute requires proof of injury. The court so held.',
+            'opinion_id': 8, 'opinion_type': '040dissent', 'opinion_role': 'Dissent',
+            'case_opinions': opinion_map, 'case_opinion_count': 2,
+            'case_opinions_truncated': False,
+            'opinion_search': {'scope': 'selected_opinion',
+                               'selected_opinion_id': 8, 'other_opinion_ids': [7]},
+            'match_found': True, 'matched_query': 'proof of injury',
+            'match_start': 13, 'match_end': 28,
+            'page_evidence': [], 'matched_published_pages': None}),
+        created_at=service.now()))
+    db.session.commit()
+    calls = []
+
+    def complete(prompt, **kwargs):
+        assert QUOTATION_REVIEW_GUIDANCE in kwargs['sys_prompt']
+        assert 'opinion_role' in prompt and 'Dissent' in prompt
+        assert 'case_opinions' in prompt and 'Majority' in prompt
+        assert 'opinion_search' in prompt
+        calls.append(prompt)
+        return 'The passage is from a dissent; majority adoption is unresolved.'
+
+    monkeypatch.setattr(base, 'chat_completion', complete)
+    operation(agent, monkeypatch, 'analyze_material', {
+        'instructions': 'Identify the opinion role and whether the majority adopts the wording.',
         'material_ids': [passage_id]})
     assert len(calls) == 1

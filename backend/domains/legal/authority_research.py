@@ -52,9 +52,11 @@ def _source_reference(source):
     fields = ('id', 'provider', 'url', 'viewer_url', 'title', 'snippet', 'opinions',
               'authority_ids', 'observations', *CASE_IDENTIFICATION_FIELDS)
     result = {key: copy.deepcopy(source[key]) for key in fields if key in source}
-    if source.get('type') == 'courtlistener' and 'opinions' in result:
-        from backend.domains.legal.authority_sources import opinion_choices
-        result['opinions'] = opinion_choices(result['opinions'])
+    if source.get('type') == 'courtlistener':
+        from backend.domains.legal.authority_sources import opinion_catalogue, opinion_choices
+        if 'opinions' in result:
+            result['opinions'] = opinion_choices(result['opinions'])
+        result.update(opinion_catalogue(source))
     return result
 
 
@@ -212,6 +214,7 @@ def _read_passages(record, limit=10):
             entries.append({'artifact_id': read['artifact_id'],
                 'source_id': source.get('id'), 'start': read.get('start'), 'end': read.get('end'),
                 'opinion_id': read.get('opinion_id'), 'opinion_type': read.get('opinion_type'),
+                'opinion_role': read.get('opinion_role'),
                 'title': source.get('title'), 'url': source.get('url')})
     return entries[-limit:], len(entries)
 
@@ -1433,6 +1436,26 @@ def read(ops, args):
     opinion = args.opinion_id
     text_origin = 'unavailable'
 
+    def opinion_fields(selected_id=None, selected_type=None, *, include_search=False):
+        # Identity and roles are navigation and disclosure, not a holding judgment.
+        if source.get('type') != 'courtlistener':
+            return {}
+        catalogue = authority_sources.opinion_catalogue(
+            source, selected_id=selected_id, selected_type=selected_type)
+        fields = {**catalogue}
+        if selected_id is not None:
+            fields['opinion_role'] = authority_sources.opinion_role(selected_type)
+        if include_search and selected_id is not None:
+            known_ids = [row['opinion_id'] for row in
+                         authority_sources.opinion_choices(source.get('opinions'))]
+            if selected_id not in known_ids:
+                known_ids.insert(0, selected_id)
+            fields['opinion_search'] = {
+                'scope': 'selected_opinion',
+                'selected_opinion_id': selected_id,
+                'other_opinion_ids': [value for value in known_ids if value != selected_id]}
+        return fields
+
     def reporting(status, returned=None):
         origin = 'unavailable' if status == 'source_unavailable' else text_origin
         usable = fetched if origin != 'unavailable' else None
@@ -1481,12 +1504,12 @@ def read(ops, args):
             uid = _persist(ops, record, parent)
             if fetched['status'] == 'invalid_selection':
                 return _observation(uid, record, **match_info, **identity, source_id=source['id'],
-                    **reporting('selection_required'),
+                    **reporting('selection_required'), **opinion_fields(),
                     error=True, error_code='invalid_opinion_id',
                     requested_opinion_id=fetched.get('requested_opinion_id'),
                     opinions=source['opinions'], next_start=None, message=fetched['error'])
             return _observation(uid, record, **match_info, **identity, source_id=source['id'], opinions=source['opinions'],
-                **reporting('selection_required'),
+                **reporting('selection_required'), **opinion_fields(),
                 message='Choose a numeric opinion_id from these options; no opinion text was read.')
     # Recheck cached HTML too; old immutable challenge artifacts remain intact.
     fetched = authority_sources.reject_blocked_source(fetched)
@@ -1498,11 +1521,15 @@ def read(ops, args):
         uid = _persist(ops, record, parent)
         return _observation(uid, record, **match_info, **identity, **details, source_id=source['id'], error=True,
             **reporting('source_unavailable'),
+            **opinion_fields(fetched.get('opinion_id'), fetched.get('opinion_type')),
             next_start=None, read_error=fetched.get('error') or 'Source text is unavailable.',
             message='Source text was not read. Use another relevant readable source or disclose the coverage gap; '
                     'do not keep searching phrases in an access-challenge page.')
     if text_origin != 'saved_text':
         text_origin = 'retrieved'
+    if source.get('type') == 'courtlistener' and fetched.get('opinions'):
+        source['opinions'] = authority_sources.opinion_choices(fetched['opinions'])
+    selected_id, selected_type = fetched.get('opinion_id'), fetched.get('opinion_type')
 
     def save_cache(value, *, enriched=False):
         # Only the new research snapshot points to this immutable enrichment.
@@ -1538,7 +1565,7 @@ def read(ops, args):
         save_cache(fetched)
         uid = _persist(ops, record, parent)
         return _observation(uid, record, **match_info, **identity, source_id=source['id'], text='', start=args.start,
-            **reporting('end_of_source'),
+            **reporting('end_of_source'), **opinion_fields(selected_id, selected_type),
             end=args.start, total_characters=len(body), next_start=None, end_of_source=True,
             message='There are no source characters at this offset; no passage was marked read.')
     lo = args.start
@@ -1557,6 +1584,7 @@ def read(ops, args):
             uid = _persist(ops, record, parent)
             return _observation(uid, record, **match_info, **identity, source_id=source['id'], total_characters=len(body),
                 **reporting('no_phrase_match'),
+                **opinion_fields(selected_id, selected_type, include_search=True),
                 message='No supplied phrase was found at or after start, allowing for capitalization, whitespace, quotes, dashes and soft hyphens.')
         match_info.update(match_found=True, match_start=match[0], match_end=match[1])
         lo = max(args.start, match[0] - MATCH_LEADING_CHARACTERS)
@@ -1581,6 +1609,7 @@ def read(ops, args):
         **{key: copy.deepcopy(fetched[key]) for key in ('publication_source', 'pagination_resolution')
            if key in fetched},
         'opinion_id': fetched.get('opinion_id'), 'opinion_type': fetched.get('opinion_type'),
+        **opinion_fields(selected_id, selected_type, include_search=args.query is not None),
         'retrieved_at': fetched.get('retrieved_at'), 'source_sha256': fetched.get('sha256'),
         'extraction_complete': fetched.get('extraction_complete', True),
         'unreadable_pages': fetched.get('unreadable_pages') or [],
@@ -1595,7 +1624,8 @@ def read(ops, args):
             discovered.append(linked)
     source['linked_source_ids'] = list(dict.fromkeys(source.get('linked_source_ids', []) + [item['id'] for item in discovered]))
     source.setdefault('reads', []).append({'artifact_id': passage_id, 'start': lo, 'end': hi,
-        'opinion_id': passage['opinion_id'], 'opinion_type': passage['opinion_type']})
+        'opinion_id': passage['opinion_id'], 'opinion_type': passage['opinion_type'],
+        'opinion_role': passage.get('opinion_role')})
     for authority in record['authorities']:
         if source['id'] in authority['source_ids']:
             authority['checking']['opinion_read'] = bool(passage.get('opinion_id')) or authority['checking'].get('opinion_read', False)
@@ -1612,6 +1642,9 @@ def read(ops, args):
         total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],
         opinion_id=passage['opinion_id'],
         opinion_type=passage['opinion_type'],
+        **{key: passage[key] for key in ('opinion_role', 'case_opinions', 'case_opinion_count',
+                                          'case_opinions_truncated', 'opinion_search')
+           if key in passage},
         links=[{key: item[key] for key in ('id', 'url', 'title') if key in item} for item in discovered[:5]],
         link_count=len(discovered), links_truncated=len(discovered) > 5)
 

@@ -212,6 +212,13 @@ alternative matched. `original_query_found` and `matched_query` distinguish
 the primary phrase from an alternative. Finding wording does not verify
 attribution, authority identity or legal support.
 
+For a CourtListener source, read results also identify the selected opinion's
+`opinion_role` and the case's `case_opinions` list. Phrase-search results include
+`opinion_search.scope='selected_opinion'`: a hit or miss covers that opinion
+only. A dissent or concurrence hit is not the majority's holding. For a
+multi-opinion case, try the other enumerated opinions before reporting a
+case-wide miss; do not assume the first or lead opinion.
+
 Choose distinctive wording from a quotation or its surrounding context, with
 shorter unchanged fragments as useful alternatives. Phrase-miss recovery is
 described once in the controller's source-navigation guidance; tool results

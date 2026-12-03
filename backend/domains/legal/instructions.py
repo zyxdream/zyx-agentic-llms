@@ -28,6 +28,10 @@ QUOTATION_REVIEW_GUIDANCE = (
     'only; qualifications, exceptions, negations and attribution cannot be dropped. A bracket or ellipsis is '
     'not a wildcard and does not by itself make a quotation inaccurate. If the passage does not show whether '
     'the opinion adopts or rejects the proposition, read further or report it unresolved. '
+    'Use opinion_id, opinion_role and case_opinions to identify whether the passage is the majority, plurality, '
+    'concurrence or dissent. A separate opinion\'s words are not the court\'s holding unless the majority adopts '
+    'them. If the draft relies on a separate opinion, say so and check the majority\'s treatment; otherwise '
+    'report the attribution as unresolved. '
     'Assess only from supplied authority passages; if the passage is not supplied, report the quotation, '
     'attribution and support as unverified. Report textual accuracy, attribution and support separately, '
     'with source locations and unresolved limitations. '
@@ -50,7 +54,8 @@ SYSTEM = (
     "and pass passage_artifact_id values to drafting. Start with opinion_id=null: auto-read one "
     "opinion or obtain choices. Select supplied numeric opinion_id for multiple opinions, never cluster_id. "
     "After invalid_opinion_id, retry its choices; it is not source unavailability. Choose relevant opinions, "
-    "not all by default. Attribute user-document claims without endorsing them unverified. "
+    "not all by default; a miss in one opinion does not establish a case-wide miss, and a dissent or "
+    "concurrence is not the court's holding. Attribute user-document claims without endorsing them unverified. "
     "Link CourtListener cases using supplied URLs; other authorities using observed URLs. "
     "Prioritize quotation accuracy and support in context; check supplied pinpoints separately when useful. "
     "Explain coverage and unresolved findings. Publication adds no authority lookup.\n"
@@ -80,6 +85,9 @@ SOURCE_NAVIGATION_GUIDANCE = (
     'original_query_found distinguishes the original phrase from matched_query; an alternative '
     'does not validate the original wording, quotation or legal proposition. '
     'When read_authority reports no phrase match, check the selected source and starting offset. '
+    'A miss applies only to the selected opinion. For a multi-opinion case, try the same query and alternatives '
+    'in the other enumerated opinions before reporting a case-wide miss. Do not assume the first or lead '
+    'opinion. A hit in a dissent or concurrence does not establish that the majority adopted it. '
     'Based on the unresolved question, try another phrase, read source text directly, or investigate another source. '
     'A failed phrase search alone does not establish that wording or a claim is absent or fabricated. '
     'Next occurrence: same source, '

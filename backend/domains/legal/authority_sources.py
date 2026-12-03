@@ -183,6 +183,90 @@ def opinion_choices(values):
     return list(choices.values())
 
 
+OPINION_ROLE_LABELS = {
+    '010combined': 'Opinion',
+    '015unanimous': 'Unanimous opinion',
+    '020lead': 'Majority',
+    '025plurality': 'Plurality',
+    '030concurrence': 'Concurrence',
+    '035concurrenceinpart': 'Concurrence in part',
+    '040dissent': 'Dissent',
+    '050addendum': 'Addendum',
+    '060remittitur': 'Remittitur',
+    '070rehearing': 'Rehearing',
+    '080onthemerits': 'On the merits',
+    '090onmotiontostrike': 'On motion to strike',
+}
+
+_OPINION_ROLE_ALIASES = {
+    'lead': '020lead', 'lead-opinion': '020lead', 'lead opinion': '020lead',
+    'majority': '020lead', 'unanimous': '015unanimous',
+    'unanimous-opinion': '015unanimous', 'unanimous opinion': '015unanimous',
+    '015unamimous': '015unanimous',
+    'plurality': '025plurality', 'concurrence': '030concurrence',
+    'concurring': '030concurrence', 'concurrence-in-part': '035concurrenceinpart',
+    'concurrence in part': '035concurrenceinpart', 'dissent': '040dissent',
+    'dissenting': '040dissent',
+}
+
+
+def opinion_role(value):
+    """Human-readable role for display/analysis; raw opinion_type stays provenance."""
+    key = str(value or '').strip().lower()
+    if not key:
+        return 'Unknown'
+    key = _OPINION_ROLE_ALIASES.get(key, key)
+    if key in OPINION_ROLE_LABELS:
+        return OPINION_ROLE_LABELS[key]
+    stripped = re.sub(r'^\d+', '', key).strip()
+    return stripped.title() if stripped else 'Unknown'
+
+
+def opinion_role_group(value):
+    """Stable group for sorting and analysis, not a legal holding judgment."""
+    key = _OPINION_ROLE_ALIASES.get(str(value or '').strip().lower(),
+                                   str(value or '').strip().lower())
+    if key in {'020lead', '015unanimous'}:
+        return 'majority'
+    if key == '025plurality':
+        return 'plurality'
+    if key in {'030concurrence', '035concurrenceinpart'}:
+        return 'concurrence'
+    if key == '040dissent':
+        return 'dissent'
+    return 'other'
+
+
+def opinion_catalogue(source, *, selected_id=None, selected_type=None, limit=20):
+    """Enriched, capped opinion map for controller and analysis prompts."""
+    rows, seen = [], set()
+    for item in opinion_choices(source.get('opinions')):
+        identifier = item.get('opinion_id') or item.get('id')
+        if identifier is None or identifier in seen:
+            continue
+        seen.add(identifier)
+        rows.append({'opinion_id': identifier, 'type': item.get('type'),
+            'role': opinion_role(item.get('type')),
+            'role_group': opinion_role_group(item.get('type')),
+            'author': item.get('author') or '', 'url': item.get('url')})
+    selected = None
+    try:
+        selected = int(selected_id) if selected_id is not None else None
+    except (TypeError, ValueError):
+        selected = None
+    if selected is not None and selected not in seen:
+        rows.append({'opinion_id': selected, 'type': selected_type,
+            'role': opinion_role(selected_type), 'role_group': opinion_role_group(selected_type),
+            'author': '', 'url': None})
+    capped = rows[:limit]
+    if selected is not None and selected not in {row['opinion_id'] for row in capped}:
+        selected_row = next((row for row in rows if row['opinion_id'] == selected), None)
+        if selected_row is not None and limit:
+            capped[-1] = selected_row
+    return {'case_opinions': capped, 'case_opinion_count': len(rows),
+            'case_opinions_truncated': len(rows) > limit}
+
+
 def case_header_metadata(row, response_url):
     """Retain an available provider header as evidence, without inferring a court."""
     raw = row.get('headmatter')
