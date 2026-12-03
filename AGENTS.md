@@ -8,4 +8,21 @@ Run backend checks with `ZYX_E2E=1 python -m pytest -q -p tests.offline_guard` u
 
 Use only the independent fresh-database baseline. Never upgrade, rewrite or delete an older database or source collection. SQL run state owns progress; Redis task results are not the application record. Preserve lease fencing, ownership, source-version validation, idempotent submissions and atomic document/turn publication.
 
+## Git commits
+
+When creating a commit:
+
+1. Use a short imperative subject line.
+2. Always include a detailed body. Do not rely on the subject alone.
+3. Structure the body as:
+   - `What changed`
+   - affected files and behavior
+   - prompt/documentation changes
+   - tests added or changed
+   - verification commands and results
+4. Include exact file paths, field names, commands and test counts.
+5. Do not claim a test passed unless it was run.
+6. Do not add generated-by or attribution footers unless the user asks.
+
+
 See `docs/architecture.md` and `docs/refactoring-status.md` before changing module boundaries or broadening scope. Agent-loop behavior is described in `docs/agent-harness.md`; installation and operation are in `docs/runbook.md`; live suites and their recorded baselines are in `tests/live/README.md`.
