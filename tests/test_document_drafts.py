@@ -128,7 +128,7 @@ def test_published_markdown_is_discoverable_and_readable_in_next_assignment(agen
     assert json.loads(last_result(next_run)['text'])['draft']['markdown'] == SOURCE
 
 
-def test_markdown_verification_and_authority_lookup_receive_complete_document(agent, monkeypatch):
+def test_markdown_analysis_and_authority_lookup_receive_complete_document(agent, monkeypatch):
     monkeypatch.setattr(documents, 'write_document', lambda **kw: written())
     operation(agent, monkeypatch, 'create_draft', {'instructions': 'Make a report.', 'material_ids': []})
     revision = last_result(agent)['artifact_id']
@@ -139,15 +139,20 @@ def test_markdown_verification_and_authority_lookup_receive_complete_document(ag
         assert args.targets[0].draft_id == revision
         audited.append(ops.target(args.targets[0].draft_id)['markdown'])
         uid = ops.save('authority_research', {'kind': 'authority_research', 'purpose': args.purpose,
-            'targets': [], 'authorities': [], 'sources': [], 'references': [], 'coverage': {}})
+            'targets': [], 'authorities': [], 'sources': [], 'references': [], 'assessments': [],
+            'coverage': {}})
         return {'research_id': uid, 'artifact_id': uid, 'error': False}
     monkeypatch.setattr(agent_tools.Operations, 'lookup_authorities', lookup)
-    operation(agent, monkeypatch, 'verify_draft', {'target': revision, 'instructions': 'Check all cells and code.',
-        'material_ids': [], 'check_citations': True})
+    operation(agent, monkeypatch, 'lookup_authorities', {'targets': [{'file_id': None,
+        'draft_id': revision, 'text': None, 'start': None, 'end': None}],
+        'mode': 'overview', 'purpose': 'Check all cells and code.', 'research_id': None})
+    research_id = last_result(agent)['research_id']
+    operation(agent, monkeypatch, 'analyze_material', {'target_ids': [revision],
+        'instructions': 'Check all cells and code.', 'material_ids': [research_id], 'domain': 'general'})
     assert audited == [SOURCE]
     assert '000001' in prompts[0] and 'console.log' in prompts[0]
     report = json.loads(db.session.get(AgentArtifact, last_result(agent)['artifact_id']).content_json)
-    assert report['target'] == revision and not report['error']
+    assert report['target_ids'] == [revision] and report['resolved_target_ids'] == [revision]
 
 
 def test_cancelled_document_writer_cannot_save_a_candidate(agent, monkeypatch):

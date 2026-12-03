@@ -54,7 +54,7 @@ def test_one_existing_item_accepts_limited_supported_finding_without_automatic_v
     assert result['results'] == [outcome]
 
 
-@pytest.mark.parametrize('tool', ['analyze_material','create_draft','revise_draft','verify_draft'])
+@pytest.mark.parametrize('tool', ['analyze_material','create_draft','revise_draft'])
 def test_shared_guidance_and_saved_location_note_reach_material_operations(agent, monkeypatch, tool):
     from backend.domains.legal.instructions import AUTHORITY_LOCATION_NOTE
     operation(agent, monkeypatch, 'lookup_authorities', {'targets':[{'file_id':None,
@@ -98,10 +98,11 @@ def test_shared_guidance_and_saved_location_note_reach_material_operations(agent
         return 'Content reviewed; reporter page not verified from the retrieved sources.'
     monkeypatch.setattr(base,'chat_completion_parse',writer)
     monkeypatch.setattr(base,'chat_completion',analyst)
-    values = {'instructions':'Assess wording and use in context.','material_ids':[uid]}
-    if tool in {'revise_draft','verify_draft'}: values['target']='working_draft'
-    if tool == 'revise_draft': values['revision_mode']='general_revision'
-    if tool == 'verify_draft': values['check_citations']=False
+    values = {'instructions':'Assess wording and use in context.','material_ids':[uid],
+              'domain':'general'}
+    if tool == 'revise_draft':
+        values['target']='working_draft'
+        values['revision_mode']='general_revision'
     operation(agent,monkeypatch,tool,values)
     assert not last_result(agent).get('error'),last_result(agent)
     assert calls == [1]

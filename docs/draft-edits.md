@@ -5,7 +5,7 @@
 The existing `revise_draft` tool keeps its arguments. Within the existing writer
 call, a Workspace revision returns either `patch` or `rewrite`. Focused changes
 use patches by default; a broad requested transformation can use a full rewrite.
-No separate classifier, routing call or mandatory verifier is added. The model
+No separate classifier, routing call or mandatory review step is added. The model
 selects the method from the request and supplied canonical draft, without numeric
 size thresholds. A failed patch does not automatically fall back to a rewrite.
 

@@ -13,18 +13,49 @@ from tests.test_agent_controller import agent, call, last_result, operation, sta
 from tests.test_document_preparation import app
 
 
-TOOLS = ['analyze_material', 'create_draft', 'revise_draft', 'verify_draft']
+TOOLS = ['analyze_material', 'create_draft', 'revise_draft']
 
 
 def arguments(name, **values):
-    result = {'instructions': 'Follow the user request.', 'material_ids': ['current_draft']}
-    if name in {'revise_draft', 'verify_draft'}:
-        result['target'] = 'current_draft'
+    result = {'instructions': 'Follow the user request.', 'material_ids': ['current_draft'],
+              'domain': 'general'}
+    if name == 'analyze_material':
+        result['target_ids'] = []
     if name == 'revise_draft':
+        result['target'] = 'current_draft'
         result['revision_mode'] = 'general_revision'
-    if name == 'verify_draft':
-        result['check_citations'] = False
     return {**result, **values}
+
+
+def test_legal_domain_is_rejected_when_legal_is_disabled(agent, app, monkeypatch):
+    monkeypatch.setitem(app.config, 'WORKSPACE_LEGAL_ENABLED', False)
+    operation(agent, monkeypatch, 'analyze_material', {
+        'instructions': 'Review.', 'target_ids': [], 'material_ids': [], 'domain': 'legal'})
+    result = last_result(agent)
+    assert result.get('error') is True
+    assert 'Legal analysis is disabled' in result['message']
+
+
+def test_analysis_contract_separates_targets_materials_and_domain():
+    tools = {item['name']: item for item in agent_tools.definitions()}
+    assert 'verify_draft' not in tools
+    schema = tools['analyze_material']['parameters']
+    assert {'target_ids', 'material_ids', 'material_uses', 'domain'} <= set(schema['required'])
+    assert 'target_ids' not in tools['create_draft']['parameters']['properties']
+    assert 'target_ids' not in tools['revise_draft']['parameters']['properties']
+    assert 'domain' in tools['create_draft']['parameters']['required']
+    assert 'domain' in tools['revise_draft']['parameters']['required']
+    target = agent_tools.arguments('analyze_material', {
+        'instructions': 'Review the target.',
+        'target_ids': ['working_draft'], 'material_ids': [],
+        'material_uses': [{'artifact_id': 'working_draft', 'purpose': 'Review target.'}],
+        'domain': 'general'})
+    assert target.target_ids == ['working_draft']
+    assert target.material_uses[0].purpose == 'Review target.'
+    empty = agent_tools.arguments('analyze_material', {
+        'instructions': 'Review the conversation.', 'target_ids': [], 'material_ids': [],
+        'material_uses': [], 'domain': 'general'})
+    assert empty.target_ids == []
 
 
 @pytest.mark.parametrize('name', TOOLS)
@@ -116,7 +147,7 @@ def test_purposes_reach_operation_and_saved_metadata_without_changing_sources(ag
         return schema(mode='patch', title=None, markdown=None,
             replacements=[{'old_text':'Original facts.','new_text':'Revised facts.','replace_all':False}], update_court_format=False)
     def text(prompt, **options):
-        marker = '\nSupporting materials:\n' if name == 'verify_draft' else '\nMaterials (source evidence and prior generated work are labeled):\n'
+        marker = '\nSupporting materials (source evidence and prior generated work are labeled):\n'
         calls.append((json.loads(prompt.split(marker)[1]), options))
         return 'Requested findings.'
     monkeypatch.setattr(base, 'chat_completion_parse', parse)
@@ -140,7 +171,8 @@ def test_purpose_is_per_operation_and_legacy_use_stays_unspecified(agent, monkey
     uid = source_material(agent, monkeypatch)
     seen = []
     def analyze(prompt, **options):
-        seen.append(json.loads(prompt.split('\nMaterials (source evidence and prior generated work are labeled):\n')[1]))
+        seen.append(json.loads(prompt.split(
+            '\nSupporting materials (source evidence and prior generated work are labeled):\n')[1]))
         return 'Findings.'
     monkeypatch.setattr(base,'chat_completion',analyze)
     for purpose in ['Style example only.', 'Check factual support.', None]:
@@ -162,13 +194,14 @@ def test_working_draft_material_purpose_pins_resolved_candidate(agent, monkeypat
     candidate=last_result(agent)['artifact_id']
     prompts=[]
     monkeypatch.setattr(base,'chat_completion',lambda prompt,**kw:prompts.append(prompt) or 'Findings.')
-    operation(agent,monkeypatch,'verify_draft',{'target':'working_draft','check_citations':False,
-        'instructions':'Check current draft.','material_ids':['working_draft'],
-        'material_uses':[{'artifact_id':'working_draft','purpose':'Compare the current wording.'}]})
+    operation(agent,monkeypatch,'analyze_material',{
+        'target_ids':['working_draft'], 'instructions':'Check current draft.', 'material_ids':[],
+        'domain':'general', 'material_uses':[{'artifact_id':'working_draft','purpose':'Compare the current wording.'}]})
     result=last_result(agent)
-    assert result['target']==candidate
+    assert result['target_ids']==['working_draft']
     record=json.loads(db.session.get(AgentArtifact,result['artifact_id']).content_json)
-    assert record['material_uses']==[{'artifact_id':candidate,'purpose':'Compare the current wording.'}]
+    assert record['resolved_target_ids']==[candidate]
+    assert record['target_uses']==[{'artifact_id':candidate,'purpose':'Compare the current wording.'}]
     assert candidate in prompts[0]
 
 
@@ -205,7 +238,7 @@ def test_general_controller_inspects_result_then_completes_without_required_revi
     monkeypatch.setattr(base,'chat_completion_parse',write)
     for _ in range(6):result=tick(agent)
     assert result=={'completed':True} and state(agent)['draft']['markdown']==result_body
-    assert len(writer_calls)==1 and tasks.steps(agent).filter_by(name='verify_draft').count()==0
+    assert len(writer_calls)==1 and tasks.steps(agent).filter_by(name='analyze_material').count()==0
     assert 'assess the actual current result' in chosen[0]['input'][0]['content']
 
 

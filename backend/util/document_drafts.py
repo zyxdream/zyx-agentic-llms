@@ -131,7 +131,7 @@ SOURCE_LOCATION_GUIDANCE = (
 )
 
 
-DRAFT_INSTRUCTIONS = (
+BASE_DRAFT_INSTRUCTIONS = (
     'Include its visible title or heading in the Markdown when appropriate; the separate title is document metadata. '
     'Use headings, paragraphs, lists, tables, quotations and fenced code as the document requires. '
     'Follow the original assignment and user clarifications; preserve unchanged material when revising. '
@@ -143,17 +143,23 @@ DRAFT_INSTRUCTIONS = (
     'If an instruction misstates the original or exceeds the evidence, preserve or qualify the disputed '
     'point and complete other requested edits; do not invent another unsupported correction. '
     + CONDITION_STRENGTH_GUIDANCE +
+    'For generated file deliverables, refer only to their supplied display filenames. '
+    'The application supplies download controls separately; never invent sandbox:/, local filesystem, '
+    'or download links in the document. '
+    + MATERIAL_USE_GUIDANCE + SOURCE_LOCATION_GUIDANCE
+)
+
+LEGAL_DRAFT_INSTRUCTIONS = (
     'For your own statement about a case holding or reasoning, use relevant retrieved source passages '
     'supplied in materials, with their opinion identity and limitations. Case metadata, search previews '
     'and generated summaries alone do not establish a holding. Attribute claims from user documents '
     'without treating those claims as verified. Link identified CourtListener cases with their supplied '
     'CaseViewer URLs; use observed official/source URLs for other authorities. Do not invent URLs. '
-    'For generated file deliverables, refer only to their supplied display filenames. '
-    'The application supplies download controls separately; never invent sandbox:/, local filesystem, '
-    'or download links in the document. '
     'Set update_court_format only for an explicit user request to change an existing court or page layout. '
-    + MATERIAL_USE_GUIDANCE + SOURCE_LOCATION_GUIDANCE + COURT_ATTRIBUTION_GUIDANCE
+    + COURT_ATTRIBUTION_GUIDANCE
 )
+
+DRAFT_INSTRUCTIONS = BASE_DRAFT_INSTRUCTIONS + LEGAL_DRAFT_INSTRUCTIONS
 REVISION_INSTRUCTIONS = (
     'Revise the current Workspace document. Default to patch mode for focused changes, including '
     'paragraph or section replacement, several corrections, insertions and deletions. '
@@ -236,7 +242,8 @@ def draft_word_count(draft):
     return len(re.findall(r"\b[\w’'-]+\b", text))
 
 
-def write_document(*, assignment, instructions, conversation, materials, target, answers, model, reasoning_effort):
+def write_document(*, assignment, instructions, conversation, materials, target, answers, model,
+                   reasoning_effort, domain='legal'):
     """Send the assignment, context, instructions and selected evidence to the writer LLM.
 
     Workspace revisions return patches or a rewrite inside this same call.
@@ -254,8 +261,10 @@ def write_document(*, assignment, instructions, conversation, materials, target,
         raise ValueError('A revision requires canonical Markdown from the accepted source or working draft.')
     schema = MarkdownRevisionResult if workspace_revision else MarkdownDraftResult
     editing_instructions = REVISION_INSTRUCTIONS if workspace_revision else 'Write or revise the requested document as complete Markdown. '
+    domain_instructions = LEGAL_DRAFT_INSTRUCTIONS if domain == 'legal' else ''
     result = chat_completion_parse(prompt, schema, model=model, reasoning_effort=reasoning_effort,
-        sys_prompt=editing_instructions + DRAFT_INSTRUCTIONS, raise_on_incomplete=True)
+        sys_prompt=editing_instructions + BASE_DRAFT_INSTRUCTIONS + domain_instructions,
+        raise_on_incomplete=True)
     if result is None:
         raise ValueError('The drafting provider did not produce a document.')
     if workspace_revision:

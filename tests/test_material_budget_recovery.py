@@ -238,17 +238,17 @@ def test_analysis_budget_failure_names_each_material(agent, monkeypatch):
     assert result['materials'][0]['artifact_id'] == material
     assert result['materials'][0]['tokens'] > 0
     assert result['by_kind'] == {'source': result['materials'][0]['tokens']}
-    assert 'Repeating the same material_ids will fail again' in result['message']
+    assert 'Repeating the same selection will fail again' in result['message']
 
 
-def test_verification_budget_failure_is_recoverable_too(agent, monkeypatch):
+def test_analysis_budget_failure_is_recoverable_too(agent, monkeypatch):
     material = source_material(agent, monkeypatch)
 
     def fail(*args, **kwargs):
         raise ContextBudgetExceeded('Too much.')
     monkeypatch.setattr(base, 'chat_completion', fail)
-    operation(agent, monkeypatch, 'verify_draft', {
-        'target': 'current_draft', 'instructions': 'Check.', 'check_citations': False,
+    operation(agent, monkeypatch, 'analyze_material', {
+        'target_ids': ['current_draft'], 'instructions': 'Check.', 'domain': 'general',
         'material_ids': [material]})
     result = last_result(agent)
     assert result['error_code'] == 'context_budget'

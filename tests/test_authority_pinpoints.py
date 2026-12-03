@@ -131,7 +131,7 @@ def test_pdf_page_position_is_retained_without_becoming_a_reporter_page(ops, mon
 
 
 @pytest.mark.parametrize('name', CASES)
-@pytest.mark.parametrize('tool', ['analyze_material', 'create_draft', 'revise_draft', 'verify_draft'])
+@pytest.mark.parametrize('tool', ['analyze_material', 'create_draft', 'revise_draft'])
 def test_note_and_actual_page_evidence_reach_controller_and_material_operations(agent, monkeypatch, name, tool):
     info, text = fixture(name)
     monkeypatch.setattr(research, '_discover_mentions', lambda *a, **kw: [])
@@ -150,13 +150,10 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
     original = db.session.get(AgentArtifact, passage_id).content_json
     db.session.expire_all()
     values = {'instructions': 'Assess the discussion and its location using the supplied evidence.',
-              'material_ids': [passage_id]}
-    if tool in {'revise_draft', 'verify_draft'}:
-        values['target'] = 'current_draft'
+              'material_ids': [passage_id], 'domain': 'general'}
     if tool == 'revise_draft':
+        values['target'] = 'current_draft'
         values['revision_mode'] = 'general_revision'
-    if tool == 'verify_draft':
-        values['check_citations'] = False
     calls = []
     def check(materials, options):
         item = materials[0]
@@ -173,7 +170,7 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
         return schema(mode='patch', title=None, markdown=None,
             replacements=[{'old_text': 'Original facts.', 'new_text': 'Reviewed facts.'}], update_court_format=False)
     def reviewer(prompt, **options):
-        marker = '\nSupporting materials:\n' if tool == 'verify_draft' else '\nMaterials (source evidence and prior generated work are labeled):\n'
+        marker = '\nSupporting materials (source evidence and prior generated work are labeled):\n'
         check(json.loads(prompt.split(marker)[1]), options)
         return 'Recorded source-location review.'
     monkeypatch.setattr(base, 'chat_completion_parse', writer)

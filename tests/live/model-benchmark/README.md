@@ -106,8 +106,8 @@ requested materials resolved to 14. Compare later runs against the r2 baseline,
 not against v1.
 
 New runs after the role-policy change use `gpt-6.1-sol` medium for the
-controller, analysis, writer and verifier, and `gpt-6-luna` medium for
-preparation, research, search, utility and court formatting. The r2 run remains
+controller, analysis and writer, and `gpt-6-luna` medium for preparation,
+research, search, utility and court formatting. The r2 run remains
 the recorded all-luna baseline; label a new run separately when comparing the two
 policies.
 

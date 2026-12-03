@@ -11,18 +11,21 @@ The original assignment and actual clarifications remain authoritative. The
 controller is instructed to inspect actual working content with `read_sources`
 when needed before completion; a candidate ID/title or save-success message alone
 does not establish fulfillment. It can choose more reading, revision, clarification,
-calculation or `verify_draft`. Verification is optional and remains tied to its exact
-checked candidate. No backend semantic approval gate is added. Existing version,
-ownership, cancellation and publication guards remain application guarantees.
+calculation or a target-bound `analyze_material` review. Review is optional and
+remains tied to its exact target. No backend semantic approval gate is added.
+Existing version, ownership, cancellation and publication guards remain
+application guarantees.
 
 ## Material purposes
 
-`analyze_material`, `create_draft`, `revise_draft` and `verify_draft` retain
-`material_ids` and add `material_uses`: records with `artifact_id` and a free-text
-`purpose`. Model-facing calls include the list; older saved calls missing it are
+`analyze_material`, `create_draft` and `revise_draft` retain `material_ids` and
+`material_uses`: records with `artifact_id` and a free-text `purpose`.
+`analyze_material` also carries `target_ids` for the subject under review.
+Model-facing calls include the list; older saved calls missing it are
 normalized to an empty list without changing their saved arguments. Supplied
-references must name selected materials and have nonblank purposes. Prefer one
-combined entry per material. Repeated entries for the exact same reference are
+references must name selected materials or analysis targets and have nonblank
+purposes. Prefer one combined entry per reference. Repeated entries for the
+exact same reference are
 accepted: distinct descriptions are joined with newlines in first-seen order,
 and identical repeated descriptions appear once. Original wording is preserved;
 no model call, summarization, priority inference or conflict resolution is added.
@@ -115,11 +118,11 @@ continue from the application-owned working candidate.
 
 ## Validation and boundaries
 
-Tests cover material handoff to analysis/writing/verification, free-text purposes,
+Tests cover material handoff to analysis and writing, free-text purposes,
 invalid references, legacy omissions, source immutability, per-operation reuse,
 resolved draft identities and compaction/reload. General controller replays cover
 style-plus-facts requests, executive briefs, source responses and plain-language
-writing without dedicated task branches or mandatory verifier calls. Uploaded-first
+writing without dedicated task branches or mandatory review calls. Uploaded-first
 checks cover both aliases, atomic rejection, cancellation, source identity and
 follow-up editing. A real Redis/Celery replay reads the saved draft before finishing.
 

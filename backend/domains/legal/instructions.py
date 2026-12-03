@@ -29,13 +29,19 @@ QUOTATION_REVIEW_GUIDANCE = (
     'not a wildcard and does not by itself make a quotation inaccurate. If the passage does not show whether '
     'the opinion adopts or rejects the proposition, read further or report it unresolved. '
     'Use opinion_id, opinion_role and case_opinions to identify whether the passage is the majority, plurality, '
-    'concurrence or dissent. When opinion_matches lists several opinions, identify the role of each. A separate '
-    'opinion\'s words are not the court\'s holding unless the majority adopts them. If the draft relies on a '
-    'separate opinion, say so and check the majority\'s treatment; otherwise report the attribution as unresolved. '
+    'concurrence or dissent. opinion_matches is a location index, not supplied passage text: do not assess another '
+    'opinion\'s context or meaning unless that passage was supplied; identify its role and say it was not read. '
+    'A separate opinion\'s words are not the court\'s holding unless the majority adopts them. If the draft relies '
+    'on a separate opinion, say so and check the majority\'s treatment; otherwise report the attribution as unresolved. '
+    'If opinion_search.complete is false, or failed_opinion_ids or unsearched_opinion_ids are non-empty, or '
+    'other_opinion_ids remain unsearched, do not report that the case lacks the wording; state the coverage gap '
+    'and what remains unsearched. '
     'Assess only from supplied authority passages; if the passage is not supplied, report the quotation, '
     'attribution and support as unverified. Report textual accuracy, attribution and support separately, '
     'with source locations and unresolved limitations. '
 )
+
+LEGAL_ANALYSIS_GUIDANCE = COURT_ATTRIBUTION_GUIDANCE + QUOTATION_REVIEW_GUIDANCE
 
 
 SYSTEM = (

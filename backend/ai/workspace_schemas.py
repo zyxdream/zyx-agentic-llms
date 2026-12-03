@@ -20,7 +20,6 @@ DraftAction = Literal[
     "create_new_draft",
     "edit_current_draft",
     "revise_uploaded_draft",
-    "verify_draft",
 ]
 RevisionMode = Literal["general_revision", "preserve_original"]
 

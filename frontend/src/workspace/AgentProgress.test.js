@@ -129,23 +129,23 @@ test.each(['queued', 'running', 'waiting'])('keeps the %s execution status uncha
 
 test.each(['failed', 'cancelled'])('shows the interrupted %s state and saved reason', (status) => {
   render(<AgentProgress workflowId="wf_interrupted" value={{ steps: [
-    { id: 's', operation: 'verify_draft', status, result: { message: 'The worker stopped before verification finished.' } },
+    { id: 's', operation: 'analyze_material', status, result: { message: 'The worker stopped before review finished.' } },
   ] }} />);
-  expect(screen.getByText(`verify draft — ${status}`)).toBeTruthy();
-  expect(screen.getByText('The worker stopped before verification finished.')).toBeTruthy();
-  expect(screen.queryByText('verify draft — Completed')).toBeNull();
+  expect(screen.getByText(`analyze material — ${status}`)).toBeTruthy();
+  expect(screen.getByText('The worker stopped before review finished.')).toBeTruthy();
+  expect(screen.queryByText('analyze material — Completed')).toBeNull();
 });
 
 test('citation audit execution errors preserve access to saved substantive findings', async () => {
-  axios.get.mockResolvedValue({ data: { kind: 'verification', content: { text: 'Substantive findings remain available.' } } });
+  axios.get.mockResolvedValue({ data: { kind: 'analysis', content: { text: 'Substantive findings remain available.' } } });
   render(<AgentProgress workflowId="wf_audit_error" value={{ steps: [
-    { id: 's', operation: 'verify_draft', status: 'ready', result: {
-      error: true, artifact_id: 'verification-report',
+    { id: 's', operation: 'analyze_material', status: 'ready', result: {
+      error: true, artifact_id: 'analysis-report',
       message: 'Citation audit unavailable; substantive findings saved.',
     } },
   ] }} />);
-  expect(screen.getByText('verify draft — Operation error')).toBeTruthy();
-  expect(screen.queryByText('verify draft — Completed')).toBeNull();
+  expect(screen.getByText('analyze material — Operation error')).toBeTruthy();
+  expect(screen.queryByText('analyze material — Completed')).toBeNull();
   fireEvent.click(screen.getByText('View saved result'));
   expect(await screen.findByText('Substantive findings remain available.')).toBeTruthy();
 });

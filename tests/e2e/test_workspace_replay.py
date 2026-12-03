@@ -227,7 +227,7 @@ def test_real_queue_upload_read_draft_verify_publish_and_immutable_download(repl
     replay.actions=[('read_sources',{'artifact_id':None,'ranges':[{'file_id':source_id,'start':0,'end':len(raw)}],'start':0,'end':None}),
         lambda req:('create_draft',{'instructions':'Preserve the payment condition','material_ids':[outputs(req)[-1]['artifact_id']],
             'material_uses':[{'artifact_id':outputs(req)[-1]['artifact_id'],'purpose':'Factual source for the payment condition.'}]}),
-        lambda req:('verify_draft',{'instructions':'Check the report','material_ids':[outputs(req)[0]['artifact_id']],'target':outputs(req)[-1]['artifact_id'],'check_citations':False}),
+        lambda req:('analyze_material',{'instructions':'Check the report','material_ids':[outputs(req)[0]['artifact_id']], 'target_ids':[outputs(req)[-1]['artifact_id']], 'domain':'general'}),
         ('revise_draft',{'instructions':'Clarify that acceptance must be documented.', 'material_ids':[],
             'target':'working_draft','revision_mode':'general_revision'}),
         ('read_sources',{'artifact_id':'working_draft','ranges':[],'start':0,'end':None}),
@@ -236,7 +236,7 @@ def test_real_queue_upload_read_draft_verify_publish_and_immutable_download(repl
     restored=replay.history();assert '$240' in restored['document']['markdown']
     assert 'Payment requires documented acceptance.' in restored['document']['markdown']
     with replay.app.app_context():
-        assert AgentArtifact.query.filter_by(kind='verification').count()==1
+        assert AgentArtifact.query.filter_by(kind='analysis').count()==1
         candidates=AgentArtifact.query.filter_by(kind='draft').all()
         assert len(candidates)==2
         assert any(json.loads(candidate.content_json).get('editing_method')=='patch' for candidate in candidates)

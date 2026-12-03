@@ -107,7 +107,7 @@ def test_saved_search_reaches_analysis_and_drafting_as_search_synthesis(agent, m
 
     def analyze(prompt, **kwargs):
         analysis_materials.extend(json.loads(prompt.split(
-            'Materials (source evidence and prior generated work are labeled):\n', 1)[1]))
+            'Supporting materials (source evidence and prior generated work are labeled):\n', 1)[1]))
         return 'A search-based update; the underlying opinion was not read.'
 
     def draft(**kwargs):

@@ -64,7 +64,7 @@ def test_requested_edit_without_evidence_still_publishes_without_reviewer(agent,
     assert not last_result(agent).get('error'), last_result(agent)
     assert replacement in state(agent)['draft']['markdown']
     assert len(calls) == 1
-    assert tasks.steps(agent).filter_by(name='verify_draft').count() == 0
+    assert tasks.steps(agent).filter_by(name='analyze_material').count() == 0
     assert tasks.steps(agent).filter_by(name='lookup_authorities').count() == 0
 
 

@@ -114,7 +114,7 @@ def test_reader_saves_page_evidence_and_reuses_cache(ops, monkeypatch):
     assert calls == [1]
 
 
-@pytest.mark.parametrize('tool', ['complete_task', 'create_draft', 'revise_draft', 'analyze_material', 'verify_draft'])
+@pytest.mark.parametrize('tool', ['complete_task', 'create_draft', 'revise_draft', 'analyze_material'])
 def test_evidence_reaches_general_answer_and_drafting(agent, monkeypatch, tool):
     monkeypatch.setattr(research, '_discover_mentions', lambda *a, **k: [])
     monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **k: ([case_result(citation=CITATION)], None))
@@ -127,13 +127,11 @@ def test_evidence_reaches_general_answer_and_drafting(agent, monkeypatch, tool):
     observed = last_result(agent)
     assert observed['matched_published_pages'] == ['409']
     db.session.expire_all()
-    values = {'instructions': 'Check this quotation.', 'material_ids': [observed['passage_artifact_id']]}
-    if tool in {'revise_draft', 'verify_draft'}:
-        values['target'] = 'current_draft'
+    values = {'instructions': 'Check this quotation.',
+              'material_ids': [observed['passage_artifact_id']], 'domain': 'general'}
     if tool == 'revise_draft':
+        values['target'] = 'current_draft'
         values['revision_mode'] = 'general_revision'
-    if tool == 'verify_draft':
-        values['check_citations'] = False
     if tool == 'complete_task':
         values = {'response': 'The quotation is on page 409.', 'candidate_id': None}
     def check(materials):
@@ -147,7 +145,7 @@ def test_evidence_reaches_general_answer_and_drafting(agent, monkeypatch, tool):
         return schema(mode='patch', title=None, markdown=None,
             replacements=[{'old_text': 'Original facts.', 'new_text': 'Reviewed facts.'}], update_court_format=False)
     def reviewer(prompt, **options):
-        marker = '\nSupporting materials:\n' if tool == 'verify_draft' else '\nMaterials (source evidence and prior generated work are labeled):\n'
+        marker = '\nSupporting materials (source evidence and prior generated work are labeled):\n'
         check(json.loads(prompt.split(marker)[1]))
         return 'Quotation checked.'
     monkeypatch.setattr(base, 'chat_completion_parse', writer)

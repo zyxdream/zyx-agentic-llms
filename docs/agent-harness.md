@@ -61,7 +61,7 @@ flowchart LR
   TOOLS --> SNAP["Prepared source snapshot<br/>retrieval and ranges"]
   TOOLS --> LEGAL["Legal research<br/>authority snapshots and passages"]
   TOOLS --> PY["Docker Python runtime<br/>isolated execution"]
-  TOOLS --> DRAFT["Draft candidates<br/>verification and exports"]
+  TOOLS --> DRAFT["Draft candidates<br/>review and exports"]
   WORKER --> STEPS[("agent_steps<br/>decisions and observations")]
   WORKER --> ART[("agent_artifacts<br/>immutable results")]
   WORKER --> RUN
@@ -73,7 +73,7 @@ flowchart LR
 | --- | --- |
 | `WorkspaceRun` | One submitted request. Holds the accepted request and document snapshot (`data_json`), agent context and source hints (`payload_json`), terminal result (`result_json`), status/phase, lease token and expiry, dispatch state, deadline, base draft version and draft hash. |
 | `AgentStep` | One ordered decision or observation. `kind=model` is `choose_next_action`; `kind=tool` is the chosen operation with its raw arguments, result, summary and state (`queued`, `running`, `waiting`, `ready`). |
-| `AgentArtifact` | Immutable tool output: `source`, `authority_research`, `authority_source`, `analysis`, `draft`, `verification`, `python_execution`, `derived_file`, `web_search`. Referenced by ID; never edited in place. |
+| `AgentArtifact` | Immutable tool output: `source`, `authority_research`, `authority_source`, `analysis`, `draft`, `python_execution`, `derived_file`, `web_search`. Historical `verification` artifacts remain readable but are no longer created. Referenced by ID; never edited in place. |
 | Prepared source snapshot | Immutable per-request list of accepted file versions, scopes and preparation artifacts. Tool authorization is checked against it. |
 | Canonical document state | The live working draft, confirmed versions and conversation turns, owned by the application rather than the model. |
 
@@ -190,11 +190,10 @@ new range-boundary validation or whole-request coverage enforcement.
 | Research | `lookup_authorities` | Citation discovery, CourtListener lookup, coverage and conflicts |
 | Research | `search_legal_sources` | CourtListener or web search added to one research record |
 | Research | `read_authority` | One opinion/web/PDF passage, its cache and continuation IDs |
-| Analysis | `analyze_material` | Saved analysis, separate from original evidence |
+| Analysis | `analyze_material` | Analyze explicit target_ids against supporting materials; saved separately from evidence |
 | Analysis | `python_run` | Isolated Python execution, saved result or structured error |
 | Drafting | `create_draft` | First Markdown candidate; editor unchanged |
 | Drafting | `revise_draft` | New candidate from the working draft or an uploaded original |
-| Drafting | `verify_draft` | Saved verification report about a recorded target |
 | Drafting | `list_draft_versions` | Confirmed versions eligible for rollback |
 | Drafting | `restore_draft` | New candidate copied from a confirmed version |
 | Control | `request_user_input` | Pauses the run and resumes the same step with an answer |
@@ -226,13 +225,17 @@ bounded to 10 remaining opinions, 1.5 million characters and 60 seconds. Failed
 or timed-out opinions are listed and the pass continues; HTTP 429 stops it.
 `complete=false`, failed opinions or unsearched opinions mean no case-wide
 absence finding. The reader does not recurse through `read_authority`.
+Analysis treats `opinion_matches` as a location index, not
+supplied text. They disclose other matched opinions as unread unless their
+passages were supplied, and they do not infer a case-wide absence when coverage
+is incomplete.
 
 Choose distinctive wording from a quotation or its surrounding context, with
 shorter unchanged fragments as useful alternatives. Phrase-miss recovery is
 described once in the controller's source-navigation guidance; tool results
 report the search outcome without repeating those instructions.
 
-Legal controller, analysis and verification prompts distinguish locating wording
+Legal controller and analysis prompts distinguish locating wording
 from assessing a quotation. Preserve the quotation separately from search
 expressions, compare it with the actual authority passage and surrounding
 context, and assess material wording, omissions, speaker and whether the
@@ -244,8 +247,8 @@ authority passage is not supplied, the prompts require reporting the quotation,
 attribution and support as unverified rather than inferring from a search hit
 or citation metadata. Report textual accuracy, attribution and legal support
 separately, with source locations and unresolved limitations. A research
-snapshot records passage references but does not embed their text; analysis and
-verification therefore select passage_artifact_id values explicitly. Extraction
+snapshot records passage references but does not embed their text; analysis
+therefore selects passage_artifact_id values explicitly. Extraction
 continues copying quotations faithfully, including brackets and omissions.
 Automated bracket/ellipsis-gap matching and visible word-break repair remain
 deferred; the formatting-tolerant matcher is unchanged.
@@ -535,7 +538,7 @@ flowchart TB
   SQL; the summary is generated conversation context, not original evidence or
   controller-authored reading notes.
 - Summaries preserve exact artifact/source IDs, the current candidate,
-  clarifications, material purposes, verification-target pairs, unresolved
+  clarifications, material purposes, analysis-report/target_ids pairs, unresolved
   findings and outstanding checks.
 - Summarization itself is batched and checkpointed, so a long compaction can
   resume instead of restarting.
@@ -552,9 +555,12 @@ flowchart TB
 
 ### Material envelopes and duplicate research
 
-Material-bearing tools (`analyze_material`, `create_draft`, `revise_draft`,
-`verify_draft`) receive selected materials as envelopes with their saved
-identity and the controller's purpose for that operation.
+Material-bearing tools (`analyze_material`, `create_draft`, `revise_draft`)
+receive selected materials as envelopes with their saved identity and the
+controller's purpose for that operation. `analyze_material` also carries
+`target_ids`, the explicit subject under review, separately from supporting
+materials. All three receive `domain='general'|'legal'`; legal guidance is
+appended only for the legal domain.
 
 Authority research records are cumulative snapshots. If one operation selects a
 snapshot plus its ancestors or siblings, the resolver groups them by lineage
@@ -619,13 +625,13 @@ commit together. A failure leaves the previous Output and turn intact.
 ## Model settings
 
 Each run carries one role-based settings snapshot: `preparation`, `controller`,
-`analysis`, `writer`, `verifier`, `research`, `search`, `utility` and
-`court_format`. Defaults live in `config/models.json`; the run stores the
+`analysis`, `writer`, `research`, `search`, `utility` and `court_format`.
+Defaults live in `config/models.json`; the run stores the
 resolved provider, model and effort so retries do not change models.
 
 There is no user-facing fast/deep mode. `gpt-6-luna` medium handles high-volume
-and low-logic work; `gpt-6.1-sol` medium handles controller decisions, analysis,
-drafting and verification. Rows without a saved snapshot resolve the current
+and low-logic work; `gpt-6.1-sol` medium handles controller decisions, analysis
+and drafting. Rows without a saved snapshot resolve the current
 table; obsolete selector fields are ignored.
 
 ## Provider boundary

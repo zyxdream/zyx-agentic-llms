@@ -208,16 +208,16 @@ def test_compaction_preserves_report_target_without_marking_a_later_candidate_ch
     row = context_row
     candidate_a, report_id, candidate_b = 'candidate-a', 'report-for-a', 'candidate-b'
     _, first_steps = add_group(row, [{'artifact_id': candidate_a, 'kind': 'draft'}], names=['create_draft'])
-    _, report_steps = add_group(row, [{'artifact_id': report_id, 'kind': 'verification',
-        'target': candidate_a, 'message': 'Read the saved findings.'}], names=['verify_draft'],
-        arguments=[{'target': candidate_a, 'instructions': 'Check qualifications.', 'check_citations': False}])
+    _, report_steps = add_group(row, [{'artifact_id': report_id, 'kind': 'analysis',
+        'target_ids': [candidate_a], 'message': 'Read the saved findings.'}], names=['analyze_material'],
+        arguments=[{'target_ids': [candidate_a], 'instructions': 'Check qualifications.', 'domain': 'general'}])
     _, source_steps = add_group(row, [{'text': 'older supporting passages ' * 6000}])
     latest, revised_steps = add_group(row, [{'artifact_id': candidate_b, 'kind': 'draft'}], names=['revise_draft'],
         arguments=[{'target': candidate_a, 'instructions': 'Apply the findings.'}])
     for uid, kind, step, body in [
         (candidate_a, 'draft', first_steps[0], {'kind': 'draft', 'draft': {'title': 'A', 'sections': []}}),
-        (report_id, 'verification', report_steps[0], {'kind': 'verification', 'target': candidate_a,
-            'instructions': 'Check qualifications.', 'check_citations': False, 'error': False,
+        (report_id, 'analysis', report_steps[0], {'kind': 'analysis', 'target_ids': [candidate_a],
+            'instructions': 'Check qualifications.', 'domain': 'general',
             'text': 'A qualification remains unresolved.'}),
         (candidate_b, 'draft', revised_steps[0], {'kind': 'draft', 'revision_target': candidate_a,
             'draft': {'title': 'B', 'sections': []}}),
@@ -232,19 +232,19 @@ def test_compaction_preserves_report_target_without_marking_a_later_candidate_ch
     # group and retaining the final small model/tool group verbatim.
     monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6-luna', small_context_window(row, 5000))
     requests = []
-    notes = (f'Verification report {report_id} checked {candidate_a} only. '
-             f'The revised current candidate is {candidate_b}; no saved report checks it. '
-             'The controller decides whether another check is useful.')
+    notes = (f'Analysis report {report_id} checked {candidate_a} only. '
+             f'The revised current candidate is {candidate_b}; no saved analysis checks it. '
+             'The controller decides whether another review is useful.')
 
     def summarize(prompt, schema, **kwargs):
         requests.append(prompt)
         completed = json.loads(prompt.split('Next completed work:\n', 1)[1])
         reports = [item['result'] for item in completed
-                   if item['operation'] == 'verify_draft' and 'result' in item]
-        assert reports == [{'artifact_id': report_id, 'kind': 'verification',
-                            'target': candidate_a, 'message': 'Read the saved findings.'}]
+                   if item['operation'] == 'analyze_material' and 'result' in item]
+        assert reports == [{'artifact_id': report_id, 'kind': 'analysis',
+                            'target_ids': [candidate_a], 'message': 'Read the saved findings.'}]
         guidance = kwargs['sys_prompt'] + prompt.split('Original assignment and context:\n', 1)[0]
-        assert 'verification' in guidance.lower() and 'target' in guidance.lower()
+        assert 'analysis' in guidance.lower() and 'target_ids' in guidance.lower()
         return SimpleNamespace(summary=notes)
 
     monkeypatch.setattr(base, 'chat_completion_parse', summarize)

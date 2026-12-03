@@ -23,7 +23,6 @@ MODEL_ROLES = (
     'controller',
     'analysis',
     'writer',
-    'verifier',
     'research',
     'search',
     'utility',

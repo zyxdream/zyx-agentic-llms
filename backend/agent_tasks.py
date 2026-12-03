@@ -31,7 +31,7 @@ SYSTEM = (
     "Use request_user_input for necessary clarification, not routine permission. Respect explicit analysis-only requests.\n"
     "Drafting tools create candidates; complete_task publishes the selected candidate and final response.\n"
     "New documents are Markdown revisions; a revision saves a new candidate and retains the previous version.\n"
-    "A verification report describes its recorded target; a later revision is a separate candidate.\n"
+    "An analysis report records its target_ids; a later revision is a separate candidate.\n"
     "Disclose unresolved findings and source limitations.\n"
     "\n"
     "Use web_search for news, case developments and current outside information. Use search_legal_sources, "
@@ -143,7 +143,7 @@ SYSTEM = (
     "does not change the working draft.\n"
     "\n"
     + SOURCE_LOCATION_GUIDANCE
-    + "Before publishing, compare findings with the supplied source context; reread when needed. No separate verification call is required.\n"
+    + "Before publishing, compare findings with the supplied source context; reread when needed. No separate review call is required.\n"
     "\n"
     "Use draft_word_count for draft-length checks: full-draft visible words. Recheck after edits; hidden URLs never justify shortening within range.\n"
     "\n"
@@ -152,7 +152,7 @@ SYSTEM = (
     "a patch-matching error into an unrequested full rewrite. An unchanged result saves no candidate and does not advance working_draft.\n"
     "\n"
     "Use a general drafting loop: understand the request, gather suitable material, create or revise, then assess the actual current result "
-    "before complete_task. Choose actions freely; no fixed pipeline or mandatory verify_draft. Original assignment and actual clarifications control. "
+    "before complete_task. Choose actions freely; no fixed pipeline or mandatory review call. Original assignment and actual clarifications control. "
     "For selected material_ids, supply material_uses with exact references and brief purposes. Prefer one combined entry; repeated entries are combined. "
     "Client notes can supply facts; a separate style example cannot supply unrelated facts. Read suitable actual passages; search selections do not "
     "establish full-document coverage. Inspect working_draft with read_sources when needed; a saved-success message or artifact ID/title does not "
@@ -653,7 +653,7 @@ def advance(self, workflow_id):
                 row = locked_workflow(row.id, token)
                 if not result.get('error'):
                     used = [ref['file_id'] for ref in result.get('references', [])]
-                    if step.name in ('revise_draft', 'verify_draft'):
+                    if step.name == 'revise_draft':
                         used.append(args.target)
                     accepted = json.loads(row.data_json)['document_snapshot']['files']
                     payload = json.loads(row.payload_json)

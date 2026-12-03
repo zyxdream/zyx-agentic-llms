@@ -195,7 +195,7 @@ def test_search_results_preserve_existing_court_and_available_header():
     assert value['case_header_source']['url'] == f'{sources.API_BASE}search/'
 
 
-@pytest.mark.parametrize('name', ['analyze_material', 'create_draft', 'revise_draft', 'verify_draft'])
+@pytest.mark.parametrize('name', ['analyze_material', 'create_draft', 'revise_draft'])
 def test_court_evidence_and_guidance_reach_controller_and_all_material_operations(agent, monkeypatch, name):
     monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: (lookup_response(), None))
     monkeypatch.setattr(research, '_discover_mentions', lambda *a, **kw: [])
@@ -212,13 +212,11 @@ def test_court_evidence_and_guidance_reach_controller_and_all_material_operation
     passage_id = result['passage_artifact_id']
     original = db.session.get(AgentArtifact, passage_id).content_json
     db.session.expire_all()
-    values = {'instructions': 'Check or retain the supported court attribution.', 'material_ids': [passage_id]}
-    if name in {'revise_draft', 'verify_draft'}:
-        values['target'] = 'current_draft'
+    values = {'instructions': 'Check or retain the supported court attribution.',
+              'material_ids': [passage_id], 'domain': 'legal'}
     if name == 'revise_draft':
+        values['target'] = 'current_draft'
         values['revision_mode'] = 'general_revision'
-    if name == 'verify_draft':
-        values['check_citations'] = False
     calls = []
     def check_material(materials, options):
         assert_header(materials[0])
@@ -232,7 +230,7 @@ def test_court_evidence_and_guidance_reach_controller_and_all_material_operation
         return schema(mode='patch', title=None, markdown=None, replacements=[{
             'old_text': 'Original facts.', 'new_text': 'Reviewed facts.'}], update_court_format=False)
     def reviewer(prompt, **options):
-        marker = '\nSupporting materials:\n' if name == 'verify_draft' else '\nMaterials (source evidence and prior generated work are labeled):\n'
+        marker = '\nSupporting materials (source evidence and prior generated work are labeled):\n'
         check_material(json.loads(prompt.split(marker)[1]), options)
         return 'Court attribution reviewed against supplied evidence.'
     monkeypatch.setattr(base, 'chat_completion_parse', writer)

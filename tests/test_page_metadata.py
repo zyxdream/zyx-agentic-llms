@@ -229,7 +229,7 @@ def test_metadata_cancellation_is_not_downgraded_to_a_pagination_failure(monkeyp
         sources.resolve_page_metadata(fetched(), {'type':'courtlistener','cluster_id':167625}, allow_request=True)
 
 
-@pytest.mark.parametrize('tool', ['analyze_material','create_draft','revise_draft','verify_draft'])
+@pytest.mark.parametrize('tool', ['analyze_material','create_draft','revise_draft'])
 def test_resolved_publication_reaches_next_controller_and_selected_materials(agent, monkeypatch, tool):
     from backend.ai import base
     from backend.util import document_drafts as drafts
@@ -250,10 +250,10 @@ def test_resolved_publication_reaches_next_controller_and_selected_materials(age
     observed=last_result(agent)
     assert observed['publication_source'] and observed['page_evidence']
     values={'instructions':'Assess wording and support; separately report what is known about the pinpoint.',
-            'material_ids':[observed['passage_artifact_id']]}
-    if tool in {'revise_draft','verify_draft'}: values['target']='working_draft'
-    if tool=='revise_draft': values['revision_mode']='general_revision'
-    if tool=='verify_draft': values['check_citations']=False
+            'material_ids':[observed['passage_artifact_id']], 'domain':'general'}
+    if tool=='revise_draft':
+        values['target']='working_draft'
+        values['revision_mode']='general_revision'
     def controller(request):
         outputs=[json.loads(x['output']) for x in request['input'] if x.get('type')=='function_call_output']
         assert outputs[-1]['publication_source']==observed['publication_source']
@@ -272,7 +272,7 @@ def test_resolved_publication_reaches_next_controller_and_selected_materials(age
         return schema(mode='patch',title=None,markdown=None,
             replacements=[{'old_text':'Original facts.','new_text':'Reviewed facts.'}],update_court_format=False)
     def analyst(prompt,**options):
-        marker='\nSupporting materials:\n' if tool=='verify_draft' else '\nMaterials (source evidence and prior generated work are labeled):\n'
+        marker='\nSupporting materials (source evidence and prior generated work are labeled):\n'
         check(json.loads(prompt.split(marker)[1]))
         return 'Discussion assessed.'
     monkeypatch.setattr(base,'responses_completion',controller)

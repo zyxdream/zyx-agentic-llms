@@ -21,7 +21,7 @@ source versions, worker ownership, cancellation and context limits.
 | Legal research | CourtListener lookup, explicit opinion selection, readable-source caches, phrase alternatives and conservative reporter-page evidence. Primary-source support remains a separate assessment. |
 | Drafting | Selected materials carry per-operation purposes. Create a full candidate, apply validated focused patches or a rewrite, retain versions, and publish atomically. |
 | File delivery | Select exact generated-file IDs. Check identity and stored bytes; selected XLSX files also require readable formula results and no error cells. |
-| Models | OpenAI adapter; `config/models.json` assigns controller/analysis/writer/verifier to `gpt-6.1-sol` and the remaining roles to `gpt-6-luna`, at medium effort. Runs freeze their settings. |
+| Models | OpenAI adapter; `config/models.json` assigns controller/analysis/writer to `gpt-6.1-sol` and the remaining roles to `gpt-6-luna`, at medium effort. Runs freeze their settings. |
 | Evaluation | Offline regressions use temporary resources and provider doubles. Opt-in live packs retain raw evidence, input hashes, model settings, failures and qualified quality judgments. |
 
 **Canonical extracted text** is the saved parser output that defines source

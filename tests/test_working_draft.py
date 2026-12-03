@@ -82,12 +82,16 @@ def test_read_verify_and_context_resolve_current_head_without_selecting_old_cand
     assert last_result(agent)['artifact_id'] == second
     assert json.loads(last_result(agent)['text'])['draft']['markdown'] == 'Second.'
     monkeypatch.setattr(base, 'chat_completion', lambda *a, **kw: 'Report.')
-    operation(agent, monkeypatch, 'verify_draft', {'target': 'working_draft', 'instructions': 'Check.', 'material_ids': [], 'check_citations': False})
-    assert last_result(agent)['target'] == second
+    operation(agent, monkeypatch, 'analyze_material', {'target_ids': ['working_draft'],
+        'instructions': 'Check.', 'material_ids': [], 'domain': 'general'})
+    assert last_result(agent)['target_ids'] == ['working_draft']
     report = db.session.get(AgentArtifact, last_result(agent)['artifact_id'])
-    assert json.loads(report.content_json)['target'] == second
-    operation(agent, monkeypatch, 'verify_draft', {'target': first, 'instructions': 'Compare old.', 'material_ids': [], 'check_citations': False})
-    assert last_result(agent)['target'] == first and head(agent) == second
+    assert json.loads(report.content_json)['resolved_target_ids'] == [second]
+    operation(agent, monkeypatch, 'analyze_material', {'target_ids': [first],
+        'instructions': 'Compare old.', 'material_ids': [], 'domain': 'general'})
+    assert last_result(agent)['target_ids'] == [first]
+    assert json.loads(db.session.get(AgentArtifact, last_result(agent)['artifact_id']).content_json)[
+        'resolved_target_ids'] == [first] and head(agent) == second
     operation(agent, monkeypatch, 'read_sources', {'artifact_id': 'current_draft', 'ranges': [], 'start': 0, 'end': None})
     assert json.loads(last_result(agent)['text'])['draft']['title'] == 'Original'
     from backend.util import agent_context

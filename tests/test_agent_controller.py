@@ -138,7 +138,7 @@ def test_real_drafting_operation_stages_candidate_without_chat_writes(agent, mon
     operation(agent, monkeypatch, 'complete_task', {'response': 'Prepared the summary.', 'candidate_id': candidate})
     assert state(agent)['draft']['title'] == 'Candidate'
     assert state(agent)['draft_before']['title'] == 'Original'
-    assert tasks.steps(agent).filter_by(name='verify_draft').count() == 0
+    assert tasks.steps(agent).filter_by(name='analyze_material').count() == 0
 
 
 def test_document_versions_and_saved_material_ids_remain_distinct(agent, monkeypatch):
@@ -171,13 +171,15 @@ def test_document_versions_and_saved_material_ids_remain_distinct(agent, monkeyp
     monkeypatch.setattr(base, 'chat_completion', analyze)
     operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Compare the source and draft.',
         'material_ids': [source['artifact_id'], 'current_draft']})
-    materials = json.loads(prompts[0].split('Materials (source evidence and prior generated work are labeled):\n', 1)[1])
+    materials = json.loads(prompts[0].split(
+        'Supporting materials (source evidence and prior generated work are labeled):\n', 1)[1])
     assert [(item['artifact_id'], item['kind']) for item in materials] == [
         (source['artifact_id'], 'source'), ('current_draft', 'draft')]
     assert materials[0]['references'][0]['file_id'] == file_id
-    operation(agent, monkeypatch, 'verify_draft', {'instructions': 'Check the source identity and facts.',
-        'material_ids': [source['artifact_id']], 'target': 'current_draft', 'check_citations': False})
-    verification_materials = json.loads(prompts[-1].split('\nSupporting materials:\n', 1)[1])
+    operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Check the source identity and facts.',
+        'target_ids': ['current_draft'], 'material_ids': [source['artifact_id']], 'domain': 'general'})
+    verification_materials = json.loads(prompts[-1].split(
+        '\nSupporting materials (source evidence and prior generated work are labeled):\n', 1)[1])
     assert verification_materials[0]['artifact_id'] == source['artifact_id']
     assert verification_materials[0]['kind'] == 'source'
     assert verification_materials[0]['references'][0]['prepared_artifact_id'] == prepared_id
@@ -238,7 +240,7 @@ def test_legacy_artifact_paging_preserves_saved_text_and_offsets(agent, monkeypa
     assert last_result(agent)['text'] == service.encode({'kind': 'draft', 'draft': state(agent)['draft']})
 
 
-def test_analysis_and_verification_are_saved_and_do_not_edit(agent, monkeypatch):
+def test_analysis_reports_are_saved_and_do_not_edit(agent, monkeypatch):
     before = state(agent)
     calls = []
     def complete(prompt, **kwargs):
@@ -252,15 +254,15 @@ def test_analysis_and_verification_are_saved_and_do_not_edit(agent, monkeypatch)
     saved_analysis = json.loads(db.session.get(AgentArtifact, analysis).content_json)
     assert saved_analysis['text'] == 'One assertion needs source support.'
     assert saved_analysis['material_ids'] == ['current_draft']
-    operation(agent, monkeypatch, 'verify_draft', {'instructions': 'Check source support.', 'target': 'current_draft',
-        'material_ids': [analysis], 'check_citations': False})
+    operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Check source support.',
+        'target_ids': ['current_draft'], 'material_ids': [analysis], 'domain': 'general'})
     result = last_result(agent)
     verification = result['artifact_id']
     report = json.loads(db.session.get(AgentArtifact, verification).content_json)
-    summary = tasks.progress(agent)['steps'][-1]['result']
-    assert result['target'] == report['target'] == summary['target'] == 'current_draft'
+    assert result['target_ids'] == report['target_ids'] == ['current_draft']
     assert report['instructions'] == 'Check source support.'
-    assert report['check_citations'] is False and report['error'] is False
+    assert report['domain'] == 'general'
+    assert 'check_citations' not in report and 'error' not in report
     assert 'checks_passed' not in report
     operation(agent, monkeypatch, 'read_sources', {'artifact_id': verification, 'ranges': [], 'start': 0, 'end': None})
     assert json.loads(last_result(agent)['text']) == report
@@ -270,8 +272,8 @@ def test_analysis_and_verification_are_saved_and_do_not_edit(agent, monkeypatch)
 
 def test_legacy_verification_report_reads_without_metadata_backfill(agent, monkeypatch):
     monkeypatch.setattr(base, 'chat_completion', lambda *a, **kw: 'Original saved findings.')
-    operation(agent, monkeypatch, 'verify_draft', {'instructions': 'Check the draft.',
-        'target': 'current_draft', 'material_ids': [], 'check_citations': False})
+    operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Check the draft.',
+        'target_ids': ['current_draft'], 'material_ids': [], 'domain': 'general'})
     saved = db.session.get(AgentArtifact, last_result(agent)['artifact_id'])
     # Earlier reports saved their target but did not include these scope/error
     # fields. Reading them must not rewrite their body or change paging offsets.
@@ -289,7 +291,7 @@ def test_legacy_verification_report_reads_without_metadata_backfill(agent, monke
 
 
 @pytest.mark.parametrize('compacted', [False, True])
-def test_verification_receives_original_assignment_and_saved_answers(agent, monkeypatch, compacted):
+def test_analysis_receives_original_assignment_and_saved_answers(agent, monkeypatch, compacted):
     original = 'Verify the title exactly "Background." Keep the editor unchanged.'
     data = json.loads(agent.data_json)
     data['query'] = original
@@ -307,8 +309,8 @@ def test_verification_receives_original_assignment_and_saved_answers(agent, monk
     assert last_result(agent)['error'] is True
     through = tasks.steps(agent).order_by(None).order_by(AgentStep.sequence.desc()).first().sequence
     instructions = 'Check that the title is Background without a final period.'
-    choose(monkeypatch, 'verify_draft', {'instructions': instructions, 'target': 'current_draft',
-        'material_ids': ['current_draft'], 'check_citations': False})
+    choose(monkeypatch, 'analyze_material', {'instructions': instructions,
+        'target_ids': ['current_draft'], 'material_ids': [], 'domain': 'general'})
     assert tick(agent) == {'continued': True}
     if compacted:
         # Verification must reread authoritative SQL answers, not rely on this
@@ -333,51 +335,52 @@ def test_verification_receives_original_assignment_and_saved_answers(agent, monk
 
     assert len(prompts) == 1
     prompt = prompts[0]
-    assert prompt.startswith('Original assignment:\n' + original)
-    saved_answers = json.loads(prompt.split('\nUser clarifications (agent questions provide context):\n', 1)[1].split('\nRequested checks:\n', 1)[0])
+    assert prompt.startswith('Assignment:\n' + original)
+    saved_answers = json.loads(prompt.split('\nUser clarifications:\n', 1)[1].split('\nConversation context:\n', 1)[0])
     assert saved_answers == clarifications
-    assert prompt.split('\nRequested checks:\n', 1)[1].split('\nDraft:\n', 1)[0] == instructions
-    checked_draft = json.loads(prompt.split('\nDraft:\n', 1)[1].split('\nSupporting materials:\n', 1)[0])
-    assert checked_draft == before['draft']
-    materials = json.loads(prompt.split('\nSupporting materials:\n', 1)[1])
-    assert materials == [{'artifact_id': 'current_draft', 'kind': 'draft', 'draft': before['draft']}]
+    assert prompt.split('\nOperation:\n', 1)[1].split('\nUser clarifications:\n', 1)[0] == instructions
+    targets = json.loads(prompt.split('\nTargets under review:\n', 1)[1].split(
+        '\nSupporting materials (source evidence and prior generated work are labeled):\n', 1)[0])
+    assert targets == [{'artifact_id': 'current_draft', 'kind': 'draft', 'draft': before['draft']}]
+    materials = json.loads(prompt.split(
+        '\nSupporting materials (source evidence and prior generated work are labeled):\n', 1)[1])
+    assert materials == []
     assert state(agent) == before
     for uid, arguments, result, summary in saved_steps:
         saved = db.session.get(AgentStep, uid)
         assert (saved.arguments_json, saved.result_json, saved.summary_json) == (arguments, result, summary)
     report = json.loads(db.session.get(AgentArtifact, last_result(agent)['artifact_id']).content_json)
-    assert report['target'] == 'current_draft'
+    assert report['target_ids'] == ['current_draft']
     assert 'original assignment and answers' in report['text']
 
 
-def test_verification_without_clarifications_uses_one_existing_provider_call(agent, monkeypatch):
+def test_analysis_without_clarifications_uses_one_existing_provider_call(agent, monkeypatch):
     original = json.loads(agent.data_json)['query']
     prompts = []
     findings = 'The supplied draft needs source support.'
 
-    def verify(prompt, **kwargs):
+    def analyze(prompt, **kwargs):
         prompts.append((prompt, kwargs['sys_prompt']))
         return findings
 
-    monkeypatch.setattr(base, 'chat_completion', verify)
+    monkeypatch.setattr(base, 'chat_completion', analyze)
 
-    assert operation(agent, monkeypatch, 'verify_draft', {'instructions': 'Check source support.',
-        'target': 'current_draft', 'material_ids': [], 'check_citations': False}) == {'continued': True}
+    assert operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Check source support.',
+        'target_ids': ['current_draft'], 'material_ids': [], 'domain': 'general'}) == {'continued': True}
 
     assert len(prompts) == 1
     prompt, system_prompt = prompts[0]
-    assert prompt.startswith('Original assignment:\n' + original)
-    saved_answers = json.loads(prompt.split('\nUser clarifications (agent questions provide context):\n', 1)[1].split('\nRequested checks:\n', 1)[0])
+    assert prompt.startswith('Assignment:\n' + original)
+    saved_answers = json.loads(prompt.split('\nUser clarifications:\n', 1)[1].split('\nConversation context:\n', 1)[0])
     assert saved_answers == []
     # One provider call produces findings; application storage supplies the
     # artifact identity. Do not add another call or rewrite the returned prose.
-    assert 'The application saves this response as a report artifact.' in system_prompt
-    assert 'Do not describe save/publication status' in system_prompt
+    assert 'The application saves your response as an analysis artifact.' in system_prompt
     result = last_result(agent)
     report = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
     assert report['text'] == findings
-    assert result['target'] == report['target'] == 'current_draft'
-    assert tasks.steps(agent).filter_by(name='verify_draft').count() == 1
+    assert result['target_ids'] == report['target_ids'] == ['current_draft']
+    assert tasks.steps(agent).filter_by(name='analyze_material').count() == 1
 
 
 @pytest.mark.parametrize('audit,execution_error', [
@@ -385,7 +388,7 @@ def test_verification_without_clarifications_uses_one_existing_provider_call(age
     ({'error_message': 'Citation provider unavailable.'}, True),
     ({'authorities': [{'citation_as_written': 'Example v. Example', 'uncertainty': 'Unresolved in sources searched.'}]}, False),
 ])
-def test_authority_lookup_precedes_verification_and_preserves_partial_findings(agent, monkeypatch, audit, execution_error):
+def test_authority_lookup_and_analysis_preserve_partial_findings(agent, monkeypatch, audit, execution_error):
     before = state(agent)
     observation = {}
     def lookup(ops, args):
@@ -393,40 +396,43 @@ def test_authority_lookup_precedes_verification_and_preserves_partial_findings(a
         assert args.mode == 'overview'
         uid = ops.save('authority_research', {'kind': 'authority_research',
             'purpose': args.purpose, 'authorities': audit.get('authorities', []), 'sources': [],
-            'targets': [], 'references': [], 'coverage': {'partial': execution_error}})
+            'targets': [], 'references': [], 'assessments': [],
+            'coverage': {'partial': execution_error}})
         observation.update(copy.deepcopy(audit), research_id=uid, artifact_id=uid)
         return observation
     def report(prompt, **kwargs):
-        assert observation, 'The report ran before authority lookup.'
+        assert observation, 'The analysis ran before authority lookup.'
         assert 'authority_research' in prompt
         return 'The substantive assertion needs source support.'
     monkeypatch.setattr(agent_tools.Operations, 'lookup_authorities', lookup)
     monkeypatch.setattr(base, 'chat_completion', report)
 
-    assert operation(agent, monkeypatch, 'verify_draft', {'instructions': 'Check source support and citations.',
-        'target': 'current_draft', 'material_ids': [], 'check_citations': True}) == {'continued': True}
+    assert operation(agent, monkeypatch, 'lookup_authorities', {
+        'targets': [{'file_id': None, 'draft_id': 'current_draft', 'text': None,
+                     'start': None, 'end': None}],
+        'mode': 'overview', 'purpose': 'Check source support and citations.', 'research_id': None}) == {'continued': True}
+    found = last_result(agent)
+    research_id = found['research_id']
+    assert operation(agent, monkeypatch, 'analyze_material', {
+        'instructions': 'Check source support and citations.',
+        'target_ids': ['current_draft'], 'material_ids': [research_id], 'domain': 'general'}) == {'continued': True}
 
     result = last_result(agent)
     saved = db.session.get(AgentArtifact, result['artifact_id'])
     saved_content = saved.content_json
     report = json.loads(saved_content)
-    assert 'The substantive assertion needs source support.' in report['text']
-    assert service.encode(observation) in report['text']
-    assert report['research_id'] == observation['research_id']
+    assert report['text'] == 'The substantive assertion needs source support.'
+    assert report['material_ids'] == [research_id]
+    assert report['resolved_material_ids'] == [research_id]
+    assert result['target_ids'] == report['target_ids'] == ['current_draft']
     assert report['instructions'] == 'Check source support and citations.'
-    assert report['check_citations'] is True and report['error'] is execution_error
-    assert result['target'] == report['target'] == tasks.progress(agent)['steps'][-1]['result']['target'] == 'current_draft'
+    assert report['domain'] == 'general'
+    assert 'check_citations' not in report and 'error' not in report
     assert 'checks_passed' not in report
-    assert result.get('error', False) is execution_error
-    assert tasks.progress(agent)['steps'][-1]['result'].get('error', False) is execution_error
-    assert tasks.steps(agent).filter_by(kind='tool').one().state == 'ready'
-    assert agent.status == 'running'
     assert state(agent) == before
-    if execution_error:
-        assert 'authority lookup' in result['message'].lower() and 'unavailable' in result['message'].lower()
+    saved_research = json.loads(db.session.get(AgentArtifact, research_id).content_json)
+    assert saved_research['coverage']['partial'] is execution_error
 
-    # The completed error observation goes back to the LLM; it is not an
-    # automatic retry or a failure of the whole assignment.
     def decide(request):
         observations = [json.loads(item['output']) for item in request['input']
                         if item.get('type') == 'function_call_output']
@@ -721,43 +727,43 @@ def test_tool_history_context_preflight_runs_before_provider(monkeypatch):
             {'type': 'function_call_output', 'call_id': 'c', 'output': 'large output'}], 'tools': agent_tools.definitions()})
 
 
-def test_verification_finding_can_drive_a_real_candidate_revision(agent, monkeypatch):
+def test_analysis_finding_can_drive_a_real_candidate_revision(agent, monkeypatch):
     original = copy.deepcopy(state(agent)['draft'])
     first = document_drafts.MarkdownDraftResult(title='Original', markdown='Original facts.', update_court_format=False)
     monkeypatch.setattr(document_drafts, 'write_document', lambda **kw: first)
     operation(agent, monkeypatch, 'create_draft', {'instructions': 'Create candidate A.', 'material_ids': []})
     candidate_a = last_result(agent)['artifact_id']
-    verification_calls = []
-    monkeypatch.setattr(base, 'chat_completion', lambda prompt, **kw: verification_calls.append(prompt) or 'The opening sentence needs the qualifier alleged.')
-    operation(agent, monkeypatch, 'verify_draft', {'target': candidate_a, 'instructions': 'Check qualifications.',
-        'material_ids': [], 'check_citations': False})
+    analysis_calls = []
+    monkeypatch.setattr(base, 'chat_completion', lambda prompt, **kw: analysis_calls.append(prompt) or 'The opening sentence needs the qualifier alleged.')
+    operation(agent, monkeypatch, 'analyze_material', {'target_ids': [candidate_a],
+        'instructions': 'Check qualifications.', 'material_ids': [], 'domain': 'general'})
     findings = last_result(agent)['artifact_id']
     saved_findings = db.session.get(AgentArtifact, findings).content_json
     revised = document_drafts.MarkdownDraftResult(title='Original', markdown='The alleged facts.', update_court_format=False)
     monkeypatch.setattr(document_drafts, 'write_document', lambda **kw: revised)
-    operation(agent, monkeypatch, 'revise_draft', {'target': candidate_a, 'instructions': 'Apply the saved verification finding.',
+    operation(agent, monkeypatch, 'revise_draft', {'target': candidate_a, 'instructions': 'Apply the saved analysis finding.',
         'material_ids': [findings], 'revision_mode': 'general_revision'})
     candidate_b = last_result(agent)['artifact_id']
     assert candidate_b != candidate_a
     assert db.session.get(AgentArtifact, findings).content_json == saved_findings
-    assert json.loads(saved_findings)['target'] == candidate_a
+    assert json.loads(saved_findings)['target_ids'] == [candidate_a]
     assert state(agent)['draft'] == original
 
     def finish(request):
         observations = [json.loads(item['output']) for item in request['input']
                         if item.get('type') == 'function_call_output']
-        reports = [item for item in observations if item.get('kind') == 'verification']
+        reports = [item for item in observations if item.get('kind') == 'analysis']
         assert len(reports) == 1
-        assert reports[0]['artifact_id'] == findings and reports[0]['target'] == candidate_a
+        assert reports[0]['artifact_id'] == findings and reports[0]['target_ids'] == [candidate_a]
         # The controller may finish with B after using A's findings. No
-        # mandatory verification step or automatic relabeling of A's report.
+        # mandatory review step or automatic relabeling of A's report.
         return call('complete_task', {'response': 'Added the requested qualifier.', 'candidate_id': candidate_b})
 
     monkeypatch.setattr(base, 'responses_completion', finish)
     assert tick(agent) == {'continued': True}
     assert tick(agent) == {'completed': True}
-    assert tasks.steps(agent).filter_by(name='verify_draft').count() == 1
-    assert len(verification_calls) == 1
+    assert tasks.steps(agent).filter_by(name='analyze_material').count() == 1
+    assert len(analysis_calls) == 1
     assert db.session.get(AgentArtifact, findings).content_json == saved_findings
     assert 'alleged' in json.dumps(state(agent)['draft'])
     assert state(agent)['draft_before'] == original

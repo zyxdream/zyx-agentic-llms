@@ -14,7 +14,7 @@ def test_default_settings_assign_logic_roles_to_sol():
     assert settings['model_settings_version'] == 2
     assert settings['roles']['preparation'] == {
         'provider': 'openai', 'model': 'gpt-6-luna', 'effort': 'medium'}
-    for role in ('controller', 'analysis', 'writer', 'verifier'):
+    for role in ('controller', 'analysis', 'writer'):
         assert settings['roles'][role]['model'] == 'gpt-6.1-sol'
         assert settings['roles'][role]['effort'] == 'medium'
     for role in ('research', 'search', 'utility', 'court_format'):

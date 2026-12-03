@@ -23,11 +23,6 @@
       "model": "gpt-6.1-sol",
       "effort": "medium"
     },
-    "verifier": {
-      "provider": "openai",
-      "model": "gpt-6.1-sol",
-      "effort": "medium"
-    },
     "research": {
       "provider": "openai",
       "model": "gpt-6-luna",

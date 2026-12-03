@@ -229,8 +229,8 @@ and `results/evidence.json`. Reusing the same prompts and inputs in a new projec
 is the correct comparison; do not append to a frozen conversation.
 
 New runs use the model settings in `config/models.json` (`gpt-6.1-sol` medium for
-controller, analysis, writer and verifier; `gpt-6-luna` medium for preparation,
-research, search, utility and court formatting). The r2 run above remains the
+controller, analysis and writer; `gpt-6-luna` medium for preparation, research,
+search, utility and court formatting). The r2 run above remains the
 recorded all-luna baseline; label a role-policy run separately when comparing.
 
 Earlier v2 benchmark runs remain valid historical evidence but are not the

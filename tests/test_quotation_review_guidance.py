@@ -5,7 +5,7 @@ import pytest
 
 from backend import agent_tasks as tasks
 from backend.ai import base
-from backend.ai.agent_tools import Analyze, CitationReviewResult, Complete, ReadAuthority, Verify
+from backend.ai.agent_tools import AnalyzeRequest, CitationReviewResult, Complete, ReadAuthority
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
 from backend.domains.legal.instructions import QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE
@@ -16,15 +16,14 @@ from tests.test_document_preparation import app
 
 
 @pytest.mark.parametrize('legal', [True, False])
-@pytest.mark.parametrize('tool', ['analyze_material', 'verify_draft'])
 def test_actual_controller_and_auxiliary_requests_receive_appropriate_guidance(
-        agent, app, monkeypatch, legal, tool):
+        agent, app, monkeypatch, legal):
     app.config['WORKSPACE_LEGAL_ENABLED'] = legal
     seen = []
+    tool = 'analyze_material'
     arguments = {'instructions': 'Compare quotation wording, speaker and context.',
-                 'material_ids': ['current_draft']}
-    if tool == 'verify_draft':
-        arguments.update(target='current_draft', check_citations=False)
+                 'target_ids': ['current_draft'], 'material_ids': [],
+                 'domain': 'legal' if legal else 'general'}
 
     def controller(request):
         instructions = '\n'.join(item.get('content', '') for item in request['input']
@@ -135,11 +134,9 @@ def test_quotation_guidance_requires_bracket_review_and_missing_passage_disclosu
                    'Assess only from supplied authority passages',
                    'report the quotation, attribution and support as unverified'):
         assert phrase in QUOTATION_REVIEW_GUIDANCE
-    assert 'verbatim' in Analyze.model_fields['instructions'].description
-    assert 'brackets and ellipses' in Analyze.model_fields['instructions'].description
-    assert 'does not embed the text of passages' in Analyze.model_fields['material_ids'].description
-    assert 'does not automatically read opinions or supply opinion passage text' in \
-        Verify.model_fields['check_citations'].description
+    assert 'verbatim' in AnalyzeRequest.model_fields['instructions'].description
+    assert 'brackets and ellipses' in AnalyzeRequest.model_fields['instructions'].description
+    assert 'does not embed passage text' in AnalyzeRequest.model_fields['material_ids'].description
     assert 'quotation-wording' in CitationReviewResult.model_fields['finding'].description
     assert 'retrieved authority passage' in CitationReviewResult.model_fields['finding'].description
     assert 'identity-only' in Complete.model_fields['citation_review_results'].description
@@ -164,6 +161,9 @@ def test_fallback_guidance_requires_one_bounded_pass_and_coverage_disclosure():
     assert 'set search_remaining_opinions=true' in SOURCE_NAVIGATION_GUIDANCE
     assert 'opinion_search.complete' in SOURCE_NAVIGATION_GUIDANCE
     assert 'opinion_matches' in QUOTATION_REVIEW_GUIDANCE
+    assert 'opinion_matches is a location index' in QUOTATION_REVIEW_GUIDANCE
+    assert 'other_opinion_ids remain unsearched' in QUOTATION_REVIEW_GUIDANCE
+    assert 'do not report that the case lacks the wording' in QUOTATION_REVIEW_GUIDANCE
 
 
 def test_bracketed_quotation_and_passage_reach_analysis_verbatim(agent, monkeypatch):
@@ -215,16 +215,25 @@ def test_analysis_receives_opinion_role_and_case_map(agent, monkeypatch):
     opinion_map = [
         {'opinion_id': 7, 'type': '020lead', 'role': 'Majority', 'role_group': 'majority'},
         {'opinion_id': 8, 'type': '040dissent', 'role': 'Dissent', 'role_group': 'dissent'},
+        {'opinion_id': 9, 'type': '030concurrence', 'role': 'Concurrence', 'role_group': 'concurrence'},
     ]
     db.session.add(AgentArtifact(id=passage_id, run_id=agent.id, step_id=step.id,
         kind=research.SOURCE_KIND, content_json=json.dumps({
             'kind': research.SOURCE_KIND, 'role': 'passage',
             'text': 'The statute requires proof of injury. The court so held.',
             'opinion_id': 8, 'opinion_type': '040dissent', 'opinion_role': 'Dissent',
-            'case_opinions': opinion_map, 'case_opinion_count': 2,
+            'case_opinions': opinion_map, 'case_opinion_count': 3,
             'case_opinions_truncated': False,
-            'opinion_search': {'scope': 'selected_opinion',
-                               'selected_opinion_id': 8, 'other_opinion_ids': [7]},
+            'opinion_search': {'scope': 'remaining_on_miss',
+                               'trigger': 'selected_opinion_miss',
+                               'searched_opinion_ids': [7, 8],
+                               'failed_opinion_ids': [],
+                               'unsearched_opinion_ids': [9],
+                               'complete': False, 'truncated': True,
+                               'stop_reason': 'opinion_cap'},
+            'opinion_matches': [{'opinion_id': 8, 'opinion_type': '040dissent',
+                                 'opinion_role': 'Dissent', 'matched_query': 'proof of injury',
+                                 'original_query_found': True, 'match_start': 13, 'match_end': 28}],
             'match_found': True, 'matched_query': 'proof of injury',
             'match_start': 13, 'match_end': 28,
             'page_evidence': [], 'matched_published_pages': None}),
@@ -237,6 +246,9 @@ def test_analysis_receives_opinion_role_and_case_map(agent, monkeypatch):
         assert 'opinion_role' in prompt and 'Dissent' in prompt
         assert 'case_opinions' in prompt and 'Majority' in prompt
         assert 'opinion_search' in prompt
+        assert 'opinion_matches' in prompt
+        assert 'unsearched_opinion_ids' in prompt
+        assert 'opinion_matches is a location index' in kwargs['sys_prompt']
         calls.append(prompt)
         return 'The passage is from a dissent; majority adoption is unresolved.'
 
