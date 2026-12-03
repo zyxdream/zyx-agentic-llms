@@ -6,6 +6,9 @@ The existing controller uses a general reasoning loop: understand the request,
 gather suitable material, create or revise, then assess fulfillment. It can repeat
 or omit actions as the task requires. This is guidance for the existing agent loop,
 not a fixed orchestration pipeline, new writing mode or additional classifier.
+For nontrivial work it keeps a brief internal provisional plan and revises it
+after observations or user answers; plan approval is not required. A review
+request is read-only. Revision requires an explicit request or confirmation.
 
 The original assignment and actual clarifications remain authoritative. The
 controller is instructed to inspect actual working content with `read_sources`

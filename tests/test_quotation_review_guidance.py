@@ -5,10 +5,12 @@ import pytest
 
 from backend import agent_tasks as tasks
 from backend.ai import base
-from backend.ai.agent_tools import AnalyzeRequest, CitationReviewResult, Complete, ReadAuthority
+from backend.ai.agent_tools import (
+    AnalyzeRequest, CitationReviewResult, Complete, GENERAL_ANALYSIS_GUIDANCE, ReadAuthority)
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
-from backend.domains.legal.instructions import QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE
+from backend.domains.legal.instructions import (
+    COURT_ATTRIBUTION_GUIDANCE, QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE)
 from backend.models import AgentArtifact
 from backend.util import workspace_service as service
 from tests.test_agent_controller import agent, call, last_result, operation, tick
@@ -35,6 +37,7 @@ def test_actual_controller_and_auxiliary_requests_receive_appropriate_guidance(
 
     def complete(prompt, **kwargs):
         assert (QUOTATION_REVIEW_GUIDANCE in kwargs['sys_prompt']) is legal
+        assert (COURT_ATTRIBUTION_GUIDANCE in kwargs['sys_prompt']) is legal
         assert ('Assess only from supplied authority passages' in kwargs['sys_prompt']) is legal
         assert 'Compare quotation wording, speaker and context.' in prompt
         seen.append(tool)
@@ -140,6 +143,11 @@ def test_quotation_guidance_requires_bracket_review_and_missing_passage_disclosu
     assert 'quotation-wording' in CitationReviewResult.model_fields['finding'].description
     assert 'retrieved authority passage' in CitationReviewResult.model_fields['finding'].description
     assert 'identity-only' in Complete.model_fields['citation_review_results'].description
+
+
+def test_general_analysis_guidance_stays_on_the_requested_scope():
+    assert 'Focus on the user' in GENERAL_ANALYSIS_GUIDANCE
+    assert 'Do not treat supporting context as the target' in GENERAL_ANALYSIS_GUIDANCE
 
 
 def test_opinion_identity_guidance_does_not_assume_the_lead_opinion():

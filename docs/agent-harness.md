@@ -196,11 +196,29 @@ new range-boundary validation or whole-request coverage enforcement.
 | Drafting | `revise_draft` | New candidate from the working draft or an uploaded original |
 | Drafting | `list_draft_versions` | Confirmed versions eligible for rollback |
 | Drafting | `restore_draft` | New candidate copied from a confirmed version |
-| Control | `request_user_input` | Pauses the run and resumes the same step with an answer |
+| Control | `request_user_input` | Pauses only for plan-changing ambiguity; one concise question with options |
 | Control | `complete_task` | Publishes response, optional candidate and selected files |
 
 Legal tools are removed from both the schema and the executor when
 `WORKSPACE_LEGAL_ENABLED=0`.
+
+### Planning and clarification
+
+For nontrivial work the controller keeps a brief internal provisional plan:
+goal, targets, supporting context or evidence needed, checks and open
+questions. It proceeds without plan approval, revises the plan after material
+observations or user answers, and may skip an explicit plan for simple work.
+The plan is not a tool, artifact or fixed pipeline.
+
+The controller asks through `request_user_input` only when ambiguity would
+materially change the plan or result: unclear target files, review scope or
+standard, evidence source, or review versus revision intent. A review request
+is read-only; revision requires an explicit request or confirmation. If the
+user only says “review,” the controller performs the review and stops.
+
+The controller infers `domain` from the assignment and supplied files: legal
+for legal writing, authority research, citations, quotations or legal review;
+general otherwise. Legal guidance is appended only for the legal domain.
 
 `read_authority` separates passage delivery from phrase search. `read_status`
 reports `passage_returned`, `no_phrase_match`, `end_of_source`,

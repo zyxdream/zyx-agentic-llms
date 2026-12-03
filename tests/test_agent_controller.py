@@ -270,6 +270,18 @@ def test_analysis_reports_are_saved_and_do_not_edit(agent, monkeypatch):
     assert state(agent) == before
 
 
+def test_zero_target_analysis_renders_conversation_only(agent, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(base, 'chat_completion',
+        lambda prompt, **kw: prompts.append(prompt) or 'Findings.')
+    operation(agent, monkeypatch, 'analyze_material', {
+        'instructions': 'Review the plan you just gave me.', 'target_ids': [],
+        'material_ids': [], 'domain': 'general'})
+    assert 'Targets under review:\nNone; assess the conversation and assignment only.' in prompts[0]
+    report = json.loads(db.session.get(AgentArtifact, last_result(agent)['artifact_id']).content_json)
+    assert report['target_ids'] == [] and report['resolved_target_ids'] == []
+
+
 def test_legacy_verification_report_reads_without_metadata_backfill(agent, monkeypatch):
     monkeypatch.setattr(base, 'chat_completion', lambda *a, **kw: 'Original saved findings.')
     operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Check the draft.',

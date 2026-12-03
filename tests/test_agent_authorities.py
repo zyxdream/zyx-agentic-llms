@@ -93,6 +93,13 @@ def test_controller_describes_scope_modes_without_automatic_verification():
     assert 'Discovery mode does not automatically add source reading' in agent_tasks.system_instructions()
     assert 'a miss in one opinion does not establish a case-wide miss' in agent_tasks.system_instructions()
     assert 'set search_remaining_opinions=true' in agent_tasks.system_instructions()
+    assert 'keep a brief internal plan' in agent_tasks.system_instructions()
+    assert 'request_user_input only when ambiguity would materially change the plan or result' in \
+        agent_tasks.system_instructions()
+    assert 'A review, check, analyze or critique request is read-only' in agent_tasks.system_instructions()
+    assert 'Infer domain from the assignment and supplied files' in agent_tasks.system_instructions()
+    definition = next(item for item in agent_tools.definitions() if item['name'] == 'request_user_input')
+    assert 'materially change the plan or result' in definition['description']
 
 
 def test_list_documents_exposes_compact_read_passage_index(agent, monkeypatch):
