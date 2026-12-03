@@ -219,6 +219,14 @@ only. A dissent or concurrence hit is not the majority's holding. For a
 multi-opinion case, try the other enumerated opinions before reporting a
 case-wide miss; do not assume the first or lead opinion.
 
+`search_remaining_opinions=true` is opt-in. It searches the selected opinion
+first; only on a miss does it make one ordered pass over the other enumerated
+opinions. It returns one passage and an `opinion_matches` index. The pass is
+bounded to 10 remaining opinions, 1.5 million characters and 60 seconds. Failed
+or timed-out opinions are listed and the pass continues; HTTP 429 stops it.
+`complete=false`, failed opinions or unsearched opinions mean no case-wide
+absence finding. The reader does not recurse through `read_authority`.
+
 Choose distinctive wording from a quotation or its surrounding context, with
 shorter unchanged fragments as useful alternatives. Phrase-miss recovery is
 described once in the controller's source-navigation guidance; tool results

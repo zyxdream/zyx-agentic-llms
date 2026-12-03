@@ -92,6 +92,7 @@ def test_controller_describes_scope_modes_without_automatic_verification():
     assert 'lookup does not silently sample or select passages' in agent_tasks.system_instructions()
     assert 'Discovery mode does not automatically add source reading' in agent_tasks.system_instructions()
     assert 'a miss in one opinion does not establish a case-wide miss' in agent_tasks.system_instructions()
+    assert 'set search_remaining_opinions=true' in agent_tasks.system_instructions()
 
 
 def test_list_documents_exposes_compact_read_passage_index(agent, monkeypatch):

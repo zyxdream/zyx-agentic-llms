@@ -1,6 +1,7 @@
 """Opinion choices and recorded Perrin recovery, with offline provider boundaries."""
 import copy
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +42,19 @@ def opinion(identifier=OPINION_ID, opinion_type=None):
     if opinion_type:
         value['type'] = opinion_type
     return Response(value)
+
+
+def opinion_body(identifier, text, opinion_type=None):
+    value = {'id':identifier, 'cluster':CASE_ID, 'plain_text':text}
+    if opinion_type:
+        value['type'] = opinion_type
+    return Response(value)
+
+
+def fallback_args(research_id, source_id, *, opinion_id, query, start=0, alternatives=()):
+    return SimpleNamespace(research_id=research_id, source_id=source_id, opinion_id=opinion_id,
+        query=query, start=start, alternative_queries=list(alternatives),
+        resolve_page_metadata=False, search_remaining_opinions=True)
 
 
 @pytest.mark.parametrize('value,role,group', [
@@ -141,6 +155,162 @@ def test_read_persists_inventory_when_the_source_started_without_opinions(ops, a
     saved = record(result['research_id'])['sources'][0]
     assert [row['opinion_id'] for row in saved['opinions']] == [OPINION_ID, OPINION_ID + 1]
     assert result['case_opinion_count'] == 2
+
+
+def test_fallback_searches_remaining_opinions_in_supplied_order(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([
+        inventory(OPINION_ID, OPINION_ID + 1, OPINION_ID + 2),
+        opinion_body(OPINION_ID, 'Selected opinion without the phrase.'),
+        opinion_body(OPINION_ID + 1, 'Dissent: character is an essential element.', '040dissent'),
+        opinion_body(OPINION_ID + 2, 'Concurrence: unrelated text.', '030concurrence')])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    assert result['read_status'] == 'passage_returned'
+    assert result['opinion_id'] == OPINION_ID + 1
+    assert result['opinion_role'] == 'Dissent'
+    assert result['opinion_search'] == {
+        'scope': 'remaining_on_miss', 'trigger': 'selected_opinion_miss',
+        'searched_opinion_ids': [OPINION_ID, OPINION_ID + 1, OPINION_ID + 2],
+        'failed_opinion_ids': [], 'unsearched_opinion_ids': [], 'complete': True,
+        'truncated': False, 'stop_reason': 'exhausted'}
+    assert [row['opinion_id'] for row in result['opinion_matches']] == [OPINION_ID + 1]
+    passage = record(result['passage_artifact_id'])
+    assert passage['opinion_matches'] == result['opinion_matches']
+
+
+def test_fallback_returns_first_match_in_supplied_order_and_lists_all(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([
+        inventory(OPINION_ID, OPINION_ID + 1, OPINION_ID + 2),
+        opinion_body(OPINION_ID, 'Selected opinion without the phrase.'),
+        opinion_body(OPINION_ID + 1, 'First remaining opinion: character is here.', '030concurrence'),
+        opinion_body(OPINION_ID + 2, 'Second remaining opinion: character is here too.', '040dissent')])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    assert result['opinion_id'] == OPINION_ID + 1
+    assert [row['opinion_id'] for row in result['opinion_matches']] == [
+        OPINION_ID + 1, OPINION_ID + 2]
+
+
+def test_fallback_does_not_run_when_the_selected_opinion_matches(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([inventory(OPINION_ID, OPINION_ID + 1), opinion()])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    assert result['opinion_search']['scope'] == 'selected_opinion'
+    assert api[0] == []
+
+
+def test_fallback_reports_complete_case_wide_miss(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([
+        inventory(OPINION_ID, OPINION_ID + 1, OPINION_ID + 2),
+        opinion_body(OPINION_ID, 'Selected opinion without it.'),
+        opinion_body(OPINION_ID + 1, 'Dissent without it.', '040dissent'),
+        opinion_body(OPINION_ID + 2, 'Concurrence without it.', '030concurrence')])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='absent phrase'))
+    assert result['read_status'] == 'no_phrase_match'
+    assert result['opinion_search']['complete'] is True
+    assert result['opinion_search']['searched_opinion_ids'] == [
+        OPINION_ID, OPINION_ID + 1, OPINION_ID + 2]
+    assert result['opinion_matches'] == []
+
+
+def test_fallback_opinion_cap_leaves_remaining_opinions_unsearched(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    identifiers = list(range(OPINION_ID, OPINION_ID + 12))
+    api[0].append(inventory(*identifiers))
+    api[0].extend(opinion_body(identifier, 'No phrase here.') for identifier in identifiers[:11])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=identifiers[0], query='absent phrase'))
+    assert result['read_status'] == 'no_phrase_match'
+    assert len(result['opinion_search']['searched_opinion_ids']) == 11
+    assert result['opinion_search']['unsearched_opinion_ids'] == [identifiers[-1]]
+    assert result['opinion_search']['truncated'] is True
+    assert result['opinion_search']['stop_reason'] == 'opinion_cap'
+
+
+def test_fallback_character_cap_leaves_remaining_unsearched(ops, api, monkeypatch):
+    monkeypatch.setattr(research, 'MAX_FALLBACK_CHARACTERS', 10)
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([
+        inventory(OPINION_ID, OPINION_ID + 1, OPINION_ID + 2),
+        opinion_body(OPINION_ID, 'Selected opinion without the phrase.'),
+        opinion_body(OPINION_ID + 1, 'A fallback body that exceeds the character cap.'),
+        opinion_body(OPINION_ID + 2, 'Never searched.')])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='absent phrase'))
+    assert result['read_status'] == 'no_phrase_match'
+    assert result['opinion_search']['searched_opinion_ids'] == [OPINION_ID, OPINION_ID + 1]
+    assert result['opinion_search']['unsearched_opinion_ids'] == [OPINION_ID + 2]
+    assert result['opinion_search']['stop_reason'] == 'character_cap'
+    assert result['opinion_search']['complete'] is False
+
+
+def test_fallback_discloses_failed_opinion_and_continues(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([
+        inventory(OPINION_ID, OPINION_ID + 1, OPINION_ID + 2),
+        opinion_body(OPINION_ID, 'Selected opinion without the phrase.'),
+        Response(status=500),
+        opinion_body(OPINION_ID + 2, 'Concurrence: character is an essential element.', '030concurrence')])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    assert result['opinion_id'] == OPINION_ID + 2
+    assert result['opinion_search']['failed_opinion_ids'] == [OPINION_ID + 1]
+    assert result['opinion_search']['complete'] is False
+    assert result['opinion_search']['stop_reason'] == 'exhausted'
+
+
+def test_fallback_429_stops_and_leaves_remaining_unsearched(ops, api, monkeypatch):
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH)
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([multi_case()], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    sid = record(initial['research_id'])['sources'][0]['id']
+    api[0].extend([
+        inventory(OPINION_ID, OPINION_ID + 1, OPINION_ID + 2),
+        opinion_body(OPINION_ID, 'Selected opinion without the phrase.'),
+        Response(status=429)])
+    result = research.read(ops, fallback_args(initial['research_id'], sid,
+        opinion_id=OPINION_ID, query='character'))
+    assert result['read_status'] == 'no_phrase_match'
+    assert result['opinion_search']['failed_opinion_ids'] == [OPINION_ID + 1]
+    assert result['opinion_search']['unsearched_opinion_ids'] == [OPINION_ID + 2]
+    assert result['opinion_search']['stop_reason'] == 'rate_limit'
+    assert result['opinion_search']['complete'] is False
+
+
+def test_fallback_requires_a_query_and_is_off_for_historical_calls():
+    with pytest.raises(ValueError, match='requires a query'):
+        agent_tools.ReadAuthority(research_id='r', source_id='s', opinion_id=None,
+            search_remaining_opinions=True, query=None, alternative_queries=[],
+            start=0, resolve_page_metadata=False)
+    old = agent_tools.arguments('read_authority', {'research_id': 'r', 'source_id': 's',
+        'opinion_id': 7, 'query': 'phrase', 'alternative_queries': [], 'start': 0})
+    assert old.search_remaining_opinions is False
 
 
 @pytest.mark.parametrize('value', [OPINION_ID, str(OPINION_ID), URL,

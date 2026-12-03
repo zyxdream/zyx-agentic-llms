@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
 from typing import Literal
 from urllib.parse import quote
@@ -38,6 +39,11 @@ from backend.util.document_preparation import PreparationError, validate_snapsho
 # Excerpt size and leading context control reading volume, not page verification.
 PAGE_CHARACTERS = 12_000
 MATCH_LEADING_CHARACTERS = 1_000
+# Bounded fallback after a selected-opinion phrase miss. The selected opinion
+# is not counted; failed attempts count toward the remaining-opinion limit.
+MAX_FALLBACK_OPINIONS = 10
+MAX_FALLBACK_CHARACTERS = 1_500_000
+MAX_FALLBACK_SECONDS = 60
 RESEARCH_KIND = 'authority_research'
 SOURCE_KIND = 'authority_source'
 EXTRACTION_CHARACTERS = 20_000
@@ -1530,6 +1536,7 @@ def read(ops, args):
     if source.get('type') == 'courtlistener' and fetched.get('opinions'):
         source['opinions'] = authority_sources.opinion_choices(fetched['opinions'])
     selected_id, selected_type = fetched.get('opinion_id'), fetched.get('opinion_type')
+    cache_opinion = opinion
 
     def save_cache(value, *, enriched=False):
         # Only the new research snapshot points to this immutable enrichment.
@@ -1547,17 +1554,119 @@ def read(ops, args):
                 if entry['artifact_id'] == old_id:
                     entry['artifact_id'] = cache_id
         else:
-            caches.append({'requested_opinion_id': opinion, 'artifact_id': cache_id,
+            caches.append({'requested_opinion_id': cache_opinion, 'artifact_id': cache_id,
                            'opinion_id': value.get('opinion_id')})
         source['cache_artifact_id'] = cache_id
-    if fetched.get('extraction_complete') is False:
-        # Source-reading gaps are separate from processing the selected target.
-        source['extraction_complete'] = False
-        source['unreadable_pages'] = fetched.get('unreadable_pages') or []
-        limitation = {'source_id': source['id'], 'reason': 'Some source pages have no readable extracted text.',
-                      'unreadable_pages': source['unreadable_pages']}
-        if limitation not in record['coverage']['limitations']:
-            record['coverage']['limitations'].append(limitation)
+
+    def load_opinion(opinion_id):
+        """Acquire one fallback opinion once, reusing an existing cache."""
+        cached = next((value for value in caches
+                       if value.get('requested_opinion_id') == opinion_id
+                       or value.get('opinion_id') == opinion_id), None)
+        body = _cached_body(ops, cached, source, opinion_id)
+        if body is not None:
+            return body, cached, 'saved_text'
+        found = _cache_from_other_snapshot(ops, source, opinion_id)
+        body = _cached_body(ops, found, source, opinion_id) if found else None
+        if body is not None:
+            if not any(entry.get('artifact_id') == found['artifact_id'] for entry in caches):
+                caches.append(copy.deepcopy(found))
+            return body, found, 'saved_text'
+        fetched = authority_sources.fetch_source(source, opinion_id=opinion_id,
+            check_execution=lambda: _check(ops))
+        return fetched, None, ('retrieved' if fetched.get('status') == 'read' else 'unavailable')
+
+    def match_opinion(fetched, start):
+        body = fetched.get('text')
+        if fetched.get('status') != 'read' or not isinstance(body, str):
+            return None
+        for query in [args.query, *alternatives]:
+            found = _find_source_phrase(body, query, start)
+            if found is not None:
+                return {'matched_query': query, 'original_query_found': query == args.query,
+                        'match_start': found[0], 'match_end': found[1]}
+        return None
+
+    def cache_matched_opinion(fetched, opinion_id):
+        value = {**fetched, **identity, 'kind': SOURCE_KIND, 'role': 'source_cache',
+                 'source_id': source['id']}
+        uid = ops.save(SOURCE_KIND, value)
+        entry = {'requested_opinion_id': opinion_id, 'artifact_id': uid,
+                 'opinion_id': fetched.get('opinion_id')}
+        caches.append(entry)
+        return entry
+
+    def search_remaining_opinions(selected_id):
+        """One bounded pass in supplied order; never a recursive read loop."""
+        known = authority_sources.opinion_choices(source.get('opinions'))
+        searched = [selected_id] if selected_id is not None else []
+        if not known:
+            return {'match': None, 'meta': {'opinion_search': {
+                        'scope': 'remaining_on_miss', 'trigger': 'selected_opinion_miss',
+                        'searched_opinion_ids': searched, 'failed_opinion_ids': [],
+                        'unsearched_opinion_ids': [], 'complete': False, 'truncated': False,
+                        'stop_reason': 'inventory_unavailable'}, 'opinion_matches': []}}
+        remaining = [row['opinion_id'] for row in known if row['opinion_id'] != selected_id]
+        failed, matches, unsearched = [], [], []
+        stop_reason, attempted, total_chars = 'exhausted', 0, 0
+        started = time.monotonic()
+        for index, opinion_id in enumerate(remaining):
+            if attempted >= MAX_FALLBACK_OPINIONS:
+                stop_reason, unsearched = 'opinion_cap', remaining[index:]
+                break
+            if time.monotonic() - started > MAX_FALLBACK_SECONDS:
+                stop_reason, unsearched = 'time_cap', remaining[index:]
+                break
+            if total_chars >= MAX_FALLBACK_CHARACTERS:
+                stop_reason, unsearched = 'character_cap', remaining[index:]
+                break
+            attempted += 1
+            fetched, cache, origin = load_opinion(opinion_id)
+            if fetched.get('status') != 'read' or not isinstance(fetched.get('text'), str):
+                error = fetched.get('error') or fetched.get('status') or 'unreadable'
+                failed.append({'opinion_id': opinion_id, 'reason': str(error)})
+                if fetched.get('http_status') == 429 or '429' in str(error):
+                    stop_reason, unsearched = 'rate_limit', remaining[index + 1:]
+                    break
+                continue
+            total_chars += len(fetched['text'])
+            found = match_opinion(fetched, 0)
+            searched.append(opinion_id)
+            if found:
+                if cache is None:
+                    cache = cache_matched_opinion(fetched, opinion_id)
+                matches.append({'opinion_id': opinion_id,
+                    'opinion_type': fetched.get('opinion_type'),
+                    'opinion_role': authority_sources.opinion_role(fetched.get('opinion_type')),
+                    **found, 'fetched': fetched, 'cache': cache, 'origin': origin})
+            if total_chars > MAX_FALLBACK_CHARACTERS:
+                stop_reason, unsearched = 'character_cap', remaining[index + 1:]
+                break
+        complete = stop_reason == 'exhausted' and not failed
+        meta = {'opinion_search': {
+                    'scope': 'remaining_on_miss', 'trigger': 'selected_opinion_miss',
+                    'searched_opinion_ids': searched,
+                    'failed_opinion_ids': [item['opinion_id'] for item in failed],
+                    'unsearched_opinion_ids': unsearched,
+                    'complete': complete, 'truncated': bool(unsearched),
+                    'stop_reason': stop_reason},
+                'opinion_matches': [{key: value for key, value in match.items()
+                                     if key not in {'fetched', 'cache', 'origin'}}
+                                    for match in matches]}
+        if failed:
+            meta['opinion_search']['failures'] = failed
+        return {'match': matches[0] if matches else None, 'meta': meta}
+
+    def record_extraction_limits(value):
+        if value.get('extraction_complete') is False:
+            # Source-reading gaps are separate from processing the selected target.
+            source['extraction_complete'] = False
+            source['unreadable_pages'] = value.get('unreadable_pages') or []
+            limitation = {'source_id': source['id'], 'reason': 'Some source pages have no readable extracted text.',
+                          'unreadable_pages': source['unreadable_pages']}
+            if limitation not in record['coverage']['limitations']:
+                record['coverage']['limitations'].append(limitation)
+    record_extraction_limits(fetched)
     body = fetched['text']
     if type(args.start) is not int or not 0 <= args.start <= len(body):
         raise ValueError('Source text offset is outside the saved text.')
@@ -1569,6 +1678,7 @@ def read(ops, args):
             end=args.start, total_characters=len(body), next_start=None, end_of_source=True,
             message='There are no source characters at this offset; no passage was marked read.')
     lo = args.start
+    fallback_meta = None
     if args.query is not None:
         match = None
         for query in [args.query, *alternatives]:
@@ -1581,13 +1691,47 @@ def read(ops, args):
         if match is None:
             match_info['match_found'] = False
             save_cache(fetched)
-            uid = _persist(ops, record, parent)
-            return _observation(uid, record, **match_info, **identity, source_id=source['id'], total_characters=len(body),
-                **reporting('no_phrase_match'),
-                **opinion_fields(selected_id, selected_type, include_search=True),
-                message='No supplied phrase was found at or after start, allowing for capitalization, whitespace, quotes, dashes and soft hyphens.')
-        match_info.update(match_found=True, match_start=match[0], match_end=match[1])
-        lo = max(args.start, match[0] - MATCH_LEADING_CHARACTERS)
+            if getattr(args, 'search_remaining_opinions', False) and source.get('type') == 'courtlistener':
+                fallback = search_remaining_opinions(selected_id)
+                fallback_meta = fallback['meta']
+                chosen = fallback['match']
+                if chosen is not None:
+                    fetched = chosen['fetched']
+                    cache = chosen['cache']
+                    cache_id = cache['artifact_id'] if cache else None
+                    cache_opinion = chosen['opinion_id']
+                    selected_id = fetched.get('opinion_id')
+                    selected_type = fetched.get('opinion_type')
+                    record_extraction_limits(fetched)
+                    body = fetched['text']
+                    text_origin = chosen['origin']
+                    match_info.update(match_found=True,
+                        original_query_found=chosen['original_query_found'],
+                        matched_query=chosen['matched_query'],
+                        match_start=chosen['match_start'], match_end=chosen['match_end'])
+                    lo = max(0, chosen['match_start'] - MATCH_LEADING_CHARACTERS)
+                else:
+                    miss_meta = opinion_fields(selected_id, selected_type)
+                    miss_meta.update(fallback_meta)
+                    uid = _persist(ops, record, parent)
+                    return _observation(uid, record, **match_info, **identity, source_id=source['id'],
+                        total_characters=len(body), **reporting('no_phrase_match'), **miss_meta,
+                        message='No supplied phrase was found in the selected opinion or the searched remaining opinions. '
+                                + ('All enumerated opinions were searched.' if fallback_meta['opinion_search']['complete']
+                                   else 'Some opinions were not searched or could not be read; this is not a case-wide absence finding.'))
+            else:
+                uid = _persist(ops, record, parent)
+                return _observation(uid, record, **match_info, **identity, source_id=source['id'], total_characters=len(body),
+                    **reporting('no_phrase_match'),
+                    **opinion_fields(selected_id, selected_type, include_search=True),
+                    message='No supplied phrase was found at or after start, allowing for capitalization, whitespace, quotes, dashes and soft hyphens.')
+        else:
+            match_info.update(match_found=True, match_start=match[0], match_end=match[1])
+            lo = max(args.start, match[0] - MATCH_LEADING_CHARACTERS)
+    opinion_meta = opinion_fields(selected_id, selected_type,
+                                  include_search=args.query is not None and fallback_meta is None)
+    if fallback_meta:
+        opinion_meta.update(fallback_meta)
     hi = min(len(body), lo + PAGE_CHARACTERS)
     enriched = authority_sources.resolve_page_metadata(fetched, source,
         allow_request=getattr(args, 'resolve_page_metadata', False), check_execution=lambda: _check(ops))
@@ -1609,7 +1753,7 @@ def read(ops, args):
         **{key: copy.deepcopy(fetched[key]) for key in ('publication_source', 'pagination_resolution')
            if key in fetched},
         'opinion_id': fetched.get('opinion_id'), 'opinion_type': fetched.get('opinion_type'),
-        **opinion_fields(selected_id, selected_type, include_search=args.query is not None),
+        **opinion_meta,
         'retrieved_at': fetched.get('retrieved_at'), 'source_sha256': fetched.get('sha256'),
         'extraction_complete': fetched.get('extraction_complete', True),
         'unreadable_pages': fetched.get('unreadable_pages') or [],
@@ -1642,9 +1786,7 @@ def read(ops, args):
         total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],
         opinion_id=passage['opinion_id'],
         opinion_type=passage['opinion_type'],
-        **{key: passage[key] for key in ('opinion_role', 'case_opinions', 'case_opinion_count',
-                                          'case_opinions_truncated', 'opinion_search')
-           if key in passage},
+        **opinion_meta,
         links=[{key: item[key] for key in ('id', 'url', 'title') if key in item} for item in discovered[:5]],
         link_count=len(discovered), links_truncated=len(discovered) > 5)
 

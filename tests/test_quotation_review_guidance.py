@@ -156,6 +156,16 @@ def test_opinion_identity_guidance_does_not_assume_the_lead_opinion():
     assert 'Do not assume the first or lead' in SOURCE_NAVIGATION_GUIDANCE
 
 
+def test_fallback_guidance_requires_one_bounded_pass_and_coverage_disclosure():
+    description = ReadAuthority.model_fields['search_remaining_opinions'].description
+    assert 'one bounded pass' in description
+    assert 'opinion_matches' in description
+    assert 'query' in description
+    assert 'set search_remaining_opinions=true' in SOURCE_NAVIGATION_GUIDANCE
+    assert 'opinion_search.complete' in SOURCE_NAVIGATION_GUIDANCE
+    assert 'opinion_matches' in QUOTATION_REVIEW_GUIDANCE
+
+
 def test_bracketed_quotation_and_passage_reach_analysis_verbatim(agent, monkeypatch):
     quoted = 'The statute require[s] proof of injury.'
     source_text = 'The statute requires proof of injury. The court so held.'

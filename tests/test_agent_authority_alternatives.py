@@ -29,6 +29,8 @@ def test_read_schema_requires_alternatives_but_saved_calls_remain_compatible():
     alternatives = schema['properties']['alternative_queries']
     assert alternatives['type'] == 'array' and alternatives['items']['type'] == 'string'
     assert 'default' not in alternatives
+    remaining = schema['properties']['search_remaining_opinions']
+    assert remaining['type'] == 'boolean' and 'default' not in remaining
 
     legacy = arguments()
     legacy.pop('alternative_queries')
@@ -39,7 +41,9 @@ def test_read_schema_requires_alternatives_but_saved_calls_remain_compatible():
     parsed = agent_tools.arguments('read_authority', legacy)
     assert parsed.alternative_queries == []
     assert legacy == original and 'alternative_queries' not in legacy
-    assert parsed.model_dump() == {**original, 'alternative_queries': [], 'resolve_page_metadata': False}
+    assert parsed.model_dump() == {**original, 'alternative_queries': [],
+        'resolve_page_metadata': False, 'search_remaining_opinions': False}
+    assert agent_tools.arguments('read_authority', arguments()).search_remaining_opinions is False
 
     explicit = arguments(alternative_queries=['  HOURLY rate EMPLOYEE\n', '§ 778.110'])
     original = copy.deepcopy(explicit)
