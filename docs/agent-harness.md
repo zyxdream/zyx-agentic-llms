@@ -297,6 +297,17 @@ alternative matched. `original_query_found` and `matched_query` distinguish
 the primary phrase from an alternative. Finding wording does not verify
 attribution, authority identity or legal support.
 
+Authority means a primary legal source or official record: court opinions,
+orders, judgments and dockets; statutes, regulations and procedural rules;
+official legislative, executive, agency and government publications; patent and
+trademark records; and other official registers. CourtListener is a reliable
+case-law provider, but its retrieved passage still has to be read. Commercial
+databases that reproduce primary text can be reliable carriers. Blogs, law-firm
+marketing pages and client alerts, news summaries, Wikipedia and secondary
+commentary are leads, not authority for a legal proposition; their status must
+be disclosed. The provider path (`courtlistener` or `web`) records retrieval, not
+legal authority status.
+
 For a CourtListener source, read results also identify the selected opinion's
 `opinion_role` and the case's `case_opinions` list. Phrase-search results include
 `opinion_search.scope='selected_opinion'`: a hit or miss covers that opinion
@@ -452,6 +463,13 @@ saved history or preparations.
 
 ### Reading for a purpose with explicit coverage
 
+`read_sources` is the targeted mode: exact original ranges, saved drafts,
+analysis artifacts or already identified passages. It does not create a reading
+session or claim document coverage. `read_documents` is the coverage mode: a
+version-bound session with purpose, progress, cursors and status. Both contribute
+presented original ranges to the same evidence ledger, and neither is required
+before saving task notes.
+
 `read_documents` starts a version-bound reading session without a search query.
 The controller supplies a free-text overall purpose and each file's purpose,
 `coverage: full | selective`, and optional known selective intervals. Full reading
@@ -541,13 +559,18 @@ are rejected. Cancellation and lease checks apply as usual. Historical records
 without receipts remain conservatively unreviewed; they are never rewritten.
 Standalone research without reading sessions retains its existing behavior.
 
-`save_reading_notes` stores controller-authored findings, qualifications, source
-links and open questions independently of conversation compaction. Supply the
-latest `expected_revision`, an updated task-wide `brief`, open questions, and any
-new detailed entries. An entry can explicitly supersede an active note ID; older
-entries and snapshots remain immutable and recoverable. Source intervals must
-belong to the session/version and have been presented. Planning entries can have
-empty source ranges. Concurrent/stale updates fail rather than overwrite notes.
+`save_reading_notes` stores task-wide working notes independently of
+conversation compaction. Supply the latest `expected_revision`, an updated
+task-wide `brief`, open questions, and any new detailed entries. An entry can
+explicitly supersede an active note ID; older entries and snapshots remain
+immutable and recoverable. `reading_id` is optional: an exact `read_documents`
+session ID links the entry to that session and its coverage/progress, while
+`null` creates a task note not tied to a session. Task-note source intervals may
+reference any presented original text from `read_sources` or `read_documents`;
+session-linked intervals must belong to that session/version. Planning and
+authority-only entries may use empty source ranges and saved `material_ids`.
+Session-less notes do not claim session coverage. Concurrent/stale updates fail
+rather than overwrite notes.
 
 The latest brief and note/session references are pinned outside compactable
 history. The conversation summarizer cannot write those records. Analysis and

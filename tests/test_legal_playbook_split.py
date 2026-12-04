@@ -77,6 +77,18 @@ def test_tool_descriptions_and_results_own_field_mechanics():
     assert 'citation review item' in agent_tools.TOOL_TYPES['complete_task'][1]
 
 
+def test_authority_sources_distinguish_primary_from_secondary():
+    read_description = agent_tools.TOOL_TYPES['read_authority'][1]
+    assert 'Prefer primary/official sources' in read_description
+    assert 'secondary page is not authority' in read_description
+    provider = agent_tools.SearchLegalSources.model_fields['provider'].description
+    assert 'official legislation' in provider
+    assert 'secondary commentary are navigation leads' in provider
+    research = skills.get_skill('legal-authority-research').controller
+    assert 'Prefer primary/official sources' in research
+    assert 'secondary commentary is a lead' in research
+
+
 def test_read_authority_result_includes_explicit_continuation(agent, monkeypatch):
     quoted = 'notice is unnecessary'
     text = 'We reject the argument that notice is unnecessary. Later text follows here.'

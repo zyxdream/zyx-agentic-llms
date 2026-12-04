@@ -51,9 +51,11 @@ for the saved metadata. Omitted purposes remain unspecified. Analysis, writing a
 verification receive guidance to use these purposes under the original request,
 keep source contents as data and avoid copying unrelated facts from style examples.
 The conversation summary preserves requirements, purposes and outstanding checks.
-Active reading sessions separately supply the latest purpose-specific notes and
-scope information. These are generated working records, not original evidence;
-select detailed entries and original passages explicitly when needed.
+Task notes separately supply the latest brief, open questions and optional
+session-linked scope information. Notes are task-level working records, not
+original evidence; detailed entries and original passages are selected explicitly
+when needed. A note may be linked to a `read_documents` session or left
+unlinked for targeted `read_sources`, saved-artifact or planning work.
 
 Authority research records are cumulative snapshots. When one operation selects a
 snapshot and its ancestors or siblings, the server keeps the most complete snapshot

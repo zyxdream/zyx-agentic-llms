@@ -120,7 +120,12 @@ def coverage_events(row):
 
 
 def checked_session(ops, uid):
-    session = ops.artifact(uid, kind=SESSION)
+    try:
+        session = ops.artifact(uid, kind=SESSION)
+    except ValueError as exc:
+        raise ValueError(
+            'reading_id must be an exact reading_id returned by read_documents. '
+            'Use null for a task note not tied to a reading session.') from exc
     from backend.util.prepared_retrieval import authorized_artifacts
     available = authorized_artifacts(ops.snapshot, file_ids=[d['file_id'] for d in session['documents']])
     for doc in session['documents']:
@@ -345,19 +350,27 @@ def save_notes(ops, args):
     active = list(previous['entry_ids'])
     staged = []
     for index, update in enumerate(args.entries):
-        session = checked_session(ops, update.reading_id)
-        docs = {(d['file_id'], d['prepared_artifact_id']) for d in session['documents']}
+        if update.reading_id is None:
+            allowed = set(presented)
+        else:
+            session = checked_session(ops, update.reading_id)
+            allowed = {(d['file_id'], d['prepared_artifact_id']) for d in session['documents']}
         for ref in update.source_ranges:
             key = (ref.file_id, ref.prepared_artifact_id)
-            if key not in docs or subtract([ref.model_dump(exclude={'file_id', 'prepared_artifact_id'})], presented.get(key, [])):
-                raise ValueError('Note source ranges must belong to this session/version and have been presented as original text.')
+            if key not in allowed or subtract(
+                    [ref.model_dump(exclude={'file_id', 'prepared_artifact_id'})],
+                    presented.get(key, [])):
+                raise ValueError(
+                    'Note source ranges must be presented original text. Session-linked ranges '
+                    'must belong to that session; task-note ranges may use any presented original '
+                    'text. Use [] for planning or authority-only notes.')
         for uid in update.material_ids:
             ops.material(uid)  # Existing authorization rules apply to external evidence.
         if update.note_id is not None:
             if update.note_id not in active:
                 raise ValueError('Only an active note entry can be superseded.')
             prior = ops.artifact(update.note_id, kind=NOTE)
-            if prior['reading_id'] != update.reading_id:
+            if prior.get('reading_id') != update.reading_id:
                 raise ValueError('A note cannot be moved to another reading purpose.')
             active.remove(update.note_id)
         uid = identity(ops.step.id, f'note:{index}')

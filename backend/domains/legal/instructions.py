@@ -78,8 +78,10 @@ LEGAL_AUTHORITY_RESEARCH_CONTROLLER = (
     'Missing results are not invalidity. For holdings or reasoning, read relevant opinions and '
     'pass passage_artifact_id values to analysis or drafting. Do not treat a single-opinion '
     'miss as case-wide, and do not assume the lead opinion. Attribute user-document claims '
-    'without endorsing them. Link supplied CourtListener URLs and observed official URLs. '
-    'Explain coverage and unresolved findings. Publication adds no authority lookup.'
+    'without endorsing them. Prefer primary/official sources; secondary commentary is a lead, '
+    'not authority, and its status must be disclosed. Link supplied CourtListener URLs and '
+    'observed official URLs. Explain coverage and unresolved findings. Publication adds no '
+    'authority lookup.'
 )
 
 

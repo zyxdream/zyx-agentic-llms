@@ -43,11 +43,102 @@ def note(rid, ref, revision=0, prior=None):
     return {'expected_revision': revision, 'brief': 'Comparison remains qualified; verify the disputed claim.',
             'open_questions': ['Does the independent evidence support the claim?'], 'entries': [
                 {'note_id': prior, 'reading_id': rid, 'text': 'Reviewed the presented source; verification remains open.',
-                 'source_ranges': [ref], 'material_ids': []}]}
+                 'source_ranges': [ref] if ref else [], 'material_ids': []}]}
 
 
 def file_id(row):
     return json.loads(row.data_json)['document_snapshot']['files'][0]['file_id']
+
+
+def read_range(row, monkeypatch, start, end):
+    result = execute(row, monkeypatch, 'read_sources', {
+        'artifact_id': None,
+        'ranges': [{'file_id': file_id(row), 'start': start, 'end': end}],
+        'start': 0, 'end': None})
+    ref = {k: result['references'][0][k]
+           for k in ('file_id', 'prepared_artifact_id', 'start', 'end')}
+    return result, ref
+
+
+def test_task_notes_after_read_sources_without_session(agent, monkeypatch):
+    _, ref = read_range(agent, monkeypatch, 0, 2)
+    result = execute(agent, monkeypatch, 'save_reading_notes', note(None, ref))
+    assert result['revision'] == 1
+    entry = saved(result['entry_ids'][0])
+    assert entry['reading_id'] is None
+    assert entry['source_ranges'] == [ref]
+    assert reading.notes_context(agent)['revision'] == 1
+
+
+def test_task_note_without_ranges_or_materials(agent, monkeypatch):
+    result = execute(agent, monkeypatch, 'save_reading_notes', note(None, None))
+    assert result['revision'] == 1
+    entry = saved(result['entry_ids'][0])
+    assert entry['reading_id'] is None
+    assert entry['source_ranges'] == [] and entry['material_ids'] == []
+
+
+def test_task_note_with_saved_artifact_material(agent, monkeypatch):
+    source, _ = read_range(agent, monkeypatch, 0, 2)
+    args = note(None, None)
+    args['entries'][0]['material_ids'] = [source['artifact_id']]
+    result = execute(agent, monkeypatch, 'save_reading_notes', args)
+    assert result['revision'] == 1
+    assert saved(result['entry_ids'][0])['material_ids'] == [source['artifact_id']]
+
+
+def test_task_note_rejects_unpresented_range(agent, monkeypatch):
+    _, ref = read_range(agent, monkeypatch, 0, 2)
+    result = execute(agent, monkeypatch, 'save_reading_notes',
+                     note(None, {**ref, 'start': 10, 'end': 12}))
+    assert result.get('error')
+    assert 'presented original text' in result['message']
+    assert reading.latest_notes(agent)[0] is None
+
+
+def test_invented_reading_id_gets_clear_error(agent, monkeypatch):
+    result = execute(agent, monkeypatch, 'save_reading_notes',
+                     note('selective-original', None))
+    assert result.get('error')
+    assert 'reading_id' in result['message'] and 'read_documents' in result['message']
+    assert 'file_id' not in result['message']
+
+
+def test_mixed_session_and_task_entries(agent, monkeypatch):
+    first = execute(agent, monkeypatch, 'read_documents', start(file_id(agent)))
+    rid = first['reading_id']
+    session_ref = {k: first['references'][0][k]
+                   for k in ('file_id', 'prepared_artifact_id', 'start', 'end')}
+    session_ref = {**session_ref, 'end': session_ref['start'] + 2}
+    _, task_ref = read_range(agent, monkeypatch, 2, 4)
+    args = {
+        'expected_revision': 0,
+        'brief': 'Mixed session and task notes.',
+        'open_questions': [],
+        'entries': [
+            {'note_id': None, 'reading_id': rid, 'text': 'Session finding.',
+             'source_ranges': [session_ref], 'material_ids': []},
+            {'note_id': None, 'reading_id': None, 'text': 'Task finding.',
+             'source_ranges': [task_ref], 'material_ids': []},
+        ]}
+    result = execute(agent, monkeypatch, 'save_reading_notes', args)
+    assert result['revision'] == 1
+    entries = [saved(uid) for uid in result['entry_ids']]
+    assert [entry['reading_id'] for entry in entries] == [rid, None]
+    session = next(value for uid, value in reading.sessions(agent) if uid == rid)
+    reviewed = reading.report(agent, rid, session)['documents'][0]['llm_recorded_review_ranges']
+    assert {'start': session_ref['start'], 'end': session_ref['end']} in reviewed
+    assert {'start': 2, 'end': 4} not in reviewed
+
+
+def test_task_note_supersession_with_null_reading_id(agent, monkeypatch):
+    first = execute(agent, monkeypatch, 'save_reading_notes', note(None, None))
+    original = copy.deepcopy(saved(first['entry_ids'][0]))
+    updated = execute(agent, monkeypatch, 'save_reading_notes',
+                      note(None, None, 1, first['entry_ids'][0]))
+    assert updated['revision'] == 2
+    assert saved(first['entry_ids'][0]) == original
+    assert saved(updated['entry_ids'][0])['reading_id'] is None
 
 
 def test_presentation_notes_supersession_and_pinned_context(agent, monkeypatch):
