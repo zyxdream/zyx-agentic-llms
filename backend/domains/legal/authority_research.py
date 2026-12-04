@@ -1407,6 +1407,29 @@ def _reading_progress(ops, source, fetched=None, returned=None):
             'first_unreturned_start': first if first < len(body) else None}
 
 
+def _unavailable_message(fetched):
+    """Describe a source retrieval failure without turning it into a legal conclusion."""
+    status = fetched.get('http_status')
+    error = str(fetched.get('error') or '').strip()
+    code = fetched.get('error_code')
+    if code == 'source_blocked' or status in {401, 403}:
+        detail = ('Source access was denied or challenged; do not keep searching phrases in an '
+                  'access-challenge page.')
+    elif status == 404:
+        detail = 'Source URL was not found (HTTP 404). Use a corrected official URL or another source.'
+    elif status == 429:
+        detail = 'Source rate-limited the request (HTTP 429). Try again later or use another source.'
+    elif status is not None:
+        detail = f'Source retrieval failed (HTTP {status}). Use another source or disclose the coverage gap.'
+    elif 'time limit' in error.casefold() or 'timed out' in error.casefold():
+        detail = 'Source retrieval timed out. Use another source or disclose the coverage gap.'
+    elif 'pdf' in error.casefold() or 'readable' in error.casefold() or 'extract' in error.casefold():
+        detail = 'Source text could not be extracted. Use another copy or disclose the coverage gap.'
+    else:
+        detail = 'Source text is unavailable. Use another source or disclose the coverage gap.'
+    return detail + ' A retrieval failure does not establish that the authority is invalid.'
+
+
 def read(ops, args):
     """Read a selected source or opinion, reusing its cached text for later searches and pages.
 
@@ -1529,8 +1552,7 @@ def read(ops, args):
             **reporting('source_unavailable'),
             **opinion_fields(fetched.get('opinion_id'), fetched.get('opinion_type')),
             next_start=None, read_error=fetched.get('error') or 'Source text is unavailable.',
-            message='Source text was not read. Use another relevant readable source or disclose the coverage gap; '
-                    'do not keep searching phrases in an access-challenge page.')
+            message=_unavailable_message(fetched))
     if text_origin != 'saved_text':
         text_origin = 'retrieved'
     if source.get('type') == 'courtlistener' and fetched.get('opinions'):

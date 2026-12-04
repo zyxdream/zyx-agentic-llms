@@ -984,6 +984,35 @@ def test_source_read_errors_and_query_misses_are_saved_observations(ops, monkeyp
     assert missed['match_start'] is None and missed['match_end'] is None
 
 
+@pytest.mark.parametrize('failure,expected,forbidden', [
+    ({'status': 'unavailable', 'error': 'The source returned HTTP 404.',
+      'http_status': 404, 'error_code': 'source_unavailable'},
+     'not found (HTTP 404)', 'access-challenge'),
+    ({'status': 'unavailable', 'error': 'The source returned HTTP 429.',
+      'http_status': 429, 'error_code': 'source_unavailable'},
+     'rate-limited the request (HTTP 429)', 'access-challenge'),
+    ({'status': 'unavailable', 'error': 'Source retrieval exceeded its time limit.',
+      'error_code': 'source_unavailable'},
+     'timed out', 'access-challenge'),
+    ({'status': 'unavailable', 'error': 'The PDF has no readable native text; OCR was not performed.',
+      'error_code': 'source_unavailable'},
+     'could not be extracted', 'access-challenge'),
+    ({'status': 'unavailable', 'error': 'The source returned an access challenge or access-denied page.',
+      'error_code': 'source_blocked'},
+     'access was denied or challenged', None),
+])
+def test_source_unavailable_messages_describe_the_actual_failure(
+        ops, monkeypatch, failure, expected, forbidden):
+    rid, sid = add_web_source(ops, monkeypatch)
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: failure)
+    result = research.read(ops, read_args(rid, sid))
+    assert result['error']
+    assert expected in result['message']
+    if forbidden:
+        assert forbidden not in result['message']
+    assert 'does not establish that the authority is invalid' in result['message']
+
+
 def test_unlocatable_provider_citation_remains_a_lead_without_an_invented_occurrence(ops, monkeypatch):
     monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([case_result(citation='123 US 456')], None))
     result = research.lookup(ops, lookup_args('The wrapped citation 123\nU.S. 456 is in this paragraph.'))
