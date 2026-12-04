@@ -308,6 +308,24 @@ commentary are leads, not authority for a legal proposition; their status must
 be disclosed. The provider path (`courtlistener` or `web`) records retrieval, not
 legal authority status.
 
+Web source identity uses a canonical URL: tracking parameters and fragments are
+ignored, while meaningful query parameters and path case are preserved. The
+original URL remains visible. This prevents `?utm_source=...` variants from
+creating separate source records or read attempts.
+
+`read_authority` is a single-source reader. It does not accept a raw URL or
+automatically try another source. A terminal 404, 401/403, access challenge or
+unreadable-extraction failure allows one attempt per canonical source. A 429 or
+timeout allows two controller-driven attempts: one initial call and one retry.
+After that, repeat calls are suppressed without network access. At most three
+distinct canonical sources are attempted per authority per run. Failure results
+return `retryable`, `retry_suppressed`, `retry_after`, `attempts`,
+`authority_attempts`, `next_action` and available `alternative_source_ids`.
+The controller must choose a listed alternative or add a corrected official
+source through `search_legal_sources`; it must not retry the same URL with
+tracking changes. A retrieval failure does not establish that the authority is
+invalid.
+
 For a CourtListener source, read results also identify the selected opinion's
 `opinion_role` and the case's `case_opinions` list. Phrase-search results include
 `opinion_search.scope='selected_opinion'`: a hit or miss covers that opinion

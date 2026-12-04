@@ -537,6 +537,18 @@ def test_saved_case_links_use_the_cluster_opinion_permalink():
     assert build_caseviewer_href({'type':'case','cluster_id':51}) == 'https://www.courtlistener.com/opinion/51/'
 
 
+def test_canonical_source_url_strips_tracking_and_fragments():
+    assert sources.canonical_source_url(
+        'HTTPS://Example.COM/Path?utm_source=openai&a=1&fbclid=x#page=2'
+    ) == 'https://example.com/Path?a=1'
+    assert sources.canonical_source_url(
+        'https://official.example/rule?edition=2026'
+    ) == 'https://official.example/rule?edition=2026'
+    assert sources.canonical_source_url(
+        'https://official.example/rule?utm_source=openai'
+    ) == 'https://official.example/rule'
+
+
 def test_explicit_pagination_representation_is_used_without_an_extra_request(api):
     queue, seen = api
     html = ('<center><b>365 B.R. 401 (2007)</b></center>'

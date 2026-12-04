@@ -79,9 +79,11 @@ LEGAL_AUTHORITY_RESEARCH_CONTROLLER = (
     'pass passage_artifact_id values to analysis or drafting. Do not treat a single-opinion '
     'miss as case-wide, and do not assume the lead opinion. Attribute user-document claims '
     'without endorsing them. Prefer primary/official sources; secondary commentary is a lead, '
-    'not authority, and its status must be disclosed. Link supplied CourtListener URLs and '
-    'observed official URLs. Explain coverage and unresolved findings. Publication adds no '
-    'authority lookup.'
+    'not authority, and its status must be disclosed. After a terminal source failure, switch '
+    'to another candidate source or search for the official source; do not retry the same URL '
+    'with tracking changes. Disclose the gap when no readable primary/official source remains. '
+    'Link supplied CourtListener URLs and observed official URLs. Explain coverage and unresolved '
+    'findings. Publication adds no authority lookup.'
 )
 
 

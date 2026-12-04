@@ -16,7 +16,7 @@ import os
 import re
 import socket
 import time
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
 import certifi
@@ -29,12 +29,30 @@ PUBLIC_BASE = 'https://www.courtlistener.com'
 TIMEOUT_SECONDS = 20
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 5
+TRACKING_QUERY_KEYS = frozenset({
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+    'gclid', 'fbclid', 'mc_cid', 'mc_eid',
+})
 
 
 class SourceUnavailable(ValueError):
-    def __init__(self, message, *, url=None, http_status=None):
+    def __init__(self, message, *, url=None, http_status=None, retry_after=None):
         super().__init__(message)
-        self.url, self.http_status = url, http_status
+        self.url, self.http_status, self.retry_after = url, http_status, retry_after
+
+
+def canonical_source_url(url):
+    """Normalize a public web URL for source identity, not for retrieval."""
+    if not isinstance(url, str) or not url.strip():
+        return url
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return url
+    query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+             if key.casefold() not in TRACKING_QUERY_KEYS]
+    return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(),
+                       parsed.path or '/', urlencode(query, doseq=True), ''))
 
 
 def _check(callback):
@@ -92,7 +110,11 @@ def _api_json(method, path, *, params=None, data=None, check_execution=None):
         params=params, json=data, timeout=TIMEOUT_SECONDS, allow_redirects=False, stream=True)
     try:
         if response.status_code != 200:
-            raise SourceUnavailable(f'CourtListener returned HTTP {response.status_code}.')
+            raise SourceUnavailable(
+                f'CourtListener returned HTTP {response.status_code}.',
+                http_status=response.status_code,
+                retry_after=response.headers.get('Retry-After')
+                if response.status_code == 429 else None)
         body = _body(response, check_execution, deadline=deadline)
         try:
             payload = json.loads(body)
@@ -413,7 +435,9 @@ def _download(url, check_execution):
                 continue
             if response.status != 200:
                 raise SourceUnavailable(f'The source returned HTTP {response.status}.',
-                                        url=current, http_status=response.status)
+                                        url=current, http_status=response.status,
+                                        retry_after=response.headers.get('Retry-After')
+                                        if response.status == 429 else None)
             body = _body(response, check_execution, deadline=deadline)
             return current, body, response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
         except (urllib3.exceptions.HTTPError, OSError) as exc:
@@ -730,4 +754,5 @@ def fetch_source(source, opinion_id=None, *, check_execution=None):
                 'requested_url': source.get('url'), 'url': getattr(exc, 'url', None) or source.get('url'),
                 'title': source.get('title') or '', 'retrieved_at': _now(), 'error': str(exc),
                 'http_status': status,
+                'retry_after': getattr(exc, 'retry_after', None),
                 'error_code': 'source_blocked' if status in {401, 403} else 'source_unavailable'}

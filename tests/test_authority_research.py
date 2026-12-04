@@ -973,15 +973,109 @@ def test_search_with_no_match_or_match_at_end_returns_unambiguous_positions(ops,
 
 def test_source_read_errors_and_query_misses_are_saved_observations(ops, monkeypatch):
     rid, sid = add_web_source(ops, monkeypatch)
-    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'unavailable', 'error': 'Official page requires JavaScript.'})
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'unavailable', 'error': 'The source returned HTTP 429.', 'http_status': 429, 'error_code': 'source_unavailable'})
     failed = research.read(ops, read_args(rid, sid))
-    assert failed['error'] and 'JavaScript' in failed['read_error']
+    assert failed['error'] and '429' in failed['read_error']
     assert failed['match_start'] is None and failed['match_end'] is None
     monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'read', 'text': 'Some readable source text.'})
     missed = research.read(ops, read_args(failed['research_id'], sid, query='not in this text'))
     assert missed['match_found'] is False and 'passage_artifact_id' not in missed
     assert record(missed['research_id'])['sources'][0]['read_errors']
     assert missed['match_start'] is None and missed['match_end'] is None
+
+
+def authority_web_sources(ops, monkeypatch, urls):
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([case_result()], None))
+    initial = research.lookup(ops, lookup_args('A cited case ' + CITATION))
+    authority_ids = [item['id'] for item in initial['authorities']]
+    rid = initial['research_id']
+    for url in urls:
+        monkeypatch.setattr(sources, 'search_sources', lambda *a, u=url, **kw: {
+            'results': [web_result(u)], 'error': None})
+        result = research.search(ops, SimpleNamespace(
+            research_id=rid, authority_ids=authority_ids,
+            query='Find the official source', provider='web'))
+        rid = result['research_id']
+    data = record(rid)
+    by_url = {sources.canonical_source_url(item.get('url') or ''): item['id']
+              for item in data['sources'] if item.get('url')}
+    return rid, authority_ids, by_url
+
+
+def test_tracking_parameter_variants_share_source_identity(ops, monkeypatch):
+    rid, _, by_url = authority_web_sources(ops, monkeypatch, [
+        'https://official.example/rule?utm_source=openai',
+        'https://official.example/rule'])
+    assert len([item for item in record(rid)['sources'] if item.get('type') == 'web']) == 1
+    assert by_url['https://official.example/rule']
+
+
+def test_terminal_source_failure_lists_alternatives_and_suppresses_retry(ops, monkeypatch):
+    rid, _, by_url = authority_web_sources(ops, monkeypatch, [
+        'https://official.example/a', 'https://official.example/b'])
+    failed_id = by_url['https://official.example/a']
+    alternative_id = by_url['https://official.example/b']
+    calls = []
+
+    def fetch(source, **kwargs):
+        calls.append(source['id'])
+        if source['id'] == failed_id:
+            return {'status': 'unavailable', 'error': 'The source returned HTTP 404.',
+                    'http_status': 404, 'error_code': 'source_unavailable'}
+        return {'status': 'read', 'text': 'Readable alternative.'}
+
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    first = research.read(ops, read_args(rid, failed_id))
+    assert first['attempts'] == 1 and first['retryable'] is False
+    assert alternative_id in first['alternative_source_ids']
+    assert first['next_action'] == 'choose_another_source'
+    second = research.read(ops, read_args(first['research_id'], failed_id))
+    assert second['retry_suppressed'] is True
+    assert calls == [failed_id]
+    corrected = research.read(ops, read_args(first['research_id'], alternative_id))
+    assert corrected['text'] == 'Readable alternative.'
+
+
+def test_retryable_source_failure_allows_one_controller_retry(ops, monkeypatch):
+    rid, _, by_url = authority_web_sources(ops, monkeypatch, ['https://official.example/a'])
+    sid = by_url['https://official.example/a']
+    calls = []
+    failure = {'status': 'unavailable', 'error': 'The source returned HTTP 429.',
+               'http_status': 429, 'error_code': 'source_unavailable', 'retry_after': '7'}
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: calls.append(1) or failure)
+    first = research.read(ops, read_args(rid, sid))
+    assert first['retryable'] is True and first['remaining_attempts'] == 1
+    assert first['retry_after'] == '7' and first['next_action'] == 'retry_same_source'
+    second = research.read(ops, read_args(first['research_id'], sid))
+    assert second['attempts'] == 2 and second['retryable'] is False
+    third = research.read(ops, read_args(second['research_id'], sid))
+    assert third['retry_suppressed'] is True
+    assert len(calls) == 2
+
+
+def test_authority_source_attempt_cap_blocks_fourth_source(ops, monkeypatch):
+    urls = [f'https://official.example/{name}' for name in ('a', 'b', 'c', 'd')]
+    rid, _, by_url = authority_web_sources(ops, monkeypatch, urls)
+    calls = []
+
+    def fetch(source, **kwargs):
+        calls.append(source['id'])
+        return {'status': 'unavailable', 'error': 'The source returned HTTP 404.',
+                'http_status': 404, 'error_code': 'source_unavailable'}
+
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    current = rid
+    for url in urls[:3]:
+        result = research.read(ops, read_args(current, by_url[url]))
+        assert not result.get('retry_suppressed')
+        current = result['research_id']
+    fourth = by_url[urls[3]]
+    result = research.read(ops, read_args(current, fourth))
+    assert result['retry_suppressed'] is True
+    assert result['authority_attempts'] == 3
+    assert result['remaining_authority_attempts'] == 0
+    assert result['next_action'] == 'disclose_gap'
+    assert fourth not in calls
 
 
 @pytest.mark.parametrize('failure,expected,forbidden', [

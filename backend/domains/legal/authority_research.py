@@ -66,6 +66,120 @@ def _source_reference(source):
     return result
 
 
+MAX_AUTHORITY_SOURCE_ATTEMPTS = 3
+MAX_RETRYABLE_SOURCE_ATTEMPTS = 2
+
+
+def _canonical_source_url(url):
+    from backend.domains.legal.authority_sources import canonical_source_url
+    return canonical_source_url(url)
+
+
+def _source_identity(source):
+    if source.get('cluster_id'):
+        return 'courtlistener:' + str(source['cluster_id'])
+    identity = str(source.get('identity_key') or '')
+    if identity.startswith('courtlistener:'):
+        return identity
+    return _canonical_source_url(source.get('url') or identity)
+
+
+def _failure_kind(value):
+    code = value.get('error_code')
+    status = value.get('http_status')
+    error = str(value.get('error') or '').casefold()
+    if code in {'source_blocked', 'authority_attempt_cap'} or status in {401, 403, 404}:
+        return 'terminal'
+    if status == 429 or any(phrase in error for phrase in (
+            'timed out', 'time limit', 'could not be retrieved', 'connection')):
+        return 'retryable'
+    return 'terminal'
+
+
+def _failure_details(value):
+    return {key: value.get(key) for key in (
+        'error_code', 'http_status', 'requested_url', 'url', 'title',
+        'retrieved_at', 'retry_after')}
+
+
+def _attempt_key(source, opinion, error=None):
+    if source.get('cluster_id'):
+        selected = error.get('opinion_id') if error is not None else opinion
+        return ('courtlistener', str(source['cluster_id']), selected)
+    url = ((error or {}).get('requested_url') or (error or {}).get('url')
+           or source.get('url') or source.get('identity_key'))
+    return ('web', _canonical_source_url(url))
+
+
+def _read_errors_for(source, opinion):
+    key = _attempt_key(source, opinion)
+    return [value for value in source.get('read_errors') or []
+            if _attempt_key(source, opinion, value) == key]
+
+
+def _source_has_content(source):
+    return bool(source.get('reads') or source.get('cached_sources')
+                or source.get('cache_artifact_id'))
+
+
+def _source_failed_terminal(source):
+    if _source_has_content(source):
+        return False
+    return any(_failure_kind(value) == 'terminal'
+               for value in source.get('read_errors') or [])
+
+
+def _authority_attempt_keys(record, source):
+    authority_ids = set(source.get('authority_ids') or [])
+    if not authority_ids:
+        return set()
+    keys = set()
+    for item in record.get('sources', []):
+        if not (set(item.get('authority_ids') or []) & authority_ids):
+            continue
+        if item.get('read_errors') or _source_has_content(item):
+            key = _source_identity(item)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def _authority_source_attempts(record, source):
+    return len(_authority_attempt_keys(record, source))
+
+
+def _alternative_sources(record, source, limit):
+    if limit <= 0:
+        return []
+    authority_ids = set(source.get('authority_ids') or [])
+    if not authority_ids:
+        return []
+    candidate_ids = set()
+    for item in record.get('sources', []):
+        if set(item.get('authority_ids') or []) & authority_ids:
+            candidate_ids.add(item.get('id'))
+    for authority in record.get('authorities', []):
+        if authority.get('id') not in authority_ids:
+            continue
+        for candidate in authority.get('candidates') or []:
+            if candidate.get('source_id'):
+                candidate_ids.add(candidate['source_id'])
+    source_key = _source_identity(source)
+    seen, result = set(), []
+    for item in record.get('sources', []):
+        if item.get('id') not in candidate_ids or item.get('id') == source.get('id'):
+            continue
+        key = _source_identity(item)
+        if not key or key == source_key or key in seen or _source_failed_terminal(item):
+            continue
+        seen.add(key)
+        result.append({'source_id': item['id'], 'provider': item.get('provider'),
+                       'title': item.get('title') or item.get('url'), 'url': item.get('url')})
+        if len(result) >= limit:
+            break
+    return result
+
+
 class AttributedQuotation(BaseModel):
     model_config = ConfigDict(extra='forbid')
     unit_id: str = Field(description='Supplied unit containing the first character of quotation_as_written, even when the quotation continues into later units.')
@@ -886,10 +1000,11 @@ def _source(ops, record, incoming, authority_ids):
     value = copy.deepcopy(incoming)
     if value.get('type') == 'courtlistener':
         value['opinions'] = opinion_choices(value.get('opinions'))
-    key = ('courtlistener:' + str(value['cluster_id'])) if value.get('cluster_id') else value.get('url')
+    key = _source_identity(value)
     if not key:
         return None
-    found = next((item for item in record['sources'] if item.get('identity_key') == key), None)
+    found = next((item for item in record['sources']
+                  if _source_identity(item) == key), None)
     if found is None:
         value.update(id=str(uuid.uuid4()), identity_key=key, authority_ids=[], passage_artifact_ids=[])
         if value.get('cluster_id'):
@@ -897,6 +1012,8 @@ def _source(ops, record, incoming, authority_ids):
         record['sources'].append(value)
         found = value
     else:
+        if not found.get('cluster_id'):
+            found['identity_key'] = key
         # Preserve conflicts in observations instead of overwriting old facts.
         fields = ('provider', 'url', 'title', *CASE_IDENTIFICATION_FIELDS, 'publication_metadata')
         observation = {key: copy.deepcopy(value[key]) for key in fields if value.get(key) is not None}
@@ -1197,12 +1314,21 @@ def search(ops, args):
                          **{key: copy.deepcopy(source[key]) for key in (*CASE_IDENTIFICATION_FIELDS, 'title', 'url', 'viewer_url') if key in source}}
             if candidate not in authority['candidates']:
                 authority['candidates'].append(candidate)
-    sources_by_url = {item['url']: item for item in found if item.get('url')}
+    sources_by_url = {}
+    for item in found:
+        if item.get('url'):
+            sources_by_url[item['url']] = item
+            sources_by_url.setdefault(_canonical_source_url(item['url']), item)
+    linked_citations = []
+    for citation in result.get('citations') or []:
+        url = citation.get('url')
+        source = (sources_by_url.get(url)
+                  or sources_by_url.get(_canonical_source_url(url)))
+        if source is not None:
+            linked_citations.append({**citation, 'source_id': source['id']})
     findings = {'generated_summary': result.get('generated_summary') or '',
         'summary_is_source_text': False,
-        'citations': [{**citation, 'source_id': sources_by_url[citation['url']]['id']}
-                      for citation in result.get('citations') or []
-                      if citation.get('url') in sources_by_url],
+        'citations': linked_citations,
         'retrieved_at': result.get('retrieved_at'),
         'limitations': copy.deepcopy(result.get('limitations') or [])}
     record['queries'].append({'provider': args.provider, 'query': args.query,
@@ -1412,7 +1538,10 @@ def _unavailable_message(fetched):
     status = fetched.get('http_status')
     error = str(fetched.get('error') or '').strip()
     code = fetched.get('error_code')
-    if code == 'source_blocked' or status in {401, 403}:
+    if code == 'authority_attempt_cap':
+        detail = ('Three distinct sources have been attempted for this authority. Search for a new '
+                  'source in a new run or disclose the unresolved gap.')
+    elif code == 'source_blocked' or status in {401, 403}:
         detail = ('Source access was denied or challenged; do not keep searching phrases in an '
                   'access-challenge page.')
     elif status == 404:
@@ -1491,6 +1620,44 @@ def read(ops, args):
         return {'read_status': status, 'text_origin': origin,
                 'reading_progress': _reading_progress(ops, source, usable, returned)}
 
+    def unreadable(failure, *, suppressed, uid):
+        attempts = len(_read_errors_for(source, opinion))
+        kind = _failure_kind(failure)
+        retryable = (kind == 'retryable' and not suppressed
+                     and attempts < MAX_RETRYABLE_SOURCE_ATTEMPTS)
+        authority_attempts = _authority_source_attempts(record, source)
+        remaining_authority = max(0, MAX_AUTHORITY_SOURCE_ATTEMPTS - authority_attempts)
+        alternatives = _alternative_sources(record, source, remaining_authority)
+        if source.get('authority_ids') and remaining_authority == 0:
+            next_action = 'disclose_gap'
+        elif retryable:
+            next_action = 'retry_same_source'
+        elif alternatives:
+            next_action = 'choose_another_source'
+        else:
+            next_action = 'search_for_official_source'
+        message = _unavailable_message(failure)
+        if suppressed:
+            message = 'A prior read attempt already established this failure. ' + message
+        details = _failure_details(failure)
+        retry_after = details.pop('retry_after', None)
+        return _observation(uid, record, **match_info, **identity,
+            **details, source_id=source['id'], error=True,
+            **reporting('source_unavailable'),
+            **opinion_fields(failure.get('opinion_id'), failure.get('opinion_type')),
+            next_start=None, read_error=failure.get('error') or 'Source text is unavailable.',
+            retryable=retryable, retry_suppressed=suppressed,
+            retry_after=retry_after,
+            attempts=attempts,
+            remaining_attempts=(max(0, MAX_RETRYABLE_SOURCE_ATTEMPTS - attempts)
+                                if kind == 'retryable' else 0),
+            authority_attempts=authority_attempts,
+            max_authority_source_attempts=MAX_AUTHORITY_SOURCE_ATTEMPTS,
+            remaining_authority_attempts=remaining_authority,
+            next_action=next_action,
+            alternative_source_ids=[item['source_id'] for item in alternatives],
+            alternative_sources=alternatives, message=message)
+
     caches = source.setdefault('cached_sources', [])
     # The requested snapshot owns the cache decision. A chained descendant may
     # have its own pointer, but choosing it here would let an out-of-band change
@@ -1524,6 +1691,20 @@ def read(ops, args):
         cache_id = cache['artifact_id']
         text_origin = 'saved_text'
     else:
+        attempted = _authority_attempt_keys(record, source)
+        current_key = _source_identity(source)
+        if (source.get('authority_ids') and current_key
+                and current_key not in attempted
+                and len(attempted) >= MAX_AUTHORITY_SOURCE_ATTEMPTS):
+            failure = {'status': 'unavailable', 'error': 'Authority source-attempt cap reached.',
+                       'error_code': 'authority_attempt_cap', 'retry_after': None}
+            return unreadable(failure, suppressed=True, uid=parent)
+        prior = _read_errors_for(source, opinion)
+        if prior:
+            limit = (MAX_RETRYABLE_SOURCE_ATTEMPTS
+                     if _failure_kind(prior[-1]) == 'retryable' else 1)
+            if len(prior) >= limit:
+                return unreadable(prior[-1], suppressed=True, uid=parent)
         cache = None
         fetched = authority_sources.fetch_source(source, opinion_id=opinion,
                                                   check_execution=lambda: _check(ops))
@@ -1543,16 +1724,14 @@ def read(ops, args):
     # Recheck cached HTML too; old immutable challenge artifacts remain intact.
     fetched = authority_sources.reject_blocked_source(fetched)
     if fetched.get('status') != 'read' or not isinstance(fetched.get('text'), str):
-        details = {key: fetched.get(key) for key in (
-            'error_code', 'http_status', 'requested_url', 'url', 'title', 'retrieved_at')}
+        details = _failure_details(fetched)
         source.setdefault('read_errors', []).append({**details,
-            'error': fetched.get('error') or 'Source text is unavailable.', 'opinion_id': opinion})
+            'canonical_url': (None if source.get('cluster_id')
+                              else _canonical_source_url(source.get('url') or source.get('identity_key'))),
+            'error': fetched.get('error') or 'Source text is unavailable.',
+            'opinion_id': opinion})
         uid = _persist(ops, record, parent)
-        return _observation(uid, record, **match_info, **identity, **details, source_id=source['id'], error=True,
-            **reporting('source_unavailable'),
-            **opinion_fields(fetched.get('opinion_id'), fetched.get('opinion_type')),
-            next_start=None, read_error=fetched.get('error') or 'Source text is unavailable.',
-            message=_unavailable_message(fetched))
+        return unreadable(fetched, suppressed=False, uid=uid)
     if text_origin != 'saved_text':
         text_origin = 'retrieved'
     if source.get('type') == 'courtlistener' and fetched.get('opinions'):
