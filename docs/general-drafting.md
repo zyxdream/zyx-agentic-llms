@@ -92,6 +92,10 @@ with the analysis or draft artifact. Skill sections are procedure, not evidence;
 they do not replace general or legal guidance and cannot grant tools or
 permissions.
 
+Active controller procedure is separate from `skill_ids`. It is scoped to the
+current run and re-injected after history compaction; it does not enter analysis
+or drafting prompts unless the controller selects that skill for the operation.
+
 ## Factual corrections and requested edits
 
 Follow user-requested revisions, including new facts supplied by the user, without

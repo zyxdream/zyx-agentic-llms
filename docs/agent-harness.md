@@ -240,6 +240,21 @@ prompts receive only the matching `analysis` or `drafting` section. Sections
 never enter the controller instructions, cannot grant tools or permissions and
 are not evidence.
 
+Active controller skills are run-scoped. `agent_context.active_skills` stores
+the task key, skill IDs, titles and load sequences, never procedure bodies. The
+task key covers the run ID and assignment query; a new user turn starts empty,
+and a changed assignment suspends old IDs until they are loaded again.
+Clarification answers stay within the same task. Older payloads without the
+state key reconstruct active IDs from ready `load_skill` steps; failed loads
+are ignored.
+
+When compaction moves a `load_skill` result into the rolling summary, its
+procedure is re-injected as pinned `<active_skill_procedure>` content outside
+the compactable groups. Uncompacted tool results are not duplicated by a pin.
+Summaries retain active IDs and task scope but not procedure bodies. Registry
+drift or disabled legal capability is reported as unavailable instead of
+failing the run. Completion records an empty active set.
+
 The legal controller suffix is a short `LEGAL_DOMAIN_GUIDANCE` banner: frame the
 issue, choose a discovery/audit/reading path, do not treat previews or metadata
 as authority text, distinguish opinion roles, treat a miss as neither invalidity

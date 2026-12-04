@@ -17,6 +17,7 @@ from backend.database import db
 from backend.models import AgentStep, AgentArtifact, ChatThread
 from backend.util import workspace_service as service
 from backend.util import working_draft
+from backend.util import skill_state
 from backend.util.document_preparation import PreparationError
 from backend.util.document_drafts import CONDITION_STRENGTH_GUIDANCE, GENERAL_SOURCE_GUIDANCE
 from backend.util.task_analytics import task_llm_usage_scope, LLM_USAGE_CHAT
@@ -587,6 +588,7 @@ def _publish(row, args, step, verification, review):
     step.state, step.updated_at = ('ready', service.now())
     step.result_json = service.encode({'published': True, 'candidate_id': args.candidate_id, 'output_files': output_files, 'file_verification': verification, 'citation_review': review, 'chat_thread_id': state['chat_thread_id'], 'draft_document_id': state['draft_document_id']})
     step.summary_json = service.encode({'artifact_id': args.candidate_id, 'message': 'Final result published.'})
+    skill_state.clear(row)
     service.stage_publication(row, response, state['draft'], output_files=output_files)
     db.session.commit()
     if saved is not None:
@@ -700,6 +702,9 @@ def advance(self, workflow_id):
                     row.payload_json = service.encode(payload)
                     working_draft.promote(row, step, result)
                 step.result_json, step.state = (service.encode(result), 'ready')
+                if step.name == 'load_skill' and not result.get('error'):
+                    skill_state.activate(
+                        row, result.get('loaded', []), step.sequence)
                 step.summary_json = service.encode({key: value for key, value in result.items() if key in ('artifact_id', 'target', 'kind', 'title', 'error', 'message')})
                 if step.name in ('read_sources', 'read_documents'):
                     from backend.util.document_reading import references

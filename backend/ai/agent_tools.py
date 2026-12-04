@@ -20,7 +20,7 @@ from backend.ai.token_budget import ContextBudgetExceeded, estimate_text_tokens
 from backend.ai import model_settings
 from backend.ai.skills import resolve_skills, skill_catalogue_text, skill_section_text
 from backend.database import db
-from backend.models import AgentArtifact, AgentStep, ChatThread, UploadedFiles, WorkspaceRun
+from backend.models import AgentArtifact, ChatThread, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, MATERIAL_USE_GUIDANCE, draft_word_count
@@ -893,17 +893,8 @@ class Operations:
         return {**value, 'artifact_id': uid}
 
     def _loaded_skill_ids(self):
-        steps = AgentStep.query.filter_by(
-            run_id=self.row.id, kind='tool', name='load_skill', state='ready').all()
-        ids = []
-        for step in steps:
-            try:
-                value = json.loads(step.arguments_json or '{}')
-                value = json.loads(value['raw']) if isinstance(value, dict) and 'raw' in value else value
-                ids.extend(value.get('skill_names') or [])
-            except (TypeError, ValueError, AttributeError):
-                continue
-        return list(dict.fromkeys(ids))
+        from backend.util import skill_state
+        return list(skill_state.active(self.row))
 
     def load_skill(self, args):
         """Return trusted controller procedure for the selected skills."""
