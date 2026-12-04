@@ -22,7 +22,9 @@ def test_skill_registry_lookup_filtering_and_catalogue(isolated_skills):
         controller='Legal controller procedure.')
     skills.register(legal)
     assert [item.id for item in skills.available_skills(legal=True)] == [
-        'general-review', 'legal-core', 'legal-test']
+        'general-review', 'legal-core', 'legal-authority-research',
+        'legal-citation-review', 'legal-quotation-review', 'legal-drafting',
+        'legal-source-referencing', 'legal-test']
     assert [item.id for item in skills.available_skills(legal=False)] == ['general-review']
     assert skills.resolve_skills(['general-review'], legal=False)[0].id == 'general-review'
     with pytest.raises(ValueError, match='Unknown skill'):
@@ -36,18 +38,23 @@ def test_skill_registry_lookup_filtering_and_catalogue(isolated_skills):
     assert 'not evidence' in catalogue
 
 
-def test_legal_core_contains_the_detailed_legal_procedure():
+def test_legal_skills_split_procedure_by_task():
     core = skills.get_skill('legal-core').controller
-    assert 'choose overview for distinct reference variants' in core
-    assert 'choose audit when the user wants every citation occurrence' in core
-    assert 'opinion_id=null' in core
-    assert 'After invalid_opinion_id, retry its choices' in core
-    assert 'set search_remaining_opinions=true' in core
-    assert 'Account for EVERY review_item' in core
-    assert 'When read_authority reports no phrase match' in core
-    assert 'Accept explicit matching pagination' in core
-    assert 'Court metadata does not verify' in core
-    assert 'A search hit locates wording' in core
+    research = skills.get_skill('legal-authority-research').controller
+    audit = skills.get_skill('legal-citation-review').controller
+    quotation = skills.get_skill('legal-quotation-review').controller
+    source = skills.get_skill('legal-source-referencing').controller
+    drafting = skills.get_skill('legal-drafting')
+    assert 'legal-authority-research' in core and 'legal-citation-review' in core
+    assert 'choose overview for distinct reference variants' in research
+    assert 'Missing results are not invalidity' in research
+    assert 'citation_review checklist' in audit
+    assert 'A search hit locates wording' in quotation
+    assert 'Accept explicit matching pagination' in source
+    assert 'Place a pinpoint only when supplied evidence locates' in drafting.drafting
+    for detail in ('opinion_id=null', 'set search_remaining_opinions=true',
+                   'Account for EVERY review_item', 'query=matched_query'):
+        assert detail not in core
     assert core not in agent_tasks.system_instructions()
 
 

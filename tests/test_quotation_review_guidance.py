@@ -4,14 +4,14 @@ import json
 import pytest
 
 from backend import agent_tasks as tasks
-from backend.ai import base
+from backend.ai import base, agent_tools
 from backend.ai.agent_tools import (
     AnalyzeRequest, CitationReviewResult, Complete, GENERAL_ANALYSIS_GUIDANCE, ReadAuthority)
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
 from backend.domains.legal.instructions import (
     COURT_ATTRIBUTION_GUIDANCE, LEGAL_CORE_CONTROLLER, LEGAL_DOMAIN_GUIDANCE,
-    QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE)
+    LEGAL_QUOTATION_REVIEW_CONTROLLER, QUOTATION_REVIEW_GUIDANCE)
 from backend.models import AgentArtifact
 from backend.util import workspace_service as service
 from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, LEGAL_SOURCE_GUIDANCE
@@ -34,9 +34,8 @@ def test_actual_controller_and_auxiliary_requests_receive_appropriate_guidance(
                                  if item.get('role') == 'system' and isinstance(item.get('content'), str))
         assert (LEGAL_DOMAIN_GUIDANCE in instructions) is legal
         assert (QUOTATION_REVIEW_GUIDANCE in instructions) is False
-        assert (SOURCE_NAVIGATION_GUIDANCE in instructions) is False
-        assert (QUOTATION_REVIEW_GUIDANCE in LEGAL_CORE_CONTROLLER) is True
-        assert (SOURCE_NAVIGATION_GUIDANCE in LEGAL_CORE_CONTROLLER) is True
+        assert (QUOTATION_REVIEW_GUIDANCE in LEGAL_CORE_CONTROLLER) is False
+        assert QUOTATION_REVIEW_GUIDANCE in LEGAL_QUOTATION_REVIEW_CONTROLLER
         seen.append('controller')
         return call(tool, arguments)
 
@@ -162,10 +161,10 @@ def test_opinion_identity_guidance_does_not_assume_the_lead_opinion():
         ReadAuthority.model_fields['opinion_id'].description
     assert 'Do not assume the first or lead opinion' in \
         ReadAuthority.model_fields['opinion_id'].description
-    assert 'Use opinion_id, opinion_role and case_opinions' in QUOTATION_REVIEW_GUIDANCE
+    assert 'Use the reader\'s opinion-role and coverage fields' in QUOTATION_REVIEW_GUIDANCE
     assert 'separate opinion' in QUOTATION_REVIEW_GUIDANCE
-    assert 'A miss applies only to the selected opinion' in SOURCE_NAVIGATION_GUIDANCE
-    assert 'Do not assume the first or lead' in SOURCE_NAVIGATION_GUIDANCE
+    assert 'A phrase miss applies only to the selected opinion' in ReadAuthority.model_fields[
+        'opinion_id'].description
 
 
 def test_fallback_guidance_requires_one_bounded_pass_and_coverage_disclosure():
@@ -173,11 +172,12 @@ def test_fallback_guidance_requires_one_bounded_pass_and_coverage_disclosure():
     assert 'one bounded pass' in description
     assert 'opinion_matches' in description
     assert 'query' in description
-    assert 'set search_remaining_opinions=true' in SOURCE_NAVIGATION_GUIDANCE
-    assert 'opinion_search.complete' in SOURCE_NAVIGATION_GUIDANCE
-    assert 'opinion_matches' in QUOTATION_REVIEW_GUIDANCE
-    assert 'opinion_matches is a location index' in QUOTATION_REVIEW_GUIDANCE
-    assert 'other_opinion_ids remain unsearched' in QUOTATION_REVIEW_GUIDANCE
+    assert 'Invalid opinion selection returns choices' in \
+        agent_tools.TOOL_TYPES['read_authority'][1]
+    assert 'opinion_search.complete=false' in agent_tools.TOOL_TYPES['read_authority'][1]
+    assert 'continuation.next_occurrence' in agent_tools.TOOL_TYPES['read_authority'][1]
+    assert 'match index is not supplied passage text' in QUOTATION_REVIEW_GUIDANCE
+    assert 'incomplete opinion coverage' in QUOTATION_REVIEW_GUIDANCE
     assert 'do not report that the case lacks the wording' in QUOTATION_REVIEW_GUIDANCE
 
 
@@ -263,7 +263,7 @@ def test_analysis_receives_opinion_role_and_case_map(agent, monkeypatch):
         assert 'opinion_search' in prompt
         assert 'opinion_matches' in prompt
         assert 'unsearched_opinion_ids' in prompt
-        assert 'opinion_matches is a location index' in kwargs['sys_prompt']
+        assert 'match index is not supplied passage text' in kwargs['sys_prompt']
         calls.append(prompt)
         return 'The passage is from a dissent; majority adoption is unresolved.'
 

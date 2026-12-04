@@ -180,7 +180,7 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
         system = next(x['content'] for x in request['input'] if x.get('role') == 'system')
         assert drafts.GENERAL_SOURCE_GUIDANCE in system
         assert LEGAL_DOMAIN_GUIDANCE in system
-        assert drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill('legal-core').controller
+        assert drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill('legal-source-referencing').controller
         assert drafts.LEGAL_SOURCE_GUIDANCE not in system
         outputs = [json.loads(x['output']) for x in request['input'] if x.get('type') == 'function_call_output']
         assert outputs[-1]['location_note'] == AUTHORITY_LOCATION_NOTE

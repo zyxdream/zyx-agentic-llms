@@ -255,16 +255,28 @@ Summaries retain active IDs and task scope but not procedure bodies. Registry
 drift or disabled legal capability is reported as unavailable instead of
 failing the run. Completion records an empty active set.
 
-The legal controller suffix is a short `LEGAL_DOMAIN_GUIDANCE` banner: frame the
-issue, choose a discovery/audit/reading path, do not treat previews or metadata
-as authority text, distinguish opinion roles, treat a miss as neither invalidity
-nor fabrication, separate attribution from support, disclose coverage, and ask
-when target, scope, evidence standard or review-versus-revise intent is unclear.
-The detailed legal playbook moved to the loadable `legal-core` skill. Legal
-tools remain visible under the stable tool set; the banner requires loading
-`legal-core` before using the legal domain tools, allows shared reading and
-search tools first, and states that visible legal tools do not make the task
-legal.
+The legal controller suffix is a short `LEGAL_DOMAIN_GUIDANCE` recognition
+banner: identify authority discovery, citation audit, quotation or attribution
+review, source/pinpoint verification, or legal drafting. It requires loading
+`legal-core` before legal domain tools, allows shared reading and search tools
+first, and states that visible legal tools do not make the task legal.
+
+Controller procedure is split by task:
+
+| Skill | Controller procedure |
+| --- | --- |
+| `legal-core` | Issue framing, routing, attribution versus support, coverage and uncertainty. |
+| `legal-authority-research` | Overview/audit workflow, snapshot extension, source reading, URL linking and coverage. |
+| `legal-citation-review` | Audit review-item judgment and completion workflow. |
+| `legal-quotation-review` | Quotation fidelity, brackets and ellipses, speaker and opinion roles. |
+| `legal-drafting` | Document-type posture, citation placement, attribution and coverage in legal writing. |
+| `legal-source-referencing` | Source locations, reporter pinpoints and page-evidence judgment. |
+
+Tool descriptions, schemas and results own exact mechanics: `lookup_authorities`
+modes and scope, `read_authority` opinion selection, fallback, continuation and
+result fields, and `complete_task` citation-review accounting and validation.
+Skills retain judgment and problem recognition; they do not repeat tool fields.
+`legal-core` routes to focused skills but is not a mandatory sequence.
 
 `read_authority` separates passage delivery from phrase search. `read_status`
 reports `passage_returned`, `no_phrase_match`, `end_of_source`,
@@ -300,9 +312,9 @@ described once in the controller's source-navigation guidance; tool results
 report the search outcome without repeating those instructions.
 
 Legal controller and analysis prompts distinguish locating wording
-from assessing a quotation. Controller procedure for this is in `legal-core`;
-the legal analysis addendum carries the same rules for `analyze_material`.
-Preserve the quotation separately from search
+from assessing a quotation. Controller procedure is in
+`legal-quotation-review`; the legal analysis addendum carries the same judgment
+for `analyze_material`. Preserve the quotation separately from search
 expressions, compare it with the actual authority passage and surrounding
 context, and assess material wording, omissions, speaker and whether the
 opinion adopts or rejects the proposition. Treat bracketed text as an edit,

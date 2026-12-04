@@ -95,6 +95,14 @@ permissions.
 Active controller procedure is separate from `skill_ids`. It is scoped to the
 current run and re-injected after history compaction; it does not enter analysis
 or drafting prompts unless the controller selects that skill for the operation.
+Legal controller procedure is split by task: `legal-core` frames and routes,
+`legal-authority-research` covers discovery and source reading,
+`legal-citation-review` covers audit judgment, `legal-quotation-review` covers
+quotation fidelity, `legal-source-referencing` covers pinpoints and page
+evidence, and `legal-drafting` adds document procedure. The legal domain
+addenda remain `LEGAL_ANALYSIS_GUIDANCE` and `LEGAL_DRAFT_INSTRUCTIONS`; the
+`legal-drafting.drafting` fragment only adds procedure not already present
+there.
 
 ## Factual corrections and requested edits
 

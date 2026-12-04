@@ -1740,13 +1740,22 @@ def read(ops, args):
     match_info.update(published_pages.for_passage(
         fetched, lo, hi, match_info['match_start'], match_info['match_end']))
     delivery = reporting('passage_returned', (lo, hi))
+    next_start = hi if hi < len(body) else None
+    continuation = {
+        'next_occurrence': ({'query': match_info['matched_query'], 'alternative_queries': [],
+                             'start': match_info['match_end']}
+                            if match_info.get('matched_query') and match_info.get('match_end') is not None
+                            else None),
+        'next_chunk': ({'query': None, 'alternative_queries': [], 'start': next_start}
+                       if next_start is not None else None),
+    }
     passage = {'kind': SOURCE_KIND, 'role': 'passage', 'source_id': source['id'], **match_info,
         **delivery, 'text_sha256': hashlib.sha256(body.encode('utf-8')).hexdigest(),
         'research_id': parent,
         'source_artifact_id': cache_id, 'text': body[lo:hi], 'url': fetched.get('url') or source.get('url'),
         **identity,
         'title': fetched.get('title') or source.get('title'), 'start': lo, 'end': hi,
-        'total_characters': len(body), 'next_start': hi if hi < len(body) else None,
+        'total_characters': len(body), 'next_start': next_start, 'continuation': continuation,
         'locations': _passage_locations(fetched.get('blocks') or [], lo, hi),
         'location_note': authority_sources.page_location_note(fetched, AUTHORITY_LOCATION_NOTE,
             requested=getattr(args, 'resolve_page_metadata', False)),
@@ -1782,6 +1791,7 @@ def read(ops, args):
         source_artifact_id=passage['source_artifact_id'],
         **{key: passage[key] for key in ('publication_source', 'pagination_resolution') if key in passage},
         text=passage['text'], start=lo, end=hi, next_start=passage['next_start'],
+        continuation=passage['continuation'],
         url=passage['url'],
         total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],
         opinion_id=passage['opinion_id'],

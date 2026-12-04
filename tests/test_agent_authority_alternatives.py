@@ -267,19 +267,14 @@ def test_all_alternative_searches_respect_the_supplied_start(ops, monkeypatch):
 
 
 def test_controller_guidance_explains_recovery_and_both_continuation_options():
-    from backend.domains.legal.instructions import SOURCE_NAVIGATION_GUIDANCE
     from backend.ai import skills
     core = skills.get_skill('legal-core').controller
-    assert SOURCE_NAVIGATION_GUIDANCE in core
-    guidance = ' '.join(SOURCE_NAVIGATION_GUIDANCE.split())
-    for term in ('shorter, unchanged fragments', 'selected source and starting offset',
-                 'Based on the unresolved question', 'read source text directly',
-                 'wording or a claim is absent or fabricated', 'original_query_found', 'matched_query',
-                 'query=matched_query', 'alternative_queries=[]', 'start=match_end',
-                 'query=null', 'start=next_start'):
-        assert term in guidance
-    assert core.count('When read_authority reports no phrase match') == 1
-    assert SOURCE_NAVIGATION_GUIDANCE not in agent_tasks.system_instructions()
     description = agent_tools.TOOL_TYPES['read_authority'][1]
+    for term in ('Tries query then alternatives', 'matched_query', 'match_start/match_end',
+                 'continuation.next_occurrence', 'continuation.next_chunk',
+                 'original_query_found', 'one passage'):
+        assert term in description
+    assert 'query=matched_query' not in core
+    assert 'start=next_start' not in core
+    assert 'a phrase miss covers only the selected opinion' in description
     assert 'match_found=True can mean an alternative matched' in description
-    assert 'original_query_found' in description and 'one passage' in description

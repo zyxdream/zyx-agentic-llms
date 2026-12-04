@@ -126,7 +126,7 @@ def test_page_locations_survive_reload_and_reach_creation_revision_and_controlle
         system = next(item['content'] for item in request['input'] if item.get('role') == 'system')
         assert drafts.GENERAL_SOURCE_GUIDANCE in system
         assert LEGAL_DOMAIN_GUIDANCE in system
-        assert drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill('legal-core').controller
+        assert drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill('legal-source-referencing').controller
         assert drafts.LEGAL_SOURCE_GUIDANCE not in system
         assert 'Before publishing, compare findings' in system
         outputs = [json.loads(item['output']) for item in request['input']

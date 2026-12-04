@@ -89,12 +89,11 @@ def test_controller_dispatches_explicit_lookup_mode_and_unchanged_source_range(a
 def test_controller_describes_scope_modes_without_automatic_verification():
     system = agent_tasks.system_instructions()
     core = skills.get_skill('legal-core').controller
-    assert 'choose overview for distinct reference variants' in core
-    assert 'choose audit when the user wants every citation occurrence' in core
-    assert 'lookup does not silently sample or select passages' in core
-    assert 'Discovery mode does not automatically add source reading' in core
-    assert 'a miss in one opinion does not establish a case-wide miss' in core
-    assert 'set search_remaining_opinions=true' in core
+    research = skills.get_skill('legal-authority-research').controller
+    assert 'choose overview for distinct reference variants' in research
+    assert 'audit for every occurrence' in research
+    assert 'Discovery does not read opinions or verify support' in research
+    assert 'Do not treat a single-opinion miss as case-wide' in research
     assert 'keep a brief internal plan' in system
     assert 'request_user_input only when ambiguity would materially change the plan or result' in system
     assert 'A review, check, analyze or critique request is read-only' in system
@@ -102,13 +101,14 @@ def test_controller_describes_scope_modes_without_automatic_verification():
     assert document_drafts.GENERAL_SOURCE_GUIDANCE in system
     # Legal policy is late-loaded: the controller suffix is only the banner.
     assert document_drafts.LEGAL_SOURCE_GUIDANCE not in system
-    assert 'load legal-core' in system
+    assert 'Load legal-core' in system
     assert 'Legal tools being visible does not make the task legal' in system
-    for phrase in ('frame the issue', 'Search previews', 'opinion roles', 'A miss is not',
-                   'attribut', 'Disclose incomplete coverage', 'hallucinations',
-                   'review-versus-revise'):
-        assert phrase in system
-    assert document_drafts.LEGAL_SOURCE_GUIDANCE in core
+    for phrase in ('Frame the issue', 'A miss is not invalidity',
+                   'Distinguish what a document attributes', 'Disclose incomplete coverage',
+                   'hallucinations', 'review-versus-revise intent'):
+        assert phrase in core
+    assert document_drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill(
+        'legal-source-referencing').controller
     definition = next(item for item in agent_tools.definitions() if item['name'] == 'request_user_input')
     assert 'materially change the plan or result' in definition['description']
 
