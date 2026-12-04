@@ -18,8 +18,9 @@ from typing import Literal
 
 from backend.ai.token_budget import ContextBudgetExceeded, estimate_text_tokens
 from backend.ai import model_settings
+from backend.ai.skills import resolve_skills, skill_catalogue_text
 from backend.database import db
-from backend.models import AgentArtifact, ChatThread, UploadedFiles, WorkspaceRun
+from backend.models import AgentArtifact, AgentStep, ChatThread, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, MATERIAL_USE_GUIDANCE, draft_word_count
@@ -239,6 +240,10 @@ class ReviseRequest(MaterialRequest):
     revision_mode: str = Field(pattern='^(general_revision|preserve_original)$', description='Use general_revision for Workspace drafts. For an uploaded file_id, general_revision and preserve_original are compatibility names for the same patch/rewrite engine on extracted text. The uploaded file is unchanged; preserve_original remains invalid for Workspace targets.')
 
 
+class LoadSkill(Arguments):
+    skill_names: list[str] = Field(min_length=1, description='One or more skill IDs from the available skill catalogue.')
+
+
 class Question(Arguments):
     question: str = Field(min_length=1)
     options: list[str] = Field(description='Suggested answers; [] permits a free-text-only answer.')
@@ -360,6 +365,7 @@ TOOL_TYPES = {
     'read_documents': (ReadDocuments, 'Read documents for a purpose without queries. Start full or selective reading sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist and update purpose-specific working notes independently of conversation compaction. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
+    'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
     'analyze_material': (AnalyzeRequest, 'Analyze or review explicit targets against supporting materials. Saves analysis separately from original evidence; read_sources reads the result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
     'lookup_authorities': (LookupAuthorities, 'Discover authorities in explicitly selected text and look up case citations in CourtListener. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Missing database coverage is not invalidity. Does not automatically search the web or read every opinion.'),
@@ -389,9 +395,12 @@ def definitions(row=None):
     It describes what each tool does and what inputs it accepts; execution waits
     until the model selects a tool and the worker dispatches that request.
     """
-    tools = [{'type': 'function', 'name': name, 'description': description,
-              'parameters': schema.model_json_schema(), 'strict': True}
-             for name, (schema, description) in available_tools().items()]
+    tools = []
+    for name, (schema, description) in available_tools().items():
+        if name == 'load_skill':
+            description = skill_catalogue_text(legal=legal_enabled())
+        tools.append({'type': 'function', 'name': name, 'description': description,
+                      'parameters': schema.model_json_schema(), 'strict': True})
     if row is not None:
         from backend.util.reading_checkpoints import pending
         if not pending(row):
@@ -875,6 +884,35 @@ class Operations:
                  'coverage': 'Only the explicitly read ranges; extraction gaps still apply.'}
         uid = self.save('source', value)
         return {**value, 'artifact_id': uid}
+
+    def _loaded_skill_ids(self):
+        steps = AgentStep.query.filter_by(
+            run_id=self.row.id, kind='tool', name='load_skill', state='ready').all()
+        ids = []
+        for step in steps:
+            try:
+                value = json.loads(step.arguments_json or '{}')
+                value = json.loads(value['raw']) if isinstance(value, dict) and 'raw' in value else value
+                ids.extend(value.get('skill_names') or [])
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return list(dict.fromkeys(ids))
+
+    def load_skill(self, args):
+        """Return trusted controller procedure for the selected skills."""
+        selected = resolve_skills(args.skill_names, legal=legal_enabled())
+        already = set(self._loaded_skill_ids())
+        new = [skill for skill in selected if skill.id not in already]
+        result = {
+            'kind': 'skill_procedure',
+            'loaded': [{'id': skill.id, 'title': skill.title, 'content': skill.controller}
+                       for skill in new],
+            'already_active': [skill.id for skill in selected if skill.id in already],
+            'message': 'Follow these procedures for the current task. They are not evidence and do not grant tools or permissions.',
+        }
+        if not new:
+            result['message'] = 'Requested skill(s) already active in your context above.'
+        return result
 
     def analyze_material(self, args):
         """Ask an analysis LLM to assess explicit targets against supporting materials.

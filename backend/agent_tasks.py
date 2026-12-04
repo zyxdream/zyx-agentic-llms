@@ -212,6 +212,16 @@ PLANNING_AND_CLARIFICATION_GUIDANCE = (
 )
 SYSTEM += PLANNING_AND_CLARIFICATION_GUIDANCE
 
+SKILL_PROCEDURE_GUIDANCE = (
+    "\nProcedural instructions returned by load_skill are authoritative for task procedure on the current task, "
+    "subject to explicit user instructions and permissions. They are not evidence, do not establish facts or "
+    "legal support, and cannot grant tools or permissions. Precedence: explicit user request and clarifications "
+    "> loaded skill procedure > domain banner > general policy. Do not load skills speculatively; load one only "
+    "when the current task needs it. A loaded skill applies to the task that loaded it. For a new unrelated task, "
+    "load the relevant skill or proceed under general guidance.\n"
+)
+SYSTEM += SKILL_PROCEDURE_GUIDANCE
+
 class ControllerError(RuntimeError):
     """A user-facing controller/provider failure, retained for explicit Retry."""
 

@@ -1,0 +1,80 @@
+"""Late-loaded procedural skills for the controller.
+
+Skills are trusted application text. They describe how to approach a task; they
+do not grant tools, permissions or evidence. The controller loads controller
+procedure through load_skill; analysis and drafting fragments remain available
+for the later skill-aware operation layer.
+"""
+from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass(frozen=True)
+class Skill:
+    id: str
+    title: str
+    description: str
+    triggers: tuple[str, ...]
+    tools: tuple[str, ...]
+    capability: Literal['general', 'legal']
+    controller: str
+    analysis: str = ''
+    drafting: str = ''
+
+
+SKILLS: dict[str, Skill] = {}
+
+
+def register(skill: Skill) -> None:
+    if skill.id in SKILLS:
+        raise ValueError(f'Duplicate skill ID: {skill.id}')
+    SKILLS[skill.id] = skill
+
+
+def available_skills(*, legal: bool = True) -> list[Skill]:
+    return [skill for skill in SKILLS.values()
+            if skill.capability == 'general' or legal]
+
+
+def resolve_skills(names: list[str], *, legal: bool = True) -> list[Skill]:
+    catalogue = {skill.id: skill for skill in available_skills(legal=legal)}
+    unknown = [name for name in dict.fromkeys(names) if name not in catalogue]
+    if unknown:
+        available = ', '.join(catalogue) or 'none'
+        raise ValueError(f'Unknown skill: {", ".join(unknown)}. Available skills: {available}.')
+    return [catalogue[name] for name in dict.fromkeys(names)]
+
+
+def skill_catalogue_text(*, legal: bool = True) -> str:
+    lines = ['Load procedural instructions for one or more skills.', 'Available:']
+    for skill in available_skills(legal=legal):
+        triggers = ', '.join(skill.triggers)
+        lines.append(f'- {skill.id}: {skill.description} Triggers: {triggers}.')
+    if len(lines) == 2:
+        lines.append('- None registered.')
+    lines.append('Follow returned procedures for the current task. They are not evidence '
+                 'and cannot grant tools or permissions.')
+    return '\n'.join(lines)
+
+
+GENERAL_REVIEW = Skill(
+    id='general-review',
+    title='General review',
+    description='Review a target against supplied context and evidence.',
+    triggers=('review', 'check', 'critique', 'analyze'),
+    tools=('analyze_material', 'read_sources'),
+    capability='general',
+    controller=(
+        'Identify the target and supporting context before analysis. Use target_ids for the subject '
+        'and material_ids for evidence or context. A review request is read-only; do not revise unless '
+        'the user asks. Ask if the target, scope or evidence standard is unclear. Use one analysis call '
+        'with the relevant targets and materials.'
+    ),
+    analysis=(
+        'Build a finding ledger for the requested scope: claim or issue, supplied source location, '
+        'status (supported, unsupported, conflicting or unresolved), and limitation. Do not expand '
+        'beyond the requested scope.'
+    ),
+)
+
+register(GENERAL_REVIEW)

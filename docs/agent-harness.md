@@ -186,6 +186,7 @@ new range-boundary validation or whole-request coverage enforcement.
 | Reading | `read_documents` | Full/selective reading sessions, stable per-file pages and explicit progress without search queries |
 | Reading | `save_reading_notes` | Immutable purpose-specific notes revisions and source-linked detailed entries |
 | Reading | `confirm_reading_notes_current` | Review decision without changing notes; advertised only for a pending pre-compaction checkpoint |
+| Skills | `load_skill` | Late-loads trusted controller procedure for one or more skills; not evidence and no permissions |
 | Context | `web_search` | Generated search summary plus observed links (not full page text) |
 | Research | `lookup_authorities` | Citation discovery, CourtListener lookup, coverage and conflicts |
 | Research | `search_legal_sources` | CourtListener or web search added to one research record |
@@ -219,6 +220,17 @@ user only says “review,” the controller performs the review and stops.
 The controller infers `domain` from the assignment and supplied files: legal
 for legal writing, authority research, citations, quotations or legal review;
 general otherwise. Legal guidance is appended only for the legal domain.
+
+### Skills
+
+`load_skill` late-loads trusted controller procedure for one or more skill IDs.
+The tool description carries the available catalogue. Skills are procedure, not
+evidence, and cannot grant tools or permissions. Unknown skills are rejected;
+already-loaded skills return a short active stub. Precedence is explicit user
+request and clarifications > loaded skill procedure > domain banner > general
+policy. Legal skills are omitted from the catalogue when legal is disabled.
+Analysis and drafting skill fragments are selected separately with `skill_ids`
+in later skill-aware calls.
 
 `read_authority` separates passage delivery from phrase search. `read_status`
 reports `passage_returned`, `no_phrase_match`, `end_of_source`,
