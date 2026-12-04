@@ -40,7 +40,7 @@ def test_analysis_contract_separates_targets_materials_and_domain():
     tools = {item['name']: item for item in agent_tools.definitions()}
     assert 'verify_draft' not in tools
     schema = tools['analyze_material']['parameters']
-    assert {'target_ids', 'material_ids', 'material_uses', 'domain'} <= set(schema['required'])
+    assert {'target_ids', 'material_ids', 'material_uses', 'domain', 'skill_ids'} <= set(schema['required'])
     assert 'target_ids' not in tools['create_draft']['parameters']['properties']
     assert 'target_ids' not in tools['revise_draft']['parameters']['properties']
     assert 'domain' in tools['create_draft']['parameters']['required']

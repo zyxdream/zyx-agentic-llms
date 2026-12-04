@@ -77,6 +77,21 @@ does not redo completed research or discard an existing draft. A later successfu
 `revise_draft` may apply focused replacements; it need not regenerate the whole
 document. The saved operation records `editing_method` and replacement count.
 
+## Skill fragments
+
+`analyze_material`, `create_draft` and `revise_draft` accept `skill_ids` from the
+`load_skill` catalogue. Selected drafting sections append after the base drafting
+instructions and, for legal work, after the legal drafting addendum. General
+source guidance remains present. Analysis sections append after the general
+analysis and any legal analysis addendum.
+
+An empty `skill_ids` list leaves the operation prompts unchanged. Unknown IDs and
+legal skills under disabled legal capability are rejected before the provider is
+called. Duplicate IDs render once, in requested order. The applied IDs are saved
+with the analysis or draft artifact. Skill sections are procedure, not evidence;
+they do not replace general or legal guidance and cannot grant tools or
+permissions.
+
 ## Factual corrections and requested edits
 
 Follow user-requested revisions, including new facts supplied by the user, without

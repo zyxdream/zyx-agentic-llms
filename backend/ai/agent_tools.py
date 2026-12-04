@@ -18,7 +18,7 @@ from typing import Literal
 
 from backend.ai.token_budget import ContextBudgetExceeded, estimate_text_tokens
 from backend.ai import model_settings
-from backend.ai.skills import resolve_skills, skill_catalogue_text
+from backend.ai.skills import resolve_skills, skill_catalogue_text, skill_section_text
 from backend.database import db
 from backend.models import AgentArtifact, AgentStep, ChatThread, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
@@ -207,6 +207,10 @@ class MaterialRequest(Arguments):
     domain: Literal['general', 'legal'] = Field(description=(
         'Infer from the assignment and supplied files: legal for legal writing, authority research, citations, '
         'quotations or legal review; general for other documents, plans, answers, spreadsheets or code.'))
+    skill_ids: list[str] = Field(description=(
+        'Zero or more skill IDs from the load_skill catalogue whose analysis or drafting procedure should '
+        'apply to this operation. [] uses general and domain guidance only. Skills add procedure, not evidence; '
+        'they do not grant tools or permissions.'))
 
     @model_validator(mode='after')
     def normalize_material_uses(self):
@@ -467,6 +471,8 @@ def arguments(name, value):
             value = {**value, 'domain': 'legal' if legal_enabled() else 'general'}
         if isinstance(value, dict) and 'material_uses' not in value:
             value = {**value, 'material_uses': []}
+        if isinstance(value, dict) and 'skill_ids' not in value:
+            value = {**value, 'skill_ids': []}
     if name == 'analyze_material' and isinstance(value, dict) and 'target_ids' not in value:
         value = {**value, 'target_ids': []}
     return TOOL_TYPES[name][0].model_validate(value)
@@ -925,6 +931,7 @@ class Operations:
         from backend.util import conversation_context
         if args.domain == 'legal' and not legal_enabled():
             raise ValueError('Legal analysis is disabled')
+        selected_skills = resolve_skills(args.skill_ids, legal=legal_enabled())
         targets, target_uses, target_resolution = self.selected_targets(args)
         materials, material_uses, resolution = self.selected_materials(args)
         target_ids = {item['artifact_id'] for item in targets}
@@ -946,7 +953,8 @@ class Operations:
                 + '\nSupporting materials (source evidence and prior generated work are labeled):\n' + service.encode(materials),
                 model=analysis['model'], reasoning_effort=analysis['effort'],
                 sys_prompt=GENERAL_ANALYSIS_GUIDANCE + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE
-                    + (LEGAL_ANALYSIS_GUIDANCE if args.domain == 'legal' else ''))
+                    + (LEGAL_ANALYSIS_GUIDANCE if args.domain == 'legal' else '')
+                    + skill_section_text(selected_skills, 'analysis'))
         except ContextBudgetExceeded as exc:
             raise self.budget_error(exc, [*targets, *materials],
                 {**resolution, 'target_resolution': target_resolution}, 'analysis') from exc
@@ -960,6 +968,7 @@ class Operations:
             'material_ids': args.material_ids,
             'resolved_material_ids': [item['artifact_id'] for item in materials],
             'material_uses': material_uses, 'material_resolution': resolution,
+            'skill_ids': [skill.id for skill in selected_skills],
             'domain': args.domain})
         observation = {'artifact_id': uid, 'kind': 'analysis', 'characters': len(result),
             'target_ids': args.target_ids, 'message': 'Read the saved findings with read_sources.'}
@@ -981,6 +990,7 @@ class Operations:
 
         if args.domain == 'legal' and not legal_enabled():
             raise ValueError('Legal drafting is disabled')
+        selected_skills = resolve_skills(args.skill_ids, legal=legal_enabled())
         base = working_draft.edit_target(self.row, None if create else args.target, create=create)
         if not create:
             args = args.model_copy(update={'target': base})
@@ -1027,7 +1037,8 @@ class Operations:
             written = document_drafts.write_document(assignment=self.data['query'], instructions=instructions,
                 conversation=self.context['conversation'], materials=materials, target=target,
                 answers=clarifications(self.row, self.step.sequence), model=writer['model'],
-                reasoning_effort=writer['effort'], domain=args.domain)
+                reasoning_effort=writer['effort'], domain=args.domain,
+                skill_fragments=skill_section_text(selected_skills, 'drafting'))
         except ContextBudgetExceeded as exc:
             raise self.budget_error(exc, materials, resolution, 'drafting') from exc
         settings = copy.deepcopy((target or {}).get('export_settings') or {})
@@ -1075,6 +1086,7 @@ class Operations:
             'validated_cases': self.state.get('validated_cases', {}), 'material_ids': args.material_ids,
             'resolved_material_ids': [item['artifact_id'] for item in materials],
             'material_uses': material_uses, 'material_resolution': resolution, 'domain': args.domain,
+            'skill_ids': [skill.id for skill in selected_skills],
             'generation_notes': 'Markdown document candidate saved.', 'editing_method': editing_method,
             'revision_target': None if create else args.target, 'references': references,
             'operations': operations, 'rejected_operations': []}, artifact_id=uid)

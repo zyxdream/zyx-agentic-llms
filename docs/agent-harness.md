@@ -229,8 +229,16 @@ evidence, and cannot grant tools or permissions. Unknown skills are rejected;
 already-loaded skills return a short active stub. Precedence is explicit user
 request and clarifications > loaded skill procedure > domain banner > general
 policy. Legal skills are omitted from the catalogue when legal is disabled.
-Analysis and drafting skill fragments are selected separately with `skill_ids`
-in later skill-aware calls.
+
+`analyze_material`, `create_draft` and `revise_draft` accept `skill_ids`.
+Selected analysis fragments append after the general analysis and legal
+addendum; selected drafting fragments append after the base and legal drafting
+instructions. Empty `skill_ids` leaves those prompts unchanged, and applied
+IDs are saved with the operation artifact. Skill selection is separate from
+`load_skill`: the tool result carries controller procedure, while operation
+prompts receive only the matching `analysis` or `drafting` section. Sections
+never enter the controller instructions, cannot grant tools or permissions and
+are not evidence.
 
 The legal controller suffix is a short `LEGAL_DOMAIN_GUIDANCE` banner: frame the
 issue, choose a discovery/audit/reading path, do not treat previews or metadata

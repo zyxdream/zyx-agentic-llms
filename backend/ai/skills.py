@@ -2,11 +2,13 @@
 
 Skills are trusted application text. They describe how to approach a task; they
 do not grant tools, permissions or evidence. The controller loads controller
-procedure through load_skill; analysis and drafting fragments remain available
-for the later skill-aware operation layer.
+procedure through load_skill; analysis and drafting fragments are appended to
+those operation prompts when the controller selects skill IDs.
 """
 from dataclasses import dataclass
 from typing import Literal
+
+SkillSection = Literal['analysis', 'drafting']
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,13 @@ def get_skill(name: str, *, legal: bool = True) -> Skill:
             return skill
     available = ', '.join(skill.id for skill in available_skills(legal=legal)) or 'none'
     raise ValueError(f'Unknown skill: {name}. Available skills: {available}.')
+
+
+def skill_section_text(skills: list[Skill], section: SkillSection) -> str:
+    """Render selected skill sections in order, skipping empty sections."""
+    fragments = [getattr(skill, section).strip() for skill in skills]
+    text = '\n'.join(fragment for fragment in fragments if fragment)
+    return ('\n' + text) if text else ''
 
 
 def skill_catalogue_text(*, legal: bool = True) -> str:

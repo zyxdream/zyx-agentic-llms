@@ -239,7 +239,7 @@ def draft_word_count(draft):
 
 
 def write_document(*, assignment, instructions, conversation, materials, target, answers, model,
-                   reasoning_effort, domain='legal'):
+                   reasoning_effort, domain='legal', skill_fragments=''):
     """Send the assignment, context, instructions and selected evidence to the writer LLM.
 
     Workspace revisions return patches or a rewrite inside this same call.
@@ -259,7 +259,7 @@ def write_document(*, assignment, instructions, conversation, materials, target,
     editing_instructions = REVISION_INSTRUCTIONS if workspace_revision else 'Write or revise the requested document as complete Markdown. '
     domain_instructions = LEGAL_DRAFT_INSTRUCTIONS if domain == 'legal' else ''
     result = chat_completion_parse(prompt, schema, model=model, reasoning_effort=reasoning_effort,
-        sys_prompt=editing_instructions + BASE_DRAFT_INSTRUCTIONS + domain_instructions,
+        sys_prompt=editing_instructions + BASE_DRAFT_INSTRUCTIONS + domain_instructions + skill_fragments,
         raise_on_incomplete=True)
     if result is None:
         raise ValueError('The drafting provider did not produce a document.')
