@@ -10,7 +10,7 @@ from backend import agent_tasks as tasks
 from backend.ai import base
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources, citation_review as review
-from backend.domains.legal.instructions import SYSTEM
+from backend.domains.legal.instructions import LEGAL_CORE_CONTROLLER
 from backend.models import AgentArtifact
 from backend.util import document_drafts as drafts, workspace_service as service
 from tests.test_agent_controller import agent, operation, last_result, state
@@ -110,7 +110,7 @@ def test_shared_guidance_and_saved_location_note_reach_material_operations(agent
     assert db.session.get(AgentArtifact,uid).content_json == original
     assert drafts.GENERAL_SOURCE_GUIDANCE in tasks.SYSTEM
     assert drafts.LEGAL_SOURCE_GUIDANCE not in tasks.SYSTEM
-    assert 'A supported content finding may be assessed while' in SYSTEM
+    assert 'A supported content finding may be assessed while' in LEGAL_CORE_CONTROLLER
 
 
 def test_unverified_page_does_not_prevent_publication_of_supported_content_finding(agent, monkeypatch):

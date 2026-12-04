@@ -6,7 +6,7 @@ import pytest
 from backend.workspace import state as everything
 from backend import agent_tasks
 from backend.workspace.state import finalize_llm_response_for_display as real_finalizer
-from backend.ai import agent_tools, base
+from backend.ai import agent_tools, base, skills
 from backend.database import db
 from backend.models import AgentArtifact
 from backend.util import document_drafts, workspace_service
@@ -87,19 +87,28 @@ def test_controller_dispatches_explicit_lookup_mode_and_unchanged_source_range(a
 
 
 def test_controller_describes_scope_modes_without_automatic_verification():
-    assert 'choose overview for distinct reference variants' in agent_tasks.system_instructions()
-    assert 'choose audit when the user wants every citation occurrence' in agent_tasks.system_instructions()
-    assert 'lookup does not silently sample or select passages' in agent_tasks.system_instructions()
-    assert 'Discovery mode does not automatically add source reading' in agent_tasks.system_instructions()
-    assert 'a miss in one opinion does not establish a case-wide miss' in agent_tasks.system_instructions()
-    assert 'set search_remaining_opinions=true' in agent_tasks.system_instructions()
-    assert 'keep a brief internal plan' in agent_tasks.system_instructions()
-    assert 'request_user_input only when ambiguity would materially change the plan or result' in \
-        agent_tasks.system_instructions()
-    assert 'A review, check, analyze or critique request is read-only' in agent_tasks.system_instructions()
-    assert 'Infer domain from the assignment and supplied files' in agent_tasks.system_instructions()
-    assert document_drafts.GENERAL_SOURCE_GUIDANCE in agent_tasks.system_instructions()
-    assert document_drafts.LEGAL_SOURCE_GUIDANCE in agent_tasks.system_instructions()
+    system = agent_tasks.system_instructions()
+    core = skills.get_skill('legal-core').controller
+    assert 'choose overview for distinct reference variants' in core
+    assert 'choose audit when the user wants every citation occurrence' in core
+    assert 'lookup does not silently sample or select passages' in core
+    assert 'Discovery mode does not automatically add source reading' in core
+    assert 'a miss in one opinion does not establish a case-wide miss' in core
+    assert 'set search_remaining_opinions=true' in core
+    assert 'keep a brief internal plan' in system
+    assert 'request_user_input only when ambiguity would materially change the plan or result' in system
+    assert 'A review, check, analyze or critique request is read-only' in system
+    assert 'Infer domain from the assignment and supplied files' in system
+    assert document_drafts.GENERAL_SOURCE_GUIDANCE in system
+    # Legal policy is late-loaded: the controller suffix is only the banner.
+    assert document_drafts.LEGAL_SOURCE_GUIDANCE not in system
+    assert 'load legal-core' in system
+    assert 'Legal tools being visible does not make the task legal' in system
+    for phrase in ('frame the issue', 'Search previews', 'opinion roles', 'A miss is not',
+                   'attribut', 'Disclose incomplete coverage', 'hallucinations',
+                   'review-versus-revise'):
+        assert phrase in system
+    assert document_drafts.LEGAL_SOURCE_GUIDANCE in core
     definition = next(item for item in agent_tools.definitions() if item['name'] == 'request_user_input')
     assert 'materially change the plan or result' in definition['description']
 

@@ -8,7 +8,7 @@ from backend.ai import agent_tools, base
 from backend.database import db
 from backend.models import AgentArtifact
 from backend.domains.legal import authority_research as research, authority_sources as sources
-from backend.domains.legal.instructions import COURT_ATTRIBUTION_GUIDANCE
+from backend.domains.legal.instructions import COURT_ATTRIBUTION_GUIDANCE, LEGAL_DOMAIN_GUIDANCE
 from backend.util import document_drafts as drafts
 from tests.test_agent_controller import agent, call, last_result, operation, tick
 from tests.test_authority_research import ops, lookup_args, read_args, record
@@ -237,7 +237,8 @@ def test_court_evidence_and_guidance_reach_controller_and_all_material_operation
     monkeypatch.setattr(base, 'chat_completion', reviewer)
     def controller(request):
         system = next(x['content'] for x in request['input'] if x.get('role') == 'system')
-        assert COURT_ATTRIBUTION_GUIDANCE in system
+        assert LEGAL_DOMAIN_GUIDANCE in system
+        assert COURT_ATTRIBUTION_GUIDANCE not in system
         outputs = [json.loads(x['output']) for x in request['input'] if x.get('type') == 'function_call_output']
         assert_header(outputs[-1])
         return call(name, values)

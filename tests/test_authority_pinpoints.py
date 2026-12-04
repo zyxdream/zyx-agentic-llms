@@ -10,10 +10,10 @@ import re
 
 import pytest
 
-from backend.ai import base
+from backend.ai import base, skills
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
-from backend.domains.legal.instructions import AUTHORITY_LOCATION_NOTE
+from backend.domains.legal.instructions import AUTHORITY_LOCATION_NOTE, LEGAL_DOMAIN_GUIDANCE
 from backend.models import AgentArtifact
 from backend.util import document_drafts as drafts
 from tests.test_agent_controller import agent, call, last_result, operation, tick
@@ -179,7 +179,9 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
     def controller(request):
         system = next(x['content'] for x in request['input'] if x.get('role') == 'system')
         assert drafts.GENERAL_SOURCE_GUIDANCE in system
-        assert drafts.LEGAL_SOURCE_GUIDANCE in system
+        assert LEGAL_DOMAIN_GUIDANCE in system
+        assert drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill('legal-core').controller
+        assert drafts.LEGAL_SOURCE_GUIDANCE not in system
         outputs = [json.loads(x['output']) for x in request['input'] if x.get('type') == 'function_call_output']
         assert outputs[-1]['location_note'] == AUTHORITY_LOCATION_NOTE
         assert outputs[-1]['text'] == observation['text']

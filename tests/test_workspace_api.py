@@ -64,6 +64,9 @@ def test_optional_legal_and_removed_products(client):
  names={t['name'] for t in agent_tools.definitions()}
  assert 'lookup_authorities' not in names and 'web_search' in names and 'create_draft' in names
  assert 'Legal research is optional' not in agent_tasks.system_instructions()
+ assert 'legal-core' not in agent_tasks.system_instructions()
+ load_skill=next(t for t in agent_tools.definitions() if t['name']=='load_skill')
+ assert 'legal-core' not in load_skill['description']
  for path in ['/api/everything','/api/smart-search','/api/hallucination-guard','/api/word','/CaseViewer/example']:
   assert client.get(path).status_code==404
  assert not {'case_assistant_work','smart_search_sessions','stepAnalytics'} & set(db.metadata.tables)

@@ -22,15 +22,33 @@ def test_skill_registry_lookup_filtering_and_catalogue(isolated_skills):
         controller='Legal controller procedure.')
     skills.register(legal)
     assert [item.id for item in skills.available_skills(legal=True)] == [
-        'general-review', 'legal-test']
+        'general-review', 'legal-core', 'legal-test']
     assert [item.id for item in skills.available_skills(legal=False)] == ['general-review']
     assert skills.resolve_skills(['general-review'], legal=False)[0].id == 'general-review'
     with pytest.raises(ValueError, match='Unknown skill'):
         skills.resolve_skills(['missing'], legal=True)
+    with pytest.raises(ValueError, match='Unknown skill'):
+        skills.get_skill('legal-core', legal=False)
     catalogue = skills.skill_catalogue_text(legal=False)
     assert 'general-review' in catalogue
+    assert 'legal-core' not in catalogue
     assert 'legal-test' not in catalogue
     assert 'not evidence' in catalogue
+
+
+def test_legal_core_contains_the_detailed_legal_procedure():
+    core = skills.get_skill('legal-core').controller
+    assert 'choose overview for distinct reference variants' in core
+    assert 'choose audit when the user wants every citation occurrence' in core
+    assert 'opinion_id=null' in core
+    assert 'After invalid_opinion_id, retry its choices' in core
+    assert 'set search_remaining_opinions=true' in core
+    assert 'Account for EVERY review_item' in core
+    assert 'When read_authority reports no phrase match' in core
+    assert 'Accept explicit matching pagination' in core
+    assert 'Court metadata does not verify' in core
+    assert 'A search hit locates wording' in core
+    assert core not in agent_tasks.system_instructions()
 
 
 def test_duplicate_skill_id_is_rejected(isolated_skills):
@@ -85,9 +103,12 @@ def test_legal_skills_are_filtered_when_legal_is_disabled(agent, monkeypatch, ap
     result = last_result(agent)
     assert result.get('error') is True
     assert 'Unknown skill' in result['message']
+    operation(agent, monkeypatch, 'load_skill', {'skill_names': ['legal-core']})
+    assert 'Unknown skill' in last_result(agent)['message']
     definitions = {item['name']: item for item in agent_tools.definitions()}
     assert 'load_skill' in definitions
     assert 'general-review' in definitions['load_skill']['description']
+    assert 'legal-core' not in definitions['load_skill']['description']
     assert 'legal-test' not in definitions['load_skill']['description']
 
 

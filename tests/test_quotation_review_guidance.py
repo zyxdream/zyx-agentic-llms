@@ -10,7 +10,8 @@ from backend.ai.agent_tools import (
 from backend.database import db
 from backend.domains.legal import authority_research as research, authority_sources as sources
 from backend.domains.legal.instructions import (
-    COURT_ATTRIBUTION_GUIDANCE, QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE)
+    COURT_ATTRIBUTION_GUIDANCE, LEGAL_CORE_CONTROLLER, LEGAL_DOMAIN_GUIDANCE,
+    QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE)
 from backend.models import AgentArtifact
 from backend.util import workspace_service as service
 from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, LEGAL_SOURCE_GUIDANCE
@@ -31,8 +32,11 @@ def test_actual_controller_and_auxiliary_requests_receive_appropriate_guidance(
     def controller(request):
         instructions = '\n'.join(item.get('content', '') for item in request['input']
                                  if item.get('role') == 'system' and isinstance(item.get('content'), str))
-        assert (QUOTATION_REVIEW_GUIDANCE in instructions) is legal
-        assert (SOURCE_NAVIGATION_GUIDANCE in instructions) is legal
+        assert (LEGAL_DOMAIN_GUIDANCE in instructions) is legal
+        assert (QUOTATION_REVIEW_GUIDANCE in instructions) is False
+        assert (SOURCE_NAVIGATION_GUIDANCE in instructions) is False
+        assert (QUOTATION_REVIEW_GUIDANCE in LEGAL_CORE_CONTROLLER) is True
+        assert (SOURCE_NAVIGATION_GUIDANCE in LEGAL_CORE_CONTROLLER) is True
         seen.append('controller')
         return call(tool, arguments)
 

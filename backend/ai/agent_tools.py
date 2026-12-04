@@ -25,6 +25,7 @@ from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, MATERIAL_USE_GUIDANCE, draft_word_count
 from backend.domains.legal.instructions import LEGAL_ANALYSIS_GUIDANCE
+from backend.domains.legal import skills as _legal_skills  # noqa: F401  register legal-core
 from backend.util import prepared_retrieval as retrieval, source_context
 from flask import current_app, has_app_context
 

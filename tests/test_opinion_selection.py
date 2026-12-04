@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import agent_tasks
-from backend.ai import agent_tools, base
+from backend.ai import agent_tools, base, skills
 from backend.database import db
 from backend.models import AgentArtifact
 from backend.domains.legal import authority_research as research, authority_sources as sources
@@ -471,5 +471,6 @@ def test_tool_and_controller_guidance_describe_null_and_explicit_selection():
     definition=next(x for x in agent_tools.definitions() if x['name']=='read_authority')
     description=definition['parameters']['properties']['opinion_id']['description']
     assert 'Null initially' in description and 'never cluster_id' in description
-    assert 'opinion_id=null' in agent_tasks.system_instructions()
-    assert 'After invalid_opinion_id, retry its choices' in agent_tasks.system_instructions()
+    core = skills.get_skill('legal-core').controller
+    assert 'opinion_id=null' in core
+    assert 'After invalid_opinion_id, retry its choices' in core

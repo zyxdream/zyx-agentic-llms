@@ -232,6 +232,17 @@ policy. Legal skills are omitted from the catalogue when legal is disabled.
 Analysis and drafting skill fragments are selected separately with `skill_ids`
 in later skill-aware calls.
 
+The legal controller suffix is a short `LEGAL_DOMAIN_GUIDANCE` banner: frame the
+issue, choose a discovery/audit/reading path, do not treat previews or metadata
+as authority text, distinguish opinion roles, treat a miss as neither invalidity
+nor fabrication, separate attribution from support, disclose coverage, and ask
+when target, scope, evidence standard or review-versus-revise intent is unclear.
+The detailed legal playbook moved to the loadable `legal-core` skill. Legal
+tools remain visible under the stable tool set; the banner requires loading
+`legal-core` before using the legal domain tools, allows shared reading and
+search tools first, and states that visible legal tools do not make the task
+legal.
+
 `read_authority` separates passage delivery from phrase search. `read_status`
 reports `passage_returned`, `no_phrase_match`, `end_of_source`,
 `selection_required` (including an invalid opinion selection), or
@@ -266,7 +277,9 @@ described once in the controller's source-navigation guidance; tool results
 report the search outcome without repeating those instructions.
 
 Legal controller and analysis prompts distinguish locating wording
-from assessing a quotation. Preserve the quotation separately from search
+from assessing a quotation. Controller procedure for this is in `legal-core`;
+the legal analysis addendum carries the same rules for `analyze_material`.
+Preserve the quotation separately from search
 expressions, compare it with the actual authority passage and surrounding
 context, and assess material wording, omissions, speaker and whether the
 opinion adopts or rejects the proposition. Treat bracketed text as an edit,

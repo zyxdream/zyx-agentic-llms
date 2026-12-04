@@ -45,6 +45,14 @@ def resolve_skills(names: list[str], *, legal: bool = True) -> list[Skill]:
     return [catalogue[name] for name in dict.fromkeys(names)]
 
 
+def get_skill(name: str, *, legal: bool = True) -> Skill:
+    for skill in available_skills(legal=legal):
+        if skill.id == name:
+            return skill
+    available = ', '.join(skill.id for skill in available_skills(legal=legal)) or 'none'
+    raise ValueError(f'Unknown skill: {name}. Available skills: {available}.')
+
+
 def skill_catalogue_text(*, legal: bool = True) -> str:
     lines = ['Load procedural instructions for one or more skills.', 'Available:']
     for skill in available_skills(legal=legal):

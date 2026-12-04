@@ -6,8 +6,9 @@ import re
 import pytest
 
 from backend import agent_tasks as tasks
-from backend.ai import agent_tools, base
+from backend.ai import agent_tools, base, skills
 from backend.database import db
+from backend.domains.legal.instructions import LEGAL_DOMAIN_GUIDANCE
 from backend.models import AgentArtifact
 from backend.util import document_drafts as drafts, source_context
 from backend.util.attachment_parser import manifest_from_blocks
@@ -124,7 +125,9 @@ def test_page_locations_survive_reload_and_reach_creation_revision_and_controlle
     def controller(request):
         system = next(item['content'] for item in request['input'] if item.get('role') == 'system')
         assert drafts.GENERAL_SOURCE_GUIDANCE in system
-        assert drafts.LEGAL_SOURCE_GUIDANCE in system
+        assert LEGAL_DOMAIN_GUIDANCE in system
+        assert drafts.LEGAL_SOURCE_GUIDANCE in skills.get_skill('legal-core').controller
+        assert drafts.LEGAL_SOURCE_GUIDANCE not in system
         assert 'Before publishing, compare findings' in system
         outputs = [json.loads(item['output']) for item in request['input']
                    if item.get('type') == 'function_call_output']
