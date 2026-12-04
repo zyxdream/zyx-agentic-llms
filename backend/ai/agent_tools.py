@@ -392,26 +392,28 @@ LEGAL_TOOLS = {'lookup_authorities', 'search_legal_sources', 'read_authority'}
 def legal_enabled():
     return not has_app_context() or current_app.config.get('WORKSPACE_LEGAL_ENABLED', True)
 
-def available_tools():
-    return {name: value for name, value in TOOL_TYPES.items() if legal_enabled() or name not in LEGAL_TOOLS}
+def available_tools(*, legal=None):
+    legal = legal_enabled() if legal is None else legal
+    return {name: value for name, value in TOOL_TYPES.items() if legal or name not in LEGAL_TOOLS}
 
-def definitions(row=None):
+def definitions(row=None, *, legal=None):
     """Build the tool catalogue supplied to the controller LLM.
 
     It describes what each tool does and what inputs it accepts; execution waits
     until the model selects a tool and the worker dispatches that request.
     """
+    legal = legal_enabled() if legal is None else legal
     tools = []
-    for name, (schema, description) in available_tools().items():
+    for name, (schema, description) in available_tools(legal=legal).items():
         if name == 'load_skill':
-            description = skill_catalogue_text(legal=legal_enabled())
+            description = skill_catalogue_text(legal=legal)
         tools.append({'type': 'function', 'name': name, 'description': description,
                       'parameters': schema.model_json_schema(), 'strict': True})
     if row is not None:
         from backend.util.reading_checkpoints import pending
         if not pending(row):
             tools = [t for t in tools if t['name'] != 'confirm_reading_notes_current']
-    if row is not None and legal_enabled():
+    if row is not None and legal:
         from backend.domains.legal.citation_review import completion_options
         options = completion_options(row)
         schema = next(t['parameters'] for t in tools if t['name'] == 'complete_task')

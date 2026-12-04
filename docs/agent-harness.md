@@ -203,6 +203,16 @@ new range-boundary validation or whole-request coverage enforcement.
 Legal tools are removed from both the schema and the executor when
 `WORKSPACE_LEGAL_ENABLED=0`.
 
+### Tool budget
+
+`definitions(row, legal=...)` measures the controller schema with the same
+token estimator used by compaction. `scripts/tool_budget.py` reports general
+and legal schema tokens, per-tool costs and the three exposure strategies. The
+recorded decision and regression ceilings are in
+[tool budget](tool-budget.md). Option A remains the default: the measured legal
+overhead is small relative to the context window, and a stable tool list
+preserves provider continuation.
+
 ### Planning and clarification
 
 For nontrivial work the controller keeps a brief internal provisional plan:
