@@ -18,7 +18,7 @@ from backend.models import AgentStep, AgentArtifact, ChatThread
 from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util.document_preparation import PreparationError
-from backend.util.document_drafts import CONDITION_STRENGTH_GUIDANCE, SOURCE_LOCATION_GUIDANCE
+from backend.util.document_drafts import CONDITION_STRENGTH_GUIDANCE, GENERAL_SOURCE_GUIDANCE
 from backend.util.task_analytics import task_llm_usage_scope, LLM_USAGE_CHAT
 from backend.ai import agent_tools
 from backend.ai import model_settings
@@ -142,7 +142,7 @@ SYSTEM = (
     "working candidate; it never edits history. Do not restore to bypass a rejected stale edit target. A different query or source read "
     "does not change the working draft.\n"
     "\n"
-    + SOURCE_LOCATION_GUIDANCE
+    + GENERAL_SOURCE_GUIDANCE
     + "Before publishing, compare findings with the supplied source context; reread when needed. No separate review call is required.\n"
     "\n"
     "Use draft_word_count for draft-length checks: full-draft visible words. Recheck after edits; hidden URLs never justify shortening within range.\n"

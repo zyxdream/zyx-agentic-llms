@@ -97,7 +97,8 @@ def test_page_locations_survive_reload_and_reach_creation_revision_and_controlle
     def writer(prompt, schema, **options):
         payload = json.loads(prompt)
         assert payload['materials'][0]['text'] == source_text
-        assert drafts.SOURCE_LOCATION_GUIDANCE in options['sys_prompt']
+        assert drafts.GENERAL_SOURCE_GUIDANCE in options['sys_prompt']
+        assert drafts.LEGAL_SOURCE_GUIDANCE in options['sys_prompt']
         calls.append(schema)
         if schema is drafts.MarkdownDraftResult:
             return schema(title='Brief', markdown='Supported summary (original.pdf, PDF p. 1).',
@@ -108,10 +109,12 @@ def test_page_locations_survive_reload_and_reach_creation_revision_and_controlle
             update_court_format=False)
 
     monkeypatch.setattr(base, 'chat_completion_parse', writer)
-    operation(agent, monkeypatch, 'create_draft', {'instructions': 'Draft a summary.', 'material_ids': [source_id]})
+    operation(agent, monkeypatch, 'create_draft', {'instructions': 'Draft a summary.',
+        'material_ids': [source_id], 'domain': 'legal'})
     assert not last_result(agent).get('error')
     operation(agent, monkeypatch, 'revise_draft', {'target': 'working_draft',
-        'instructions': 'Revise the opening.', 'material_ids': [source_id], 'revision_mode': 'general_revision'})
+        'instructions': 'Revise the opening.', 'material_ids': [source_id],
+        'revision_mode': 'general_revision', 'domain': 'legal'})
     assert not last_result(agent).get('error')
     assert calls == [drafts.MarkdownDraftResult, drafts.MarkdownRevisionResult]
     operation(agent, monkeypatch, 'read_sources', {'artifact_id': source_id,
@@ -120,7 +123,8 @@ def test_page_locations_survive_reload_and_reach_creation_revision_and_controlle
 
     def controller(request):
         system = next(item['content'] for item in request['input'] if item.get('role') == 'system')
-        assert drafts.SOURCE_LOCATION_GUIDANCE in system
+        assert drafts.GENERAL_SOURCE_GUIDANCE in system
+        assert drafts.LEGAL_SOURCE_GUIDANCE in system
         assert 'Before publishing, compare findings' in system
         outputs = [json.loads(item['output']) for item in request['input']
                    if item.get('type') == 'function_call_output']

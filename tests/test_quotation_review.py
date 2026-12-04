@@ -76,7 +76,8 @@ def test_shared_guidance_and_saved_location_note_reach_material_operations(agent
     db.session.expire_all()
     calls = []
     def check(prompt, options):
-        assert drafts.SOURCE_LOCATION_GUIDANCE in options['sys_prompt']
+        assert drafts.GENERAL_SOURCE_GUIDANCE in options['sys_prompt']
+        assert drafts.LEGAL_SOURCE_GUIDANCE in options['sys_prompt']
         assert 'Assess quotation wording and support in context separately' in options['sys_prompt']
         assert 'For paraphrases' in options['sys_prompt']
         assert 'not checked' in options['sys_prompt']
@@ -99,7 +100,7 @@ def test_shared_guidance_and_saved_location_note_reach_material_operations(agent
     monkeypatch.setattr(base,'chat_completion_parse',writer)
     monkeypatch.setattr(base,'chat_completion',analyst)
     values = {'instructions':'Assess wording and use in context.','material_ids':[uid],
-              'domain':'general'}
+              'domain':'legal'}
     if tool == 'revise_draft':
         values['target']='working_draft'
         values['revision_mode']='general_revision'
@@ -107,7 +108,8 @@ def test_shared_guidance_and_saved_location_note_reach_material_operations(agent
     assert not last_result(agent).get('error'),last_result(agent)
     assert calls == [1]
     assert db.session.get(AgentArtifact,uid).content_json == original
-    assert drafts.SOURCE_LOCATION_GUIDANCE in tasks.SYSTEM
+    assert drafts.GENERAL_SOURCE_GUIDANCE in tasks.SYSTEM
+    assert drafts.LEGAL_SOURCE_GUIDANCE not in tasks.SYSTEM
     assert 'A supported content finding may be assessed while' in SYSTEM
 
 

@@ -7,6 +7,18 @@ AUTHORITY_LOCATION_NOTE = (
 )
 
 
+LEGAL_SOURCE_GUIDANCE = (
+    'Assess quotation wording and support in context separately from published pages. '
+    'Prioritize material wording/context checks over page-only research unless central to the request. '
+    'For paraphrases, assess meaning rather than quotation accuracy. Matches do not verify full quotations/support. '
+    'PDF PAGE is the 1-based PDF position, not necessarily a printed/reporter page. '
+    'Character offsets do not establish reporter pages. Uploaded/generated pinpoints remain claims until source '
+    'evidence locates the passage. page_evidence covers stated ranges; matched_published_pages locates only '
+    'matched wording. Accept explicit matching pagination; otherwise retain supported findings/links without '
+    'asserting pinpoints. '
+)
+
+
 COURT_ATTRIBUTION_GUIDANCE = (
     'State or correct a court using identifying information or a court designation from '
     "the identified decision's own case_header. case_header_source records its provider origin. "
@@ -41,7 +53,7 @@ QUOTATION_REVIEW_GUIDANCE = (
     'with source locations and unresolved limitations. '
 )
 
-LEGAL_ANALYSIS_GUIDANCE = COURT_ATTRIBUTION_GUIDANCE + QUOTATION_REVIEW_GUIDANCE
+LEGAL_ANALYSIS_GUIDANCE = LEGAL_SOURCE_GUIDANCE + COURT_ATTRIBUTION_GUIDANCE + QUOTATION_REVIEW_GUIDANCE
 
 
 SYSTEM = (
@@ -112,3 +124,4 @@ SOURCE_NAVIGATION_GUIDANCE = (
 )
 
 SYSTEM += SOURCE_NAVIGATION_GUIDANCE
+SYSTEM += '\n' + LEGAL_SOURCE_GUIDANCE

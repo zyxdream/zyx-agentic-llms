@@ -150,7 +150,7 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
     original = db.session.get(AgentArtifact, passage_id).content_json
     db.session.expire_all()
     values = {'instructions': 'Assess the discussion and its location using the supplied evidence.',
-              'material_ids': [passage_id], 'domain': 'general'}
+              'material_ids': [passage_id], 'domain': 'legal'}
     if tool == 'revise_draft':
         values['target'] = 'current_draft'
         values['revision_mode'] = 'general_revision'
@@ -161,7 +161,8 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
         assert item['text'] == observation['text']
         assert item['source_artifact_id'] == observation['source_artifact_id']
         assert_case_evidence(name, item['text'])
-        assert drafts.SOURCE_LOCATION_GUIDANCE in options['sys_prompt']
+        assert drafts.GENERAL_SOURCE_GUIDANCE in options['sys_prompt']
+        assert drafts.LEGAL_SOURCE_GUIDANCE in options['sys_prompt']
         calls.append(tool)
     def writer(prompt, schema, **options):
         check(json.loads(prompt)['materials'], options)
@@ -177,7 +178,8 @@ def test_note_and_actual_page_evidence_reach_controller_and_material_operations(
     monkeypatch.setattr(base, 'chat_completion', reviewer)
     def controller(request):
         system = next(x['content'] for x in request['input'] if x.get('role') == 'system')
-        assert drafts.SOURCE_LOCATION_GUIDANCE in system
+        assert drafts.GENERAL_SOURCE_GUIDANCE in system
+        assert drafts.LEGAL_SOURCE_GUIDANCE in system
         outputs = [json.loads(x['output']) for x in request['input'] if x.get('type') == 'function_call_output']
         assert outputs[-1]['location_note'] == AUTHORITY_LOCATION_NOTE
         assert outputs[-1]['text'] == observation['text']
@@ -212,9 +214,11 @@ def test_historical_passage_without_note_stays_readable_and_unchanged(agent, mon
 
 
 def test_shared_guidance_allows_supported_pinpoints_and_qualifies_insufficient_evidence():
-    guidance = drafts.SOURCE_LOCATION_GUIDANCE
-    assert 'Accept explicit matching pagination' in guidance
-    assert 'not verified from the retrieved sources' in guidance
-    assert 'Character offsets do not establish reporter pages' in guidance
-    assert 'Missing evidence does not establish fabrication or invalidity' in guidance
-    assert 'Preserve claimed citations' in guidance
+    general = drafts.GENERAL_SOURCE_GUIDANCE
+    legal = drafts.LEGAL_SOURCE_GUIDANCE
+    assert 'Accept explicit matching pagination' in legal
+    assert 'not verified from the retrieved sources' in general
+    assert 'Character offsets do not establish reporter pages' in legal
+    assert 'Missing evidence does not establish fabrication or invalidity' in general
+    assert 'Preserve claimed citations' in general
+    assert drafts.SOURCE_LOCATION_GUIDANCE == general + legal

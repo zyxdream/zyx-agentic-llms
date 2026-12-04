@@ -13,6 +13,7 @@ from backend.domains.legal.instructions import (
     COURT_ATTRIBUTION_GUIDANCE, QUOTATION_REVIEW_GUIDANCE, SOURCE_NAVIGATION_GUIDANCE)
 from backend.models import AgentArtifact
 from backend.util import workspace_service as service
+from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, LEGAL_SOURCE_GUIDANCE
 from tests.test_agent_controller import agent, call, last_result, operation, tick
 from tests.test_document_preparation import app
 
@@ -38,6 +39,8 @@ def test_actual_controller_and_auxiliary_requests_receive_appropriate_guidance(
     def complete(prompt, **kwargs):
         assert (QUOTATION_REVIEW_GUIDANCE in kwargs['sys_prompt']) is legal
         assert (COURT_ATTRIBUTION_GUIDANCE in kwargs['sys_prompt']) is legal
+        assert GENERAL_SOURCE_GUIDANCE in kwargs['sys_prompt']
+        assert (LEGAL_SOURCE_GUIDANCE in kwargs['sys_prompt']) is legal
         assert ('Assess only from supplied authority passages' in kwargs['sys_prompt']) is legal
         assert 'Compare quotation wording, speaker and context.' in prompt
         seen.append(tool)

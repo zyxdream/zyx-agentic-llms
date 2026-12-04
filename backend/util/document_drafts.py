@@ -8,7 +8,7 @@ from typing import Literal
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.domains.legal.instructions import COURT_ATTRIBUTION_GUIDANCE
+from backend.domains.legal.instructions import COURT_ATTRIBUTION_GUIDANCE, LEGAL_SOURCE_GUIDANCE
 
 
 class MarkdownDraftResult(BaseModel):
@@ -116,19 +116,15 @@ CONDITION_STRENGTH_GUIDANCE = (
 )
 
 
-SOURCE_LOCATION_GUIDANCE = (
-    'Assess quotation wording and support in context separately from published pages. '
-    'Prioritize material wording/context checks over page-only research unless central to the request. '
-    'For paraphrases, assess meaning rather than quotation accuracy. Matches do not verify full quotations/support. '
-    'Distinguish "not checked" from "not verified from the retrieved sources" after checking. '
-    'PDF PAGE is the 1-based PDF position, not necessarily a printed/reporter page. '
-    'Character offsets do not establish reporter pages. Never infer offsets/ranges. '
-    'Uploaded/generated pinpoints remain claims until source evidence locates the passage. '
-    'page_evidence covers stated ranges; matched_published_pages locates only matched wording. '
-    'Accept explicit matching pagination; otherwise retain supported findings/links without asserting pinpoints. '
-    'Preserve claimed citations when describing documents. Missing evidence does not establish fabrication or invalidity; '
-    'contradictions require evidence. Historical labels remain usable. '
+GENERAL_SOURCE_GUIDANCE = (
+    'Cite supplied source locations. Distinguish "not checked" from "not verified from the retrieved sources" '
+    'after checking. Never infer offsets, ranges or page positions. Preserve claimed citations when describing '
+    'documents. Missing evidence does not establish fabrication or invalidity; contradictions require evidence. '
+    'Historical labels remain usable. '
 )
+
+# Compatibility aggregate. General prompts use GENERAL_SOURCE_GUIDANCE only.
+SOURCE_LOCATION_GUIDANCE = GENERAL_SOURCE_GUIDANCE + LEGAL_SOURCE_GUIDANCE
 
 
 BASE_DRAFT_INSTRUCTIONS = (
@@ -146,7 +142,7 @@ BASE_DRAFT_INSTRUCTIONS = (
     'For generated file deliverables, refer only to their supplied display filenames. '
     'The application supplies download controls separately; never invent sandbox:/, local filesystem, '
     'or download links in the document. '
-    + MATERIAL_USE_GUIDANCE + SOURCE_LOCATION_GUIDANCE
+    + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE
 )
 
 LEGAL_DRAFT_INSTRUCTIONS = (
@@ -156,7 +152,7 @@ LEGAL_DRAFT_INSTRUCTIONS = (
     'without treating those claims as verified. Link identified CourtListener cases with their supplied '
     'CaseViewer URLs; use observed official/source URLs for other authorities. Do not invent URLs. '
     'Set update_court_format only for an explicit user request to change an existing court or page layout. '
-    + COURT_ATTRIBUTION_GUIDANCE
+    + LEGAL_SOURCE_GUIDANCE + COURT_ATTRIBUTION_GUIDANCE
 )
 
 DRAFT_INSTRUCTIONS = BASE_DRAFT_INSTRUCTIONS + LEGAL_DRAFT_INSTRUCTIONS

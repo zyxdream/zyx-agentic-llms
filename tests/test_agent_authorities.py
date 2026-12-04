@@ -98,6 +98,8 @@ def test_controller_describes_scope_modes_without_automatic_verification():
         agent_tasks.system_instructions()
     assert 'A review, check, analyze or critique request is read-only' in agent_tasks.system_instructions()
     assert 'Infer domain from the assignment and supplied files' in agent_tasks.system_instructions()
+    assert document_drafts.GENERAL_SOURCE_GUIDANCE in agent_tasks.system_instructions()
+    assert document_drafts.LEGAL_SOURCE_GUIDANCE in agent_tasks.system_instructions()
     definition = next(item for item in agent_tools.definitions() if item['name'] == 'request_user_input')
     assert 'materially change the plan or result' in definition['description']
 

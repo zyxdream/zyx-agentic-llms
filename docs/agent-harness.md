@@ -271,6 +271,13 @@ continues copying quotations faithfully, including brackets and omissions.
 Automated bracket/ellipsis-gap matching and visible word-break repair remain
 deferred; the formatting-tolerant matcher is unchanged.
 
+General controller, analysis and drafting prompts use
+`GENERAL_SOURCE_GUIDANCE`: cite supplied locations, distinguish not checked
+from checked but unresolved, and do not infer offsets or pages. Legal quotation,
+reporter-page and pinpoint rules are appended only for legal work through
+`LEGAL_SOURCE_GUIDANCE`. `SOURCE_LOCATION_GUIDANCE` remains an aggregate
+compatibility alias and is not used in general prompts.
+
 `text_origin` is `retrieved`, `saved_text`, or `unavailable`. A phrase miss still
 saves the retrieved source text for later direct reading. Reuse concerns the
 text body; additional metadata requests can still occur. Saved text is not

@@ -22,7 +22,7 @@ from backend.database import db
 from backend.models import AgentArtifact, ChatThread, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
 from backend.util import working_draft
-from backend.util.document_drafts import MATERIAL_USE_GUIDANCE, SOURCE_LOCATION_GUIDANCE, draft_word_count
+from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, MATERIAL_USE_GUIDANCE, draft_word_count
 from backend.domains.legal.instructions import LEGAL_ANALYSIS_GUIDANCE
 from backend.util import prepared_retrieval as retrieval, source_context
 from flask import current_app, has_app_context
@@ -906,7 +906,7 @@ class Operations:
                 + '\nTargets under review:\n' + target_text
                 + '\nSupporting materials (source evidence and prior generated work are labeled):\n' + service.encode(materials),
                 model=analysis['model'], reasoning_effort=analysis['effort'],
-                sys_prompt=GENERAL_ANALYSIS_GUIDANCE + MATERIAL_USE_GUIDANCE + SOURCE_LOCATION_GUIDANCE
+                sys_prompt=GENERAL_ANALYSIS_GUIDANCE + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE
                     + (LEGAL_ANALYSIS_GUIDANCE if args.domain == 'legal' else ''))
         except ContextBudgetExceeded as exc:
             raise self.budget_error(exc, [*targets, *materials],
