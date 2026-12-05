@@ -116,6 +116,8 @@ Put the generated value in `ZYX_FLASK_SECRET_KEY`. Fill the rest:
 | `WORKSPACE_MODEL_<ROLE>` | Optional override such as `openai:gpt-6.1-sol`. Defaults live in `config/models.json`. |
 | `WORKSPACE_EFFORT_<ROLE>` | Optional reasoning-effort override. |
 | `WORKSPACE_LEGAL_ENABLED` | `1` enables legal tools; `0` removes them. |
+| `LEGAL_API_TIMEOUT_SECONDS` | Optional CourtListener API request/response deadline; default `20`. |
+| `LEGAL_SOURCE_TIMEOUT_SECONDS` | Optional web/PDF source download deadline; default `45`. |
 | `FREE_LAW_API_TOKEN` | Optional CourtListener token; anonymous access is rate-limited. |
 | `ZYX_DATABASE_URL` | Optional absolute SQLite URL inside this project's `instance/`. |
 | `ZYX_AWS_REGION` | Optional, for cloud OCR. |

@@ -4,6 +4,7 @@ import json
 import socket
 from types import SimpleNamespace
 
+from flask import Flask
 import pytest
 import requests
 
@@ -547,6 +548,26 @@ def test_canonical_source_url_strips_tracking_and_fragments():
     assert sources.canonical_source_url(
         'https://official.example/rule?utm_source=openai'
     ) == 'https://official.example/rule'
+
+
+def test_source_and_api_timeouts_are_separate_and_configurable():
+    assert sources._timeout_seconds(
+        'LEGAL_API_TIMEOUT_SECONDS', sources.DEFAULT_API_TIMEOUT_SECONDS) == 20
+    assert sources._timeout_seconds(
+        'LEGAL_SOURCE_TIMEOUT_SECONDS', sources.DEFAULT_SOURCE_TIMEOUT_SECONDS) == 45
+    app = Flask(__name__)
+    app.config.update(LEGAL_API_TIMEOUT_SECONDS=5, LEGAL_SOURCE_TIMEOUT_SECONDS=60)
+    with app.app_context():
+        assert sources._timeout_seconds(
+            'LEGAL_API_TIMEOUT_SECONDS', sources.DEFAULT_API_TIMEOUT_SECONDS) == 5
+        assert sources._timeout_seconds(
+            'LEGAL_SOURCE_TIMEOUT_SECONDS', sources.DEFAULT_SOURCE_TIMEOUT_SECONDS) == 60
+    app.config.update(LEGAL_API_TIMEOUT_SECONDS='bad', LEGAL_SOURCE_TIMEOUT_SECONDS=0)
+    with app.app_context():
+        assert sources._timeout_seconds(
+            'LEGAL_API_TIMEOUT_SECONDS', sources.DEFAULT_API_TIMEOUT_SECONDS) == 20
+        assert sources._timeout_seconds(
+            'LEGAL_SOURCE_TIMEOUT_SECONDS', sources.DEFAULT_SOURCE_TIMEOUT_SECONDS) == 45
 
 
 def test_explicit_pagination_representation_is_used_without_an_extra_request(api):

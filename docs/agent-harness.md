@@ -326,6 +326,11 @@ source through `search_legal_sources`; it must not retry the same URL with
 tracking changes. A retrieval failure does not establish that the authority is
 invalid.
 
+CourtListener API requests use `LEGAL_API_TIMEOUT_SECONDS` (default 20 seconds).
+Web and PDF source downloads use `LEGAL_SOURCE_TIMEOUT_SECONDS` (default 45
+seconds). The source deadline bounds retrieval, not PDF text extraction after
+the download completes. Invalid or non-positive values fall back to the defaults.
+
 For a CourtListener source, read results also identify the selected opinion's
 `opinion_role` and the case's `case_opinions` list. Phrase-search results include
 `opinion_search.scope='selected_opinion'`: a hit or miss covers that opinion

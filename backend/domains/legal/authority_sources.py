@@ -26,7 +26,8 @@ import urllib3
 
 API_BASE = 'https://www.courtlistener.com/api/rest/v4/'
 PUBLIC_BASE = 'https://www.courtlistener.com'
-TIMEOUT_SECONDS = 20
+DEFAULT_API_TIMEOUT_SECONDS = 20
+DEFAULT_SOURCE_TIMEOUT_SECONDS = 45
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 5
 TRACKING_QUERY_KEYS = frozenset({
@@ -53,6 +54,17 @@ def canonical_source_url(url):
              if key.casefold() not in TRACKING_QUERY_KEYS]
     return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(),
                        parsed.path or '/', urlencode(query, doseq=True), ''))
+
+
+def _timeout_seconds(name, default):
+    from flask import current_app, has_app_context
+    if not has_app_context():
+        return default
+    try:
+        value = int(current_app.config.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
 
 
 def _check(callback):
@@ -105,9 +117,10 @@ def _api_json(method, path, *, params=None, data=None, check_execution=None):
     Return its JSON payload and response digest, or raise a retrieval error.
     """
     _check(check_execution)
-    deadline = time.monotonic() + TIMEOUT_SECONDS
+    timeout = _timeout_seconds('LEGAL_API_TIMEOUT_SECONDS', DEFAULT_API_TIMEOUT_SECONDS)
+    deadline = time.monotonic() + timeout
     response = requests.request(method, urljoin(API_BASE, path), headers=_api_headers(),
-        params=params, json=data, timeout=TIMEOUT_SECONDS, allow_redirects=False, stream=True)
+        params=params, json=data, timeout=timeout, allow_redirects=False, stream=True)
     try:
         if response.status_code != 200:
             raise SourceUnavailable(
@@ -406,7 +419,8 @@ def _public_url(url):
 
 def _download(url, check_execution):
     current = url
-    deadline = time.monotonic() + TIMEOUT_SECONDS
+    deadline = time.monotonic() + _timeout_seconds(
+        'LEGAL_SOURCE_TIMEOUT_SECONDS', DEFAULT_SOURCE_TIMEOUT_SECONDS)
     for redirects in range(MAX_REDIRECTS + 1):
         _check(check_execution)
         current, hostname, address, port = _public_location(current)
