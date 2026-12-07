@@ -31,6 +31,8 @@ def test_read_schema_requires_alternatives_but_saved_calls_remain_compatible():
     assert 'default' not in alternatives
     remaining = schema['properties']['search_remaining_opinions']
     assert remaining['type'] == 'boolean' and 'default' not in remaining
+    assert 'non-null query is required' in remaining['description']
+    assert 'Use false when query=null' in remaining['description']
 
     legacy = arguments()
     legacy.pop('alternative_queries')

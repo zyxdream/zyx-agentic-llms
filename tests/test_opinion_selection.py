@@ -308,6 +308,14 @@ def test_fallback_requires_a_query_and_is_off_for_historical_calls():
         agent_tools.ReadAuthority(research_id='r', source_id='s', opinion_id=None,
             search_remaining_opinions=True, query=None, alternative_queries=[],
             start=0, resolve_page_metadata=False)
+    valid = agent_tools.ReadAuthority(research_id='r', source_id='s', opinion_id=None,
+        search_remaining_opinions=True, query='preserved phrase', alternative_queries=[],
+        start=0, resolve_page_metadata=False)
+    assert valid.search_remaining_opinions is True
+    text_only = agent_tools.ReadAuthority(research_id='r', source_id='s', opinion_id=None,
+        search_remaining_opinions=False, query=None, alternative_queries=[],
+        start=0, resolve_page_metadata=False)
+    assert text_only.search_remaining_opinions is False
     old = agent_tools.arguments('read_authority', {'research_id': 'r', 'source_id': 's',
         'opinion_id': 7, 'query': 'phrase', 'alternative_queries': [], 'start': 0})
     assert old.search_remaining_opinions is False

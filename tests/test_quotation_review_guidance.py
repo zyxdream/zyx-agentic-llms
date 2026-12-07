@@ -169,11 +169,17 @@ def test_opinion_identity_guidance_does_not_assume_the_lead_opinion():
 
 def test_fallback_guidance_requires_one_bounded_pass_and_coverage_disclosure():
     description = ReadAuthority.model_fields['search_remaining_opinions'].description
+    assert 'non-null query is required' in description
+    assert 'Use false when query=null' in description
     assert 'one bounded pass' in description
     assert 'opinion_matches' in description
     assert 'query' in description
     assert 'Invalid opinion selection returns choices' in \
         agent_tools.TOOL_TYPES['read_authority'][1]
+    assert 'search_remaining_opinions=true requires a non-null query' in \
+        agent_tools.TOOL_TYPES['read_authority'][1]
+    assert 'supply the preserved quotation as query' in ReadAuthority.model_fields[
+        'opinion_id'].description
     assert 'opinion_search.complete=false' in agent_tools.TOOL_TYPES['read_authority'][1]
     assert 'continuation.next_occurrence' in agent_tools.TOOL_TYPES['read_authority'][1]
     assert 'match index is not supplied passage text' in QUOTATION_REVIEW_GUIDANCE
