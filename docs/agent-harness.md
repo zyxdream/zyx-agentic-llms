@@ -308,8 +308,9 @@ commentary are leads, not authority for a legal proposition; their status must
 be disclosed. The provider path (`courtlistener` or `web`) records retrieval, not
 legal authority status.
 
-Web source identity uses a canonical URL: tracking parameters and fragments are
-ignored, while meaningful query parameters and path case are preserved. The
+Web source identity uses a canonical URL: any query parameter whose name starts
+with `utm_`, plus configured non-UTM tracking keys, is removed; fragments are
+dropped. Meaningful query parameters and path case are preserved. The
 original URL remains visible. This prevents `?utm_source=...` variants from
 creating separate source records or read attempts.
 

@@ -548,6 +548,15 @@ def test_canonical_source_url_strips_tracking_and_fragments():
     assert sources.canonical_source_url(
         'https://official.example/rule?utm_source=openai'
     ) == 'https://official.example/rule'
+    assert sources.canonical_source_url(
+        'https://example.com/Case/Doc/?utm_id=42&utm_source_platform=test&id=7'
+    ) == 'https://example.com/Case/Doc/?id=7'
+    assert sources.canonical_source_url(
+        'https://example.com/Case/Doc/?UTM_ID=42&id=7'
+    ) == 'https://example.com/Case/Doc/?id=7'
+    assert sources.canonical_source_url(
+        'https://example.com/Case/Doc/?utm_custom_future=1&id=7'
+    ) == 'https://example.com/Case/Doc/?id=7'
 
 
 def test_source_and_api_timeouts_are_separate_and_configurable():

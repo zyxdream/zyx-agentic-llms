@@ -30,10 +30,14 @@ DEFAULT_API_TIMEOUT_SECONDS = 20
 DEFAULT_SOURCE_TIMEOUT_SECONDS = 45
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 5
-TRACKING_QUERY_KEYS = frozenset({
-    'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
-    'gclid', 'fbclid', 'mc_cid', 'mc_eid',
-})
+TRACKING_QUERY_PREFIXES = ('utm_',)
+TRACKING_QUERY_KEYS = frozenset({'gclid', 'fbclid', 'mc_cid', 'mc_eid'})
+
+
+def _is_tracking_query_key(key):
+    lowered = key.casefold()
+    return (lowered in TRACKING_QUERY_KEYS
+            or lowered.startswith(TRACKING_QUERY_PREFIXES))
 
 
 class SourceUnavailable(ValueError):
@@ -51,7 +55,7 @@ def canonical_source_url(url):
     except ValueError:
         return url
     query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-             if key.casefold() not in TRACKING_QUERY_KEYS]
+             if not _is_tracking_query_key(key)]
     return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(),
                        parsed.path or '/', urlencode(query, doseq=True), ''))
 
