@@ -45,7 +45,7 @@ def test_requested_edit_without_evidence_still_publishes_without_reviewer(agent,
     calls = []
     def provider(prompt, schema, **options):
         if schema is tasks.EditorWriteCheck:
-            return schema(decision='not_forbidden', reason='User requested editing.', supporting_wording=assignment)
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='User requested editing.', supporting_wording=assignment)
         calls.append(json.loads(prompt))
         assert schema is drafts.MarkdownRevisionResult
         assert calls[-1]['assignment'] == assignment
@@ -84,7 +84,7 @@ def test_writer_receives_actual_source_separately_from_proposed_correction(agent
     calls = []
     def provider(prompt, schema, **options):
         if schema is tasks.EditorWriteCheck:
-            return schema(decision='not_forbidden', reason='Editing permitted.', supporting_wording='')
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='Editing permitted.', supporting_wording='')
         payload = json.loads(prompt)
         calls.append(payload)
         assert payload['assignment'] == json.loads(agent.data_json)['query']

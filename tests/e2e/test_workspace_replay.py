@@ -109,7 +109,7 @@ def replay(tmp_path,monkeypatch,owned_redis,request):
     value=Replay(app,app.test_client())
     monkeypatch.setattr(base,'responses_completion',value.decisions)
     monkeypatch.setattr(base,'get_openai_client',lambda:pytest.fail('A replay attempted a paid provider call'))
-    monkeypatch.setattr(base,'chat_completion_parse',lambda prompt,schema,**kw:schema(decision='not_forbidden',reason='Replay assignment permits editing.',supporting_wording=''))
+    monkeypatch.setattr(base,'chat_completion_parse',lambda prompt,schema,**kw:schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='Replay assignment permits editing.',supporting_wording=''))
     monkeypatch.setattr(preparation_summary,'_call',prepared_provider)
     monkeypatch.setattr(document_drafts,'resolve_court_settings',lambda *a,**kw:{'structural':{},'layout':{}})
     monkeypatch.setattr(state,'_enqueue_brief_update',lambda *a,**kw:None)
@@ -221,7 +221,7 @@ def test_real_queue_upload_read_draft_verify_publish_and_immutable_download(repl
                 replacements=[{'old_text':'Payment requires acceptance.',
                     'new_text':'Payment requires documented acceptance.', 'replace_all':False}],
                 update_court_format=False)
-        return schema(decision='not_forbidden',reason='Replay permits editing.',supporting_wording='')
+        return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='Replay permits editing.',supporting_wording='')
     monkeypatch.setattr(base,'chat_completion_parse',parse)
     monkeypatch.setattr(base,'chat_completion',lambda *a,**kw:'The report preserves the payment condition.')
     replay.actions=[('read_sources',{'artifact_id':None,'ranges':[{'file_id':source_id,'start':0,'end':len(raw)}],'start':0,'end':None}),
@@ -375,7 +375,7 @@ def test_real_queue_first_uploaded_edit_uses_shared_engine_then_controller_reads
     assert catalog['documents'][0]['status']=='ready'
     def parse(prompt,schema,**kwargs):
         if schema is agent_tasks.EditorWriteCheck:
-            return schema(decision='not_forbidden',reason='User requests revision.',supporting_wording='')
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='User requests revision.',supporting_wording='')
         assert schema is document_drafts.MarkdownRevisionResult
         payload=json.loads(prompt)
         assert payload['target_document']['markdown']==raw.decode()

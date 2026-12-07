@@ -774,6 +774,23 @@ know whether the provider call completed.
 Draft candidate, conversation turn, confirmed version, output files and run result
 commit together. A failure leaves the previous Output and turn intact.
 
+The editor-write guard separates three structured questions from one utility
+classification: whether the user explicitly asked to write to the live editor,
+whether the user explicitly prohibited editor changes, and whether the user only
+asked to preserve an attached source. The application derives
+`forbidden | not_forbidden | unclear` from those answers. The classifier receives
+the assignment, clarifications, attached-document metadata and compact candidate
+metadata: whether the candidate is a new draft or a revision, its editing method,
+and any revision target. Attached documents and candidate metadata are context,
+not user permission. A request to leave an uploaded source unchanged does not by
+itself prohibit publishing a separate new review or report.
+
+The classification is cached in `agent_context.editor_write_check` under a hash
+of the assignment, clarifications, candidate metadata and attached-document
+metadata. The cache also stores a classifier version, the derived decision and
+the structured answers. Schema or context-hash mismatch recomputes it; late
+workers cannot overwrite it after losing ownership.
+
 ## Model settings
 
 Each run carries one role-based settings snapshot: `preparation`, `controller`,

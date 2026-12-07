@@ -120,7 +120,7 @@ def source_material(agent, monkeypatch):
 
 
 def permitted(schema):
-    return schema(decision='not_forbidden', reason='User permits drafting.', supporting_wording='')
+    return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='User permits drafting.', supporting_wording='')
 
 
 @pytest.mark.parametrize('name', TOOLS)

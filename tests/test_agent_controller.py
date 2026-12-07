@@ -43,7 +43,7 @@ def agent(app, monkeypatch):
     # Existing controller tests permit ordinary candidate publication without
     # calling a live provider. Dedicated guard tests override this decision.
     monkeypatch.setattr(base, 'chat_completion_parse', lambda prompt, response_model, **kw: response_model(
-        decision='not_forbidden', reason='No explicit editor restriction.', supporting_wording=''))
+        explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='No explicit editor restriction.', supporting_wording=''))
     # Forced draft normalization is a separate existing provider operation.
     # Keep controller staging/publication regressions offline as well.
     monkeypatch.setattr(document_drafts, 'resolve_court_settings', lambda *a, **kw: {'structural': {}, 'layout': {}})

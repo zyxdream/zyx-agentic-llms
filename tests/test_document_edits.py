@@ -92,7 +92,7 @@ def provider(monkeypatch, *results, callback=None):
     pending, calls = list(results), []
     def parse(prompt, schema, **options):
         if schema is tasks.EditorWriteCheck:
-            return schema(decision='not_forbidden', reason='No explicit restriction.', supporting_wording='')
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='No explicit restriction.', supporting_wording='')
         assert schema is drafts.MarkdownRevisionResult
         calls.append((json.loads(prompt), options))
         if callback:

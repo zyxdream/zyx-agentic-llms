@@ -87,7 +87,7 @@ def test_shared_guidance_and_saved_location_note_reach_material_operations(agent
         calls.append(1)
     def writer(prompt, schema, **options):
         if schema is tasks.EditorWriteCheck:
-            return schema(decision='not_forbidden',reason='Requested edit.',supporting_wording='')
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='Requested edit.',supporting_wording='')
         check(prompt, options)
         assert json.loads(prompt)['materials'][0] == {**content,'artifact_id':uid}
         if schema is drafts.MarkdownDraftResult:

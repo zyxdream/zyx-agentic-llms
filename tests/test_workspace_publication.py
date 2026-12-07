@@ -260,7 +260,7 @@ def test_publication_locks_chat_before_workflow_and_document(agent, monkeypatch)
     assert tick(agent) == {'continued': True}
     step = agent_tasks.steps(agent).filter_by(name='complete_task').one()
     token = claim_workflow(agent.id, task_id=agent.expected_task_id, task_field='expected_task_id')
-    monkeypatch.setattr(agent_tasks, 'check_editor_write', lambda *args: None)
+    monkeypatch.setattr(agent_tasks, 'check_editor_write', lambda *args, **kwargs: None)
     entities = capture_write_lock_order(monkeypatch)
     with workflow.execution(agent.id, token):
         agent_tasks.publish(agent, agent_tools.arguments('complete_task', arguments), step)
