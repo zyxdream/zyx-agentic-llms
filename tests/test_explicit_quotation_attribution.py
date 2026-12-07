@@ -81,7 +81,7 @@ def test_verified_wording_keeps_separate_uncertainty_reasons_without_duplicate_t
         dict(q, attribution='uncertain', reason=reason_a),
         dict(q, attribution='uncertain', reason=reason_b)])
     result = research.lookup(ops, lookup_args(text, mode='audit'))
-    assert result['coverage']['complete']
+    assert result['coverage_summary']['complete']
     assert not result['review_items'][0]['location_uncertain']
     assert len(result['extraction']['quotations']) == 1
     stored = result['extraction']['quotations'][0]
@@ -215,7 +215,7 @@ def test_explicit_only_plan_reexecutes_previous_version_checkpoints(ops, monkeyp
     discover(monkeypatch, [mention(text)], orphans=[q])
     monkeypatch.setattr(research, 'CHUNK_PLAN_VERSION', 5)
     second = research.lookup(ops, lookup_args(text, first['research_id'], mode='audit'))
-    assert second['coverage']['chunk_plan_version'] == 5
-    assert second['coverage']['plan_id'] != first['coverage']['plan_id']
+    assert record(second['research_id'])['coverage']['chunk_plan_version'] == 5
+    assert record(second['research_id'])['coverage']['plan_id'] != record(first['research_id'])['coverage']['plan_id']
     assert reason in json.dumps(second['extraction']['unattributed_quotations'])
     assert db.session.get(AgentArtifact, first['research_id']).content_json == original

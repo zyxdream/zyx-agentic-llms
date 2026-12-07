@@ -326,6 +326,17 @@ source through `search_legal_sources`; it must not retry the same URL with
 tracking changes. A retrieval failure does not establish that the authority is
 invalid.
 
+Legal research tool results are operation-scoped. Every result carries
+`research_id`, counts, `coverage_summary` and `extraction_summary`, but the full
+`coverage` object, full extraction report, complete authority index and
+interruption recovery stay in the saved research artifact. `lookup_authorities`
+and `search_legal_sources` keep a compact authority index and their own
+operation output; `read_authority` returns the passage and source identity only.
+Use `list_documents` for the compact research head and `read_sources` with the
+research ID when full coverage, extraction locations or authority detail is
+needed. Replaying passage reads therefore does not repeat document-wide audit
+metadata.
+
 CourtListener API requests use `LEGAL_API_TIMEOUT_SECONDS` (default 20 seconds).
 Web and PDF source downloads use `LEGAL_SOURCE_TIMEOUT_SECONDS` (default 45
 seconds). The source deadline bounds retrieval, not PDF text extraction after

@@ -43,7 +43,7 @@ def test_discontinuous_citation_candidate_does_not_resolve_or_hide_meaningful_ga
     text = 'alpha\nINTERRUPTION: a substantive legal exception.\nbeta'
     args = install(monkeypatch, ops, text, 'alpha beta')
     result = research.lookup(ops, args)
-    assert not result['coverage']['complete']
+    assert not result['coverage_summary']['complete']
     assert result['review_items'][0]['location_uncertain']
     diagnostic = result['review_items'][0]['location_diagnostic']
     assert diagnostic['reason'] == 'interruption_candidates_available'
@@ -66,7 +66,7 @@ def test_discontinuous_citation_candidate_does_not_resolve_or_hide_meaningful_ga
 def test_quote_candidate_stays_incomplete_when_citation_is_resolved(ops, monkeypatch):
     text = 'alpha\nINTERRUPTION\nbeta\n\n123 U.S. 456'
     result = research.lookup(ops, install(monkeypatch, ops, text, 'alpha beta', quote=True))
-    assert result['coverage']['complete']  # Citation locations only.
+    assert result['coverage_summary']['complete']  # Citation locations only.
     assert not result['review_items'][0]['location_uncertain']
     q = result['extraction']['quotations'][0]
     assert q['quotation_as_written'] is None and not q['complete']
@@ -81,7 +81,7 @@ def test_invalid_locator_does_not_trigger_fragment_search(ops, monkeypatch, inde
     text = 'alpha INTERRUPTION beta'
     result = research.lookup(ops, install(monkeypatch, ops, text, 'alpha beta', index=index, unit_id=unit))
     assert 'interruption_recovery' not in result
-    assert result['coverage']['failed_chunks'][0]['reason'] in {'invalid_occurrence_index', 'invalid_unit'}
+    assert record(result['research_id'])['coverage']['failed_chunks'][0]['reason'] in {'invalid_occurrence_index', 'invalid_unit'}
 
 
 def test_recovery_token_budget_preserves_all_alternatives_and_reports_omissions(ops, monkeypatch):
@@ -122,7 +122,7 @@ def test_positive_out_of_range_index_on_full_matches_does_not_broaden(ops, monke
     text = 'alpha beta INTERRUPTION alpha SOMETHING beta'
     result = research.lookup(ops, install(monkeypatch, ops, text, 'alpha beta', index=2))
     assert 'interruption_recovery' not in result
-    assert result['coverage']['failed_chunks'][0]['reason'] == 'invalid_occurrence_index'
+    assert record(result['research_id'])['coverage']['failed_chunks'][0]['reason'] == 'invalid_occurrence_index'
 
 
 def test_next_controller_input_retains_candidate_only_status(agent, monkeypatch):

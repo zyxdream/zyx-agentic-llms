@@ -328,7 +328,7 @@ def test_candidate_assisted_discovery_retains_matched_uses_conflicts_and_other_r
     assert [item['citation_as_written'] for item in saved['authorities'][1:]] == ['Smith', 'Id.', '42 U.S.C. § 1983']
     assert all(item['checking']['identity'] == 'not_assessed' for item in saved['authorities'])
     assert calls[0]['input']['courtlistener_findings']['results'][0]['candidates'][0]['case_name'] == 'CourtListener Caption'
-    assert result['coverage']['complete']
+    assert result['coverage_summary']['complete']
 
 
 @pytest.mark.parametrize('lookup_error', [None, 'CourtListener is temporarily unavailable.'])
@@ -343,9 +343,9 @@ def test_discovery_still_runs_when_lookup_is_empty_or_errors(ops, monkeypatch, l
     assert len(calls) == 1
     assert calls[0]['input']['courtlistener_findings'] == {'results': [], 'error': lookup_error}
     assert result['authority_count'] == 1 and result['authorities'][0]['kind'] == 'statute'
-    assert result['coverage']['complete'] is (lookup_error is None)
+    assert result['coverage_summary']['complete'] is (lookup_error is None)
     assert result['error'] is bool(lookup_error)
-    assert [item['stage'] for item in result['coverage']['failed_chunks']] == (
+    assert [item['stage'] for item in record(result['research_id'])['coverage']['failed_chunks']] == (
         ['courtlistener'] if lookup_error else [])
 
 
@@ -391,13 +391,13 @@ def test_overview_examples_expand_to_audit_occurrences_without_rewriting_prior_w
     monkeypatch.setattr(research, '_discover_mentions', discover)
     overview = research.lookup(ops, lookup_args(text))
     before = db.session.get(AgentArtifact, overview['research_id']).content_json
-    assert overview['discovery_mode'] == overview['coverage']['discovery_mode'] == 'overview'
+    assert overview['discovery_mode'] == overview['coverage_summary']['discovery_mode'] == 'overview'
     assert overview['authorities'][0]['occurrences'] == 1
     audited = research.lookup(ops, SimpleNamespace(targets=[], purpose='Audit the same selected scope.',
         research_id=overview['research_id'], mode='audit'))
     saved = record(audited['research_id'])
     assert calls == ['overview', 'audit']
-    assert audited['discovery_mode'] == audited['coverage']['discovery_mode'] == 'audit'
+    assert audited['discovery_mode'] == audited['coverage_summary']['discovery_mode'] == 'audit'
     assert saved['authorities'][0]['id'] == record(overview['research_id'])['authorities'][0]['id']
     assert [item['proposition'] for item in saved['authorities'][0]['occurrences']] == [
         'Standing as drafted.', 'Remedies as drafted.']
@@ -458,7 +458,7 @@ def test_overview_preserves_conflicting_captions_and_suspect_citation_variants(o
     occurrences = [item for authority in record(result['research_id'])['authorities']
                    for item in authority['occurrences']]
     assert {item['citation_as_written'] for item in occurrences} == set(references)
-    assert result['coverage']['complete']
+    assert result['coverage_summary']['complete']
 
 
 def test_pinned_explicit_range_is_not_expanded_when_switching_discovery_modes(ops, monkeypatch):
@@ -493,7 +493,7 @@ def test_empty_targets_continue_only_the_latest_explicit_scope(ops, monkeypatch)
     audited = research.lookup(ops, SimpleNamespace(targets=[], purpose='Audit the current scope.',
         research_id=second['research_id'], mode='audit'))
     assert calls == [second_text]
-    assert audited['coverage']['scope'] == second['coverage']['scope']
+    assert record(audited['research_id'])['coverage']['scope'] == record(second['research_id'])['coverage']['scope']
     saved = record(audited['research_id'])
     assert len(saved['targets']) == 2  # Earlier pinned text remains available as history.
 
@@ -535,8 +535,8 @@ def test_old_record_checkpoints_cannot_certify_new_audit_windows(ops, monkeypatc
     result = research.lookup(ops, SimpleNamespace(targets=[], purpose='Audit pinned original source.',
         research_id=legacy_id, mode='audit'))
     assert calls == [CITATION]
-    assert result['discovery_mode'] == 'audit' and result['coverage']['complete']
-    assert 'old-character-chunk-key' not in result['coverage']['completed_chunks']
+    assert result['discovery_mode'] == 'audit' and result['coverage_summary']['complete']
+    assert 'old-character-chunk-key' not in record(result['research_id'])['coverage']['completed_chunks']
     assert db.session.get(AgentArtifact, legacy_id).content_json == before
 
 
@@ -718,8 +718,8 @@ def test_partial_pdf_extraction_and_observed_links_remain_visible(ops, monkeypat
     assert saved['sources'][1]['discovered_from'] == sid
     continued = research.lookup(ops, SimpleNamespace(targets=[], purpose='Continue the same research.',
         research_id=result['research_id']))
-    assert continued['coverage']['complete']
-    assert continued['coverage']['limitations'][0]['unreadable_pages'] == [2]
+    assert continued['coverage_summary']['complete']
+    assert record(continued['research_id'])['coverage']['limitations'][0]['unreadable_pages'] == [2]
 
 
 def test_identification_context_budget_exhaustion_propagates_without_a_coverage_error(ops, monkeypatch):
@@ -737,7 +737,7 @@ def test_identification_context_budget_exhaustion_propagates_without_a_coverage_
     assert saved['coverage']['completed_chunks'] == []
     monkeypatch.setattr(research, '_discover_mentions', lambda *a, **kw: [])
     recovered = research.lookup(ops, args)
-    assert recovered['coverage']['complete']
+    assert recovered['coverage_summary']['complete']
 
 
 def test_lookup_resumes_successful_chunks_after_interruption(ops, monkeypatch):
@@ -773,14 +773,14 @@ def test_lookup_reuses_completed_default_chunks_after_interruption(ops, monkeypa
         research.lookup(ops, args)
     result = research.lookup(ops, args)
     assert calls == [text[:21_500], text[18_500:], text[18_500:]]
-    assert len(result['coverage']['completed_chunks']) == 2
-    assert result['coverage']['complete']
+    assert len(record(result['research_id'])['coverage']['completed_chunks']) == 2
+    assert result['coverage_summary']['complete']
 
 
 def test_explicit_continuation_retries_failed_chunks_without_invalidity(ops, monkeypatch):
     monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([case_result(status=429, cluster_id=None)], None))
     initial = research.lookup(ops, lookup_args(CITATION))
-    assert initial['error'] and not initial['coverage']['complete']
+    assert initial['error'] and not initial['coverage_summary']['complete']
     assert initial['authorities'][0]['checking']['identity'] == 'not_assessed'
     monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([case_result()], None))
     followup_ops = step_ops(ops.row)
@@ -828,8 +828,8 @@ def test_invented_context_is_replaced_and_interpretation_remains_unverified(ops,
     assert occurrence['proposition'] == 'Invented'  # Retained as interpretation, never verified wording.
     assert occurrence['interpretation_status'] == 'LLM interpretation; not independently verified'
     assert result['authorities'][0]['checking']['identity'] == 'not_assessed'
-    assert not result['coverage']['complete']
-    assert len(result['coverage']['failed_chunks']) == 1
+    assert not result['coverage_summary']['complete']
+    assert len(record(result['research_id'])['coverage']['failed_chunks']) == 1
 
 
 def test_same_chat_research_and_linked_assessments_survive_new_request(ops, monkeypatch):
@@ -982,6 +982,60 @@ def test_source_read_errors_and_query_misses_are_saved_observations(ops, monkeyp
     assert missed['match_found'] is False and 'passage_artifact_id' not in missed
     assert record(missed['research_id'])['sources'][0]['read_errors']
     assert missed['match_start'] is None and missed['match_end'] is None
+
+
+def test_read_authority_result_omits_whole_record_metadata(ops, monkeypatch):
+    rid, sid = add_web_source(ops, monkeypatch)
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {
+        'status': 'read', 'text': 'Readable passage for the selected source.'})
+    result = research.read(ops, read_args(rid, sid))
+    for key in ('coverage', 'extraction', 'authorities', 'review_items',
+                'review_limitations', 'interruption_recovery'):
+        assert key not in result
+    assert result['coverage_summary']['complete'] == record(
+        result['research_id'])['coverage']['complete']
+    assert 'quotation_locations' in result['extraction_summary']
+    assert result['research_id'] and result['source_id'] == sid
+
+
+def test_lookup_result_keeps_authorities_but_not_full_record_metadata(ops, monkeypatch):
+    monkeypatch.setattr(sources, 'lookup_citations',
+                        lambda *a, **kw: ([case_result()], None))
+    result = research.lookup(ops, lookup_args('A cited case ' + CITATION))
+    assert result['authorities'][0]['kind'] == 'case'
+    assert 'coverage' not in result
+    assert result['extraction']['quotation_locations']
+    saved = record(result['research_id'])
+    assert result['coverage_summary']['complete'] == saved['coverage']['complete']
+    assert 'quotation_locations' in result['extraction_summary']
+    assert saved['coverage']['targets']
+
+
+def test_read_authority_failure_omits_whole_record_metadata(ops, monkeypatch):
+    rid, sid = add_web_source(ops, monkeypatch)
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {
+        'status': 'unavailable', 'error': 'The source returned HTTP 404.',
+        'http_status': 404, 'error_code': 'source_unavailable'})
+    result = research.read(ops, read_args(rid, sid))
+    assert result['error']
+    for key in ('coverage', 'extraction', 'authorities', 'review_items',
+                'review_limitations', 'interruption_recovery'):
+        assert key not in result
+    assert result['coverage_summary']['complete'] == record(
+        result['research_id'])['coverage']['complete']
+
+
+def test_search_result_keeps_findings_and_compact_summaries(ops, monkeypatch):
+    initial = research.lookup(ops, lookup_args('A cited case ' + CITATION))
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [web_result()], 'error': None})
+    result = research.search(ops, SimpleNamespace(
+        research_id=initial['research_id'], authority_ids=[],
+        query='Find the official source', provider='web'))
+    assert result['sources'] and result['source_count'] == 1
+    assert 'coverage' not in result and 'extraction' not in result
+    assert result['coverage_summary'] and result['extraction_summary']
+    assert result['research_id']
 
 
 def authority_web_sources(ops, monkeypatch, urls):

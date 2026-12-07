@@ -465,14 +465,64 @@ def lineage_head(ops, research_id, *, source_id=None, authority_ids=(), identity
     return best_id
 
 
-def _observation(uid, record, **extra):
-    """Return compact findings and coverage to the agent, with the full saved record available by ID."""
-    index = [{'id': item['id'], 'kind': item['kind'],
+def _authority_index(record):
+    return [{'id': item['id'], 'kind': item['kind'],
         'citation_as_written': item.get('citation_as_written'), 'case_name': item.get('case_name'),
         'lookup_citation': item.get('lookup_citation'),
         'occurrences': len(item.get('occurrences', [])), 'candidates': len(item.get('candidates', [])),
         'source_ids': item.get('source_ids', []), 'checking': item.get('checking', {})}
         for item in record['authorities']]
+
+
+def _coverage_summary(record):
+    coverage = record.get('coverage') or {}
+    return {
+        'complete': bool(coverage.get('complete')),
+        'discovery_mode': coverage.get('discovery_mode') or record.get('discovery_mode'),
+        'failed_chunk_count': len(coverage.get('failed_chunks') or []),
+        'limitation_count': len(coverage.get('limitations') or []),
+        'limitations': copy.deepcopy(coverage.get('limitations') or []),
+        'target_count': len(coverage.get('targets') or []),
+        'scope_count': len(coverage.get('scope') or []),
+    }
+
+
+def _extraction_summary(record):
+    extraction = extraction_report(record)
+    locations = extraction.get('quotation_locations') or {}
+    return {
+        'quotation_locations': {
+            key: locations.get(key, 0)
+            for key in ('resolved', 'unresolved', 'partial')
+        },
+        'metadata_warning_count': len(extraction.get('metadata_warnings') or []),
+        'quotation_limitation_count': len(extraction.get('quotation_limitations') or []),
+        'unattributed_quotation_count': len(extraction.get('unattributed_quotations') or []),
+        'quotation_limitations': copy.deepcopy(extraction.get('quotation_limitations') or []),
+    }
+
+
+def _observation(uid, record, *, include_authorities=False, include_recovery=False,
+                 include_extraction=False, **extra):
+    """Return operation-scoped findings with full record metadata behind research_id."""
+    result = {
+        'research_id': uid, 'artifact_id': uid, 'kind': RESEARCH_KIND,
+        'discovery_mode': record.get('discovery_mode'),
+        'authority_count': len(record['authorities']),
+        'source_count': len(record['sources']),
+        'coverage_summary': _coverage_summary(record),
+        'extraction_summary': _extraction_summary(record),
+        'message': ('Full research coverage, extraction and authority metadata remain '
+                    'under research_id; use list_documents or read_sources when needed.'),
+    }
+    if include_authorities:
+        result['authorities'] = _authority_index(record)
+    if include_recovery:
+        recovery = interruption_report(uid, record)
+        if recovery is not None:
+            result['interruption_recovery'] = recovery
+    if include_extraction:
+        result['extraction'] = extraction_report(record)
     # References must travel with the immutable snapshot that contains them.
     # Keep existing IDs and top-level fields for saved-call compatibility.
     for name in ('sources', 'citations', 'links'):
@@ -481,15 +531,8 @@ def _observation(uid, record, **extra):
                             **({'source_id': item['id']} if name in {'sources', 'links'} else {})}
                            if isinstance(item, dict) and (name != 'citations' or 'source_id' in item)
                            else item for item in extra[name]]
-    recovery = interruption_report(uid, record)
-    return {'research_id': uid, 'artifact_id': uid, 'kind': RESEARCH_KIND,
-        **({'interruption_recovery': recovery} if recovery is not None else {}),
-        'discovery_mode': record.get('discovery_mode'),
-        'authority_count': len(index), 'authorities': index,
-        'coverage': copy.deepcopy(record['coverage']),
-        'extraction': extraction_report(record),
-        'message': 'Research and source observations saved. Read the research artifact for details; missing coverage is not an invalidity finding.',
-        **extra}
+    result.update(extra)
+    return result
 
 
 def _compact_lookup_findings(raw, error):
@@ -1270,7 +1313,8 @@ def lookup(ops, args):
     provider_failures = [item for item in record['coverage']['failed_chunks'] if item['stage'] == 'courtlistener']
     provider_outcomes = [outcome for item in record['authorities'] for outcome in item.get('provider_outcomes', [])]
     review = citation_review.for_run(ops.row) if review_scope_id else {}
-    return _observation(uid, record, **review, sources=[_source_reference(source) for source in record['sources']
+    return _observation(uid, record, include_authorities=True, include_recovery=True,
+        include_extraction=True, **review, sources=[_source_reference(source) for source in record['sources']
         if source.get('type') == 'courtlistener'], error=bool(provider_failures and not any(
         outcome.get('status') in (200, 300, 400, 404) for outcome in provider_outcomes)))
 
@@ -1336,7 +1380,8 @@ def search(ops, args):
         'error': result.get('error'), **copy.deepcopy(findings)})
     uid = _persist(ops, record, parent)
     previews = [_source_reference(value) for value in found[:5]]
-    return _observation(uid, record, **findings, sources=previews, source_count=len(found),
+    return _observation(uid, record, include_authorities=True, include_recovery=True,
+        **findings, sources=previews, source_count=len(found),
         sources_truncated=len(found) > 5, search_error=result.get('error'), error=bool(result.get('error')))
 
 

@@ -56,7 +56,7 @@ def test_shared_quote_keeps_separate_attributions_and_source_exact_text(ops, mon
     wrong = next(r for r in result['review_items'] if r['citation'] == CITATION)
     assert wrong['case_name'] is None and wrong['reported_case_name'] == 'Wrong Caption'
     assert wrong['case_name_validation']['status'] == 'unconfirmed'
-    assert result['coverage']['complete']  # Citation location coverage only.
+    assert result['coverage_summary']['complete']  # Citation location coverage only.
     assert result['extraction']['metadata_warnings']
     assert result['extraction_warnings'][0]['metadata_warnings']
 
@@ -77,7 +77,7 @@ def test_failed_and_partial_quotes_do_not_erase_citation(ops, monkeypatch):
     assert missing['diagnostic']['paired_count'] == 0
     assert missing['diagnostic']['relationship_status'] == 'candidate_only'
     assert 'source_version' in missing['diagnostic']
-    assert result['coverage']['complete']
+    assert result['coverage_summary']['complete']
     rendered = review.render({**result, 'results': [{'review_item_id': result['review_items'][0]['review_item_id'],
         'status': 'unresolved', 'finding': 'Quotation comparison remains open.'}]})
     assert '1 unlocated' in rendered and 'outside the supplied scope' in rendered
@@ -101,7 +101,7 @@ def test_quote_survives_unlocated_citation_and_reports_its_own_ranges(ops, monke
     result = research.lookup(ops, lookup_args(text, mode='audit'))
     assert result['extraction']['citation_locations']['unresolved'] == 1
     assert result['extraction']['quotation_locations']['resolved'] == 1
-    assert not result['coverage']['complete']
+    assert not result['coverage_summary']['complete']
     assert result['review_items'][0]['location_uncertain']
     assert result['review_items'][0]['quotation_ids']
     assert result['extraction']['quotations'][0]['attributions'][0]['citation']['status'] == 'unresolved'
