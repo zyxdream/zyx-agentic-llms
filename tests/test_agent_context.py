@@ -382,7 +382,10 @@ def test_shortening_is_bounded_and_reports_complete_input_budget(context_row, mo
     before = completed_bytes(row)
     with pytest.raises(agent_context.CompactionError, match=f'usable input budget is {budget}'):
         prepare(row, request)
-    assert len(prompts) == 3
+    # A non-shrinking revision is cached, so the deferred retry path cannot
+    # repeat the same unsuccessful call; a shrinking one is followed by a
+    # second shortening attempt.
+    assert len(prompts) == (3 if shrinks else 2)
     assert checkpoint(row)['summary'] == (' finding' * (budget if shrinks else budget * 3)).strip()
     assert completed_bytes(row) == before
 
@@ -515,7 +518,14 @@ def test_controller_finishes_from_compacted_synthetic_working_state(context_row,
         assert all(value in text for value in ('$240', 'June 10', source_id, candidate_id, 'Acceptance remains unresolved'))
         return call('complete_task', {'response': facts + ' Acceptance remains unresolved.', 'candidate_id': None})
     monkeypatch.setattr(base, 'responses_completion', decide)
-    assert tick(row) == {'continued': True}
+    outcomes = []
+    while True:
+        outcome = tick(row)
+        outcomes.append(outcome)
+        if outcome == {'continued': True}:
+            break
+        assert 'compacting' in outcome or 'compacted' in outcome, outcome
+    assert {'compacting': True} in outcomes
     assert tick(row) == {'completed': True}
     assert prompts and checkpoint(row)
     assert row.status == 'completed' and len(state(row)['chat_history']) == 1
@@ -618,3 +628,131 @@ def test_v3_benchmark_summary_off_keeps_default_notice(agent, app, monkeypatch):
     project = json.loads(content.split('\n', 1)[1].rsplit('\n', 1)[0])
     assert project['summary'] == ''
     assert 'disabled' in project['notice']
+
+
+def test_deferred_compaction_raises_before_any_summarizer_call(context_row, monkeypatch):
+    row = context_row
+    add_group(row, [{'text': 'large deferred source ' * 8000}])
+    monkeypatch.setattr(base, 'chat_completion_parse',
+                        lambda *a, **kw: pytest.fail('Deferred compaction called the summarizer'))
+    token = claim(row)
+    with service.execution(row.id, token), pytest.raises(agent_context.CompactionWorkPending):
+        agent_context.prepare_input(row, request_for(row), defer_compaction=True)
+    assert checkpoint(row) is None
+    assert not json.loads(row.payload_json)['agent_context'].get('compaction_parts')
+
+
+def test_compaction_step_performs_one_summary_call_per_invocation(context_row, monkeypatch):
+    row = context_row
+    monkeypatch.setattr(agent_context, 'BATCH_TOKENS', 300)
+    add_group(row, [{'text': 'original evidence ' * 7000}])
+    prompts = []
+    def summarize(prompt, schema, **kwargs):
+        prompts.append(prompt)
+        return SimpleNamespace(summary='Keep source-material; one disputed fact remains unresolved.')
+    monkeypatch.setattr(base, 'chat_completion_parse', summarize)
+    token = claim(row)
+    outcomes = []
+    for _ in range(50):
+        before = len(prompts)
+        with service.execution(row.id, token):
+            outcome = agent_context.run_compaction_step(row, request_for(row))
+        assert len(prompts) - before <= 1
+        outcomes.append(outcome)
+        if not outcome['more']:
+            break
+    assert outcomes[-1]['more'] is False
+    assert len(prompts) >= 2
+    assert all(outcome['performed'] in (0, 1) for outcome in outcomes)
+    assert checkpoint(row)
+
+
+def test_compaction_step_resumes_from_saved_batches(context_row, monkeypatch):
+    row = context_row
+    monkeypatch.setattr(agent_context, 'BATCH_TOKENS', 300)
+    add_group(row, [{'text': 'original evidence ' * 7000}])
+    prompts = []
+    def summarize(prompt, schema, **kwargs):
+        prompts.append(prompt)
+        return SimpleNamespace(summary='Keep the saved findings; unresolved checks remain.')
+    monkeypatch.setattr(base, 'chat_completion_parse', summarize)
+    token = claim(row)
+    with service.execution(row.id, token):
+        first = agent_context.run_compaction_step(row, request_for(row))
+    assert first == {'performed': 1, 'more': True}
+    first_prompt = prompts[0]
+    for _ in range(50):
+        with service.execution(row.id, token):
+            outcome = agent_context.run_compaction_step(row, request_for(row))
+        if not outcome['more']:
+            break
+    assert prompts.count(first_prompt) == 1
+    assert checkpoint(row)
+
+
+def test_compaction_marker_preserves_completed_batches(context_row):
+    row = context_row
+    token = claim(row)
+    with service.execution(row.id, token):
+        agent_context._save(row, 'compaction_parts', ('batch-key', 'saved summary'))
+        agent_context.mark_compaction_pending(row, 'needs another summarizer step')
+        context = json.loads(row.payload_json)['agent_context']
+        assert context['compaction_parts'] == {'batch-key': 'saved summary'}
+        assert agent_context.compaction_pending(row)
+        agent_context.clear_compaction_pending(row)
+    context = json.loads(row.payload_json)['agent_context']
+    assert not context.get('compaction_pending')
+    assert context['compaction_parts'] == {'batch-key': 'saved summary'}
+
+
+def test_advance_runs_compaction_before_the_controller_decision(context_row, monkeypatch):
+    from tests.test_agent_controller import call
+    row = context_row
+    add_group(row, [{'text': 'large pending source ' * 9000}])
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row))
+    prompts = summary_provider(monkeypatch, 'Keep source-1 and the current candidate.')
+    decisions = []
+    def decide(request):
+        decisions.append(request)
+        return call('complete_task', {'response': 'Done.', 'candidate_id': None})
+    monkeypatch.setattr(base, 'responses_completion', decide)
+
+    assert tick(row) == {'compacting': True}
+    assert decisions == [] and prompts == []
+    db.session.expire_all()
+    assert row.phase == 'compaction'
+    assert service.status(row)['info']['status'] == 'Compacting earlier steps'
+
+    while True:
+        before_prompts = len(prompts)
+        outcome = tick(row)
+        if outcome == {'continued': True}:
+            assert len(decisions) == 1 and len(prompts) >= 1
+            break
+        assert 'compacted' in outcome, outcome
+        assert decisions == []
+        assert len(prompts) - before_prompts <= 1
+    assert tick(row) == {'completed': True}
+
+
+def test_retry_resumes_deferred_compaction_without_repeating_batches(context_row, monkeypatch):
+    row = context_row
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row))
+    monkeypatch.setattr(agent_context, 'BATCH_TOKENS', 3000)
+    add_group(row, [{'text': 'retry evidence ' * 3000}])
+    prompts = summary_provider(monkeypatch, 'Keep source-1; unresolved checks remain.')
+    monkeypatch.setattr(base, 'responses_completion',
+                        lambda request: pytest.fail('Controller ran before compaction finished'))
+    assert tick(row) == {'compacting': True}
+    first = tick(row)
+    assert 'compacted' in first and first['more'] is True
+    first_prompt = prompts[0]
+    service.stop(row, 'Worker stopped during deferred compaction')
+    service.retry(row)
+    tasks.dispatch(row)
+    for _ in range(50):
+        outcome = tick(row)
+        if 'compacted' in outcome and outcome['more'] is False:
+            break
+    assert prompts.count(first_prompt) == 1
+    assert agent_context.compaction_pending(row) is False

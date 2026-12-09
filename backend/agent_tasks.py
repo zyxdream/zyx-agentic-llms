@@ -529,6 +529,18 @@ def initialize(row):
     row.phase = 'agent'
     db.session.commit()
 
+def controller_request(row):
+    """Build the controller provider request without dispatching it.
+
+    Context compaction measures exactly the payload the next decision would
+    send, so its budget matches the eventual call.
+    """
+    from backend.ai.providers import current_provider
+    data = json.loads(row.data_json)
+    controller = model_settings.run_model_setting(data, 'controller')
+    return current_provider().request(model=controller['model'], effort=controller['effort'],
+                                      tools=agent_tools.definitions(row))
+
 def model_request(row):
     """Ask the controller LLM to choose the next application action.
 
@@ -543,7 +555,7 @@ def model_request(row):
     try:
         supplied = []
         def prepare(request):
-            items = agent_context.prepare_input(row, request)
+            items = agent_context.prepare_input(row, request, defer_compaction=True)
             supplied[:] = items
             return items
         try:
@@ -721,12 +733,22 @@ def advance(self, workflow_id):
     if not token:
         return {'stale': True}
     row = db.session.get(service.Workflow, workflow_id)
+    from backend.util import agent_context
     try:
         with service.execution(row.id, token), task_llm_usage_scope(row.chat_thread_id, LLM_USAGE_CHAT):
             if service.complete_published_answer(row):
                 return {'completed': True}
             initialize(row)
             working_draft.ensure(row)
+            if agent_context.compaction_pending(row):
+                outcome = agent_context.run_compaction_step(row, controller_request(row))
+                row = locked_workflow(row.id, token)
+                row.phase = 'compaction' if outcome['more'] else 'agent'
+                row.last_progress_at = service.now()
+                next_task_id = service.prepare_agent_dispatch(row)
+                db.session.commit()
+                dispatch(row, task_id=next_task_id)
+                return {'compacted': True, 'more': outcome['more']}
             step = steps(row).filter(AgentStep.state != 'ready').first()
             if step is None:
                 locked_workflow(row.id, token)
@@ -735,7 +757,18 @@ def advance(self, workflow_id):
             row.phase, row.last_progress_at = ('agent' if step.kind == 'model' else 'tool', service.now())
             db.session.commit()
             if step.kind == 'model':
-                result, calls = model_request(row)
+                try:
+                    result, calls = model_request(row)
+                except agent_context.CompactionWorkPending as exc:
+                    # Compaction runs as its own worker step before the decision.
+                    row = locked_workflow(row.id, token)
+                    agent_context.mark_compaction_pending(row, str(exc))
+                    step.state, step.updated_at = ('queued', service.now())
+                    row.phase, row.last_progress_at = ('compaction', service.now())
+                    next_task_id = service.prepare_agent_dispatch(row)
+                    db.session.commit()
+                    dispatch(row, task_id=next_task_id)
+                    return {'compacting': True}
                 row = locked_workflow(row.id, token)
                 step.result_json, step.state = (service.encode(result), 'ready')
                 receipt_summary = {k: result[k] for k in
@@ -802,7 +835,8 @@ def advance(self, workflow_id):
             db.session.commit()
         dispatch(row, task_id=next_task_id)
         return {'continued': True}
-    except (service.WorkflowStopped, PreparationError, ContextBudgetExceeded, SoftTimeLimitExceeded, ControllerError) as exc:
+    except (service.WorkflowStopped, PreparationError, ContextBudgetExceeded, SoftTimeLimitExceeded,
+            ControllerError, agent_context.CompactionError) as exc:
         db.session.rollback()
         stop_owned_workflow(workflow_id, token, str(exc) or 'The agent worker reached its execution timeout. Click Retry to resume saved work.')
         return {'stopped': True}

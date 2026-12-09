@@ -10,7 +10,7 @@ source versions, worker ownership, cancellation and context limits.
 | Area | Current behavior |
 | --- | --- |
 | Local environment | Independent `dev-monica` configuration, ignored root `.env`, SQLite under `instance/`, owned Redis on 6390, frontend 3010 and API 5010. |
-| Agent execution | Save each decision and tool result, execute one step per worker invocation, and resume saved work on explicit Retry. No fixed retrieval/drafting/verification pipeline. Provider calls stream with idle-timeout retry and lease heartbeats. |
+| Agent execution | Save each decision and tool result, execute one step per worker invocation, and resume saved work on explicit Retry. No fixed retrieval/drafting/verification pipeline. Provider calls stream with idle-timeout retry and lease heartbeats; compaction runs as its own step before the deferred decision. |
 | Source preparation | `attachment-blocks-v4` retains canonical extracted text, offsets and available native structure. PDF paragraph numbers and reading order are not inferred. Existing preparations are not rewritten. |
 | Source search | Structured questions, lexical alternatives, phrases and locations; shared excerpts, request attribution, fair bounded delivery and repeatable SQL-backed continuation. |
 | Document reading | Full/selective reading sessions for summaries, comparisons, style examples and reviews. Track returned, presented and note-linked source ranges separately. |

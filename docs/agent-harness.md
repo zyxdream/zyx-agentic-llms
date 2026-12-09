@@ -122,6 +122,9 @@ stateDiagram-v2
 Each `advance` call performs exactly one step. A model turn that returns three
 tool calls creates three steps; each executes in its own worker invocation. That
 keeps worker time bounded and makes retries and inspection straightforward.
+When the next controller input needs compaction, the worker performs exactly one
+summarizer call in its own invocation and re-dispatches; the queued decision runs
+only after compaction finishes, with a fresh worker budget.
 
 ## What the controller sees
 
@@ -696,7 +699,9 @@ flowchart TB
   clarifications, material purposes, analysis-report/target_ids pairs, unresolved
   findings and outstanding checks.
 - Summarization itself is batched and checkpointed, so a long compaction can
-  resume instead of restarting.
+  resume instead of restarting. Each batch runs as its own worker invocation:
+  the controller decision is deferred until compaction completes, so one step
+  never bundles summarizer calls with the controller call.
 - The 4,000-token summary size is a soft target, not an acceptance limit.
   An over-target summary does not require shortening merely to hit that target.
   Actual summary size counts toward the complete request. If history compaction
@@ -750,6 +755,7 @@ only those into observations; every other budget error stops the run.
 | Stalled provider stream | Idle-read timeout aborts the attempt; the step retries within its own budget |
 | Cancellation during a model call | The streaming heartbeat rejects the lease and aborts the in-flight response |
 | Compaction failure | Saved checkpoint retained; explicit Retry continues |
+| Compaction needed before a decision | One summarizer call per worker invocation; the saved decision runs after compaction completes |
 | Worker loss or task timeout | Errback marks the task failed; lease and deadline checks prevent late writes |
 | Queue delivery lost after commit | Beat reconciler re-dispatches the saved task ID |
 | Cancellation | Run status changes and the lease is invalidated; late workers cannot publish |

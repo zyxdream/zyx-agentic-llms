@@ -8,12 +8,24 @@ class OpenAIProvider:
         from backend.ai.base import chat_completion_parse
         return chat_completion_parse(prompt, schema, **options)
 
-    def decide(self, *, model, effort, tools, prepare_input):
-        from backend.ai.base import responses_completion, _effective_reasoning_effort
-        request = dict(model=model, tools=tools, tool_choice='required', parallel_tool_calls=False,
-                       store=False, include=['reasoning.encrypted_content'])
+    def request(self, *, model, effort, tools):
+        """Build the controller request without dispatching it.
+
+        The same payload is either sent by ``decide`` or measured by context
+        compaction, so the token budget always matches the eventual call.
+        """
+        from backend.ai.base import _effective_reasoning_effort
+        value = dict(model=model, tools=tools, tool_choice='required',
+                     parallel_tool_calls=False, store=False,
+                     include=['reasoning.encrypted_content'])
         effort = _effective_reasoning_effort(model, effort)
-        if effort: request['reasoning'] = {'effort': effort}
+        if effort:
+            value['reasoning'] = {'effort': effort}
+        return value
+
+    def decide(self, *, model, effort, tools, prepare_input):
+        from backend.ai.base import responses_completion
+        request = self.request(model=model, effort=effort, tools=tools)
         request['input'] = prepare_input(request)
         response = responses_completion(request)
         if response is None: raise ValueError('The controller provider returned no response.')

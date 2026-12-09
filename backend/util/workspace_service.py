@@ -355,7 +355,7 @@ def status(row):
     document = workspace_store.document_for_chat(row.chat_thread_id, row.draft_document_id)
     agent = progress(row)
     operation = agent['current_operation']
-    label = 'Waiting for your answer' if row.status == 'awaiting_user_confirmation' else 'Finished' if row.status == 'completed' else 'Request cancelled' if row.status == 'cancelled' else 'Choosing next action' if operation == 'choose_next_action' else operation.replace('_', ' ').capitalize()
+    label = 'Waiting for your answer' if row.status == 'awaiting_user_confirmation' else 'Finished' if row.status == 'completed' else 'Request cancelled' if row.status == 'cancelled' else 'Compacting earlier steps' if row.phase == 'compaction' else 'Choosing next action' if operation == 'choose_next_action' else operation.replace('_', ' ').capitalize()
     return {'run_id': row.id, 'conversation_id': chat.public_id, 'document_id': document.public_id, 'status': row.status, 'phase': row.phase, 'ready': row.status != 'running', 'successful': row.status == 'completed', 'state': 'REVOKED' if row.status == 'cancelled' else row.status, 'info': {'status': row.error_message or label, 'agent': agent}, 'value': json.loads(row.result_json) if row.result_json else None}
 
 def stop(row, message=None, cancelled=False):
