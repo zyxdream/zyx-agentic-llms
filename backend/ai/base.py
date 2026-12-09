@@ -1,4 +1,4 @@
-from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError
+from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError, Timeout
 import os
 import random
 from email.utils import parsedate_to_datetime
@@ -8,6 +8,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel
 import re
 from time import sleep
+import time
 from datetime import datetime, timezone
 import logging
 from backend.util.task_analytics import record_scoped_llm_response
@@ -20,6 +21,18 @@ GPT_6_SOL_MODEL = 'gpt-6-sol'
 MAX_RETRIES = 50
 CHAT_COMPLETION_MAX_ATTEMPTS = 4
 CHAT_COMPLETION_MAX_RETRY_DELAY_SECONDS = 60
+# Worker provider calls stream by default. A stalled connection then surfaces as
+# an idle-read timeout within seconds and the attempt is retried inside the same
+# step, instead of occupying the whole Celery execution budget.
+OPENAI_STREAMING = os.getenv('OPENAI_STREAMING', '1') != '0'
+STREAM_CONNECT_TIMEOUT_SECONDS = float(os.getenv('OPENAI_STREAM_CONNECT_TIMEOUT_SECONDS', '15'))
+STREAM_READ_TIMEOUT_SECONDS = float(os.getenv('OPENAI_STREAM_READ_TIMEOUT_SECONDS', '90'))
+STREAM_WRITE_TIMEOUT_SECONDS = float(os.getenv('OPENAI_STREAM_WRITE_TIMEOUT_SECONDS', '30'))
+STREAM_POOL_TIMEOUT_SECONDS = float(os.getenv('OPENAI_STREAM_POOL_TIMEOUT_SECONDS', '15'))
+STREAM_HEARTBEAT_SECONDS = float(os.getenv('OPENAI_STREAM_HEARTBEAT_SECONDS', '30'))
+STREAM_NO_PROGRESS_SECONDS = float(os.getenv('OPENAI_STREAM_NO_PROGRESS_SECONDS', '180'))
+_STREAM_TERMINAL_EVENTS = {'response.completed', 'response.failed', 'response.incomplete'}
+_STREAM_IDLE_EVENTS = {'response.in_progress', 'response.queued'}
 _OPENAI_RETRY_HINT_PATTERN = re.compile('Please try again in (?:(\\d+(?:\\.\\d+)?)ms|(\\d+(?:\\.\\d+)?)s)')
 _ResponseValue = TypeVar('_ResponseValue')
 _ParsedModel = TypeVar('_ParsedModel', bound=BaseModel)
@@ -169,6 +182,56 @@ def _effective_reasoning_effort(model: str, reasoning_effort: str | None) -> str
         return reasoning_effort
     return 'medium' if model in {GPT_6_SOL_MODEL, GPT_6_1_SOL_MODEL} else None
 
+class StreamNoProgress(RuntimeError):
+    """A streamed provider call stopped producing semantic events."""
+
+
+def _stream_event_advances(event) -> bool:
+    return getattr(event, 'type', '') not in _STREAM_IDLE_EVENTS
+
+
+def _stream_heartbeat():
+    """Recheck ownership during a stream; no-op outside an owned agent step."""
+    from backend.util.workspace_service import current_execution, heartbeat
+    if current_execution():
+        heartbeat()
+
+
+def _stream_response(request_kwargs, *, text_format=None, operation='stream'):
+    """Run one streamed Responses attempt and return its final response.
+
+    A stalled transport raises ``APITimeoutError``; a stream that only emits
+    non-semantic events raises ``StreamNoProgress``. Both are retried by
+    ``_responses_with_retries`` inside the same worker step. ``WorkflowStopped``
+    from a lost lease or cancellation aborts the stream immediately.
+    """
+    kwargs = {key: value for key, value in request_kwargs.items() if key != 'text_format'}
+    kwargs['timeout'] = Timeout(connect=STREAM_CONNECT_TIMEOUT_SECONDS,
+                                read=STREAM_READ_TIMEOUT_SECONDS,
+                                write=STREAM_WRITE_TIMEOUT_SECONDS,
+                                pool=STREAM_POOL_TIMEOUT_SECONDS)
+    if text_format is not None:
+        kwargs['text_format'] = text_format
+    terminal = None
+    instant = time.monotonic()
+    last_semantic = last_beat = instant
+    with get_openai_client().responses.stream(**kwargs) as stream:
+        for event in stream:
+            instant = time.monotonic()
+            if _stream_event_advances(event):
+                last_semantic = instant
+            elif instant - last_semantic > STREAM_NO_PROGRESS_SECONDS:
+                raise StreamNoProgress(operation + ' streamed events stopped advancing')
+            if instant - last_beat >= STREAM_HEARTBEAT_SECONDS:
+                _stream_heartbeat()
+                last_beat = instant
+            if getattr(event, 'type', '') in _STREAM_TERMINAL_EVENTS:
+                terminal = event
+        if terminal is not None and getattr(terminal, 'type', '') == 'response.completed':
+            return stream.get_final_response()
+    return getattr(terminal, 'response', None)
+
+
 def _responses_with_retries(*, model: str, operation: str, request: Callable[[], object], extract: Callable[[object], _ResponseValue | None], token_counter=None, raise_on_incomplete=False) -> _ResponseValue | None:
     """Run one Responses request with bounded retries and per-attempt accounting."""
     from backend.util.workspace_service import WorkflowStopped
@@ -179,7 +242,7 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
         status = None
         try:
             response = request()
-        except APIConnectionError as error:
+        except (APIConnectionError, StreamNoProgress) as error:
             failure_class = type(error).__name__
             retry_delay = _chat_completion_backoff_seconds(attempt)
         except APIStatusError as error:
@@ -257,84 +320,32 @@ def chat_completion(prompt: str, model: str=DEFAULT_MODEL, *, sys_prompt: str=SY
     response = responses_completion(request_kwargs, token_counter=token_counter)
     return _value_from_object(response, 'output_text') if response is not None else None
 
+def _controller_output(response):
+    """Accept a completed response that carries text or at least one action."""
+    output_text = _value_from_object(response, 'output_text')
+    if output_text is not None and str(output_text).strip():
+        return response
+    if any(_value_from_object(item, 'type') == 'function_call'
+           for item in _value_from_object(response, 'output', []) or []):
+        return response
+    return None
+
 def responses_completion(request_kwargs, *, token_counter=None):
     """Send prepared context and available tool definitions to the LLM.
 
     Return the complete model response so the controller can read its requested
-    tool calls, using the existing shared retry and usage-accounting behavior.
+    tool calls. Worker calls stream by default; ``OPENAI_STREAMING=0`` restores
+    the unary request path.
     """
-    from backend.util.workspace_service import WorkflowStopped
-    from backend.util.attachment_parser import WorkPending
     from backend.ai.token_budget import validate_text_request
     validate_text_request(request_kwargs)
     model = request_kwargs['model']
-    for attempt in range(1, CHAT_COMPLETION_MAX_ATTEMPTS + 1):
-        retry_delay = None
-        try:
-            logger.info('chat_completion attempt=%s/%s model=%s', attempt, CHAT_COMPLETION_MAX_ATTEMPTS, model)
-            response = get_openai_client().responses.create(**request_kwargs)
-            record_scoped_llm_response(response, model=model)
-            total_tokens = _chat_completion_response_total_tokens(response)
-            if token_counter is not None:
-                token_counter['total'] = token_counter.get('total', 0) + total_tokens
-            response_id = _value_from_object(response, 'id')
-            status = _value_from_object(response, 'status') or 'completed'
-            if _chat_completion_has_refusal(response):
-                logger.warning('chat_completion refusal model=%s attempt=%s response_id=%s status=%s', model, attempt, response_id, status)
-                return None
-            if status == 'incomplete':
-                incomplete_details = _value_from_object(response, 'incomplete_details')
-                incomplete_reason = _value_from_object(incomplete_details, 'reason', 'unknown')
-                logger.warning('chat_completion incomplete model=%s attempt=%s response_id=%s reason=%s', model, attempt, response_id, incomplete_reason)
-                return None
-            if status == 'failed':
-                response_error_code = _chat_completion_response_error_code(response)
-                if response_error_code in _CHAT_COMPLETION_TRANSIENT_RESPONSE_CODES:
-                    logger.warning('chat_completion transient_response model=%s attempt=%s response_id=%s code=%s', model, attempt, response_id, response_error_code)
-                    retry_delay = _chat_completion_backoff_seconds(attempt)
-                else:
-                    logger.warning('chat_completion terminal_response model=%s attempt=%s response_id=%s status=%s code=%s', model, attempt, response_id, status, response_error_code)
-                    return None
-            elif status in {'cancelled', 'queued', 'in_progress'}:
-                logger.warning('chat_completion unusable_response model=%s attempt=%s response_id=%s status=%s', model, attempt, response_id, status)
-                return None
-            elif status != 'completed':
-                logger.warning('chat_completion unknown_response_status model=%s attempt=%s response_id=%s status=%s', model, attempt, response_id, status)
-                return None
-            else:
-                output_text = _value_from_object(response, 'output_text')
-                if output_text is not None and str(output_text).strip() or any((_value_from_object(item, 'type') == 'function_call' for item in _value_from_object(response, 'output', []) or [])):
-                    return response
-                logger.warning('chat_completion empty_response model=%s attempt=%s response_id=%s status=%s', model, attempt, response_id, status)
-                retry_delay = _chat_completion_backoff_seconds(attempt)
-        except APIConnectionError as error:
-            logger.warning('chat_completion retryable_exception model=%s attempt=%s error_type=%s', model, attempt, type(error).__name__)
-            retry_delay = _chat_completion_backoff_seconds(attempt)
-        except APIStatusError as error:
-            status_code = getattr(error, 'status_code', None)
-            error_code = _chat_completion_error_code(error)
-            if not _chat_completion_should_retry_status_error(error):
-                logger.warning('chat_completion terminal_api_error model=%s attempt=%s status_code=%s code=%s error_type=%s', model, attempt, status_code, error_code, type(error).__name__)
-                return None
-            retry_delay = _chat_completion_status_retry_delay(error, attempt, operation='chat_completion', model=model)
-            logger.warning('chat_completion retryable_api_error model=%s attempt=%s status_code=%s code=%s error_type=%s', model, attempt, status_code, error_code, type(error).__name__)
-        except OpenAIError as error:
-            logger.warning('chat_completion terminal_openai_error model=%s attempt=%s error_type=%s', model, attempt, type(error).__name__)
-            return None
-        except (SoftTimeLimitExceeded, WorkflowStopped, WorkPending):
-            raise
-        except Exception as error:
-            logger.warning('chat_completion unexpected_error model=%s attempt=%s error_type=%s', model, attempt, type(error).__name__, exc_info=True)
-            return None
-        if attempt == CHAT_COMPLETION_MAX_ATTEMPTS:
-            break
-        if retry_delay > CHAT_COMPLETION_MAX_RETRY_DELAY_SECONDS:
-            logger.warning('chat_completion retry_delay_too_long model=%s attempt=%s delay=%s', model, attempt, retry_delay)
-            return None
-        logger.warning('chat_completion retrying model=%s next_attempt=%s delay=%s', model, attempt + 1, retry_delay)
-        sleep(retry_delay)
-    logger.warning('chat_completion attempts_exhausted model=%s attempts=%s', model, CHAT_COMPLETION_MAX_ATTEMPTS)
-    return None
+    if OPENAI_STREAMING:
+        request = lambda: _stream_response(request_kwargs, operation='chat_completion')
+    else:
+        request = lambda: get_openai_client().responses.create(**request_kwargs)
+    return _responses_with_retries(model=model, operation='chat_completion', request=request,
+                                   extract=_controller_output, token_counter=token_counter)
 
 def chat_completion_j(prompt: str, model=DEFAULT_MODEL, sys_prompt=SYSTEM_PROMPT, token_counter=None, reasoning_effort: str | None=None) -> str | None:
     """Deprecated raw-JSON compatibility path for callers without typed schemas."""
@@ -344,7 +355,8 @@ def chat_completion_j(prompt: str, model=DEFAULT_MODEL, sys_prompt=SYSTEM_PROMPT
         request_kwargs['reasoning'] = {'effort': effective_effort}
     from backend.ai.token_budget import validate_text_request
     validate_text_request(request_kwargs)
-    return _responses_with_retries(model=model, operation='chat_completion_j', request=lambda : get_openai_client().responses.create(**request_kwargs), extract=lambda response: _value_from_object(response, 'output_text'), token_counter=token_counter)
+    request = (lambda: _stream_response(request_kwargs, operation='chat_completion_j')) if OPENAI_STREAMING else (lambda: get_openai_client().responses.create(**request_kwargs))
+    return _responses_with_retries(model=model, operation='chat_completion_j', request=request, extract=lambda response: _value_from_object(response, 'output_text'), token_counter=token_counter)
 
 def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, model: str, reasoning_effort: str | None, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, max_output_tokens: int | None=None, raise_on_incomplete: bool=False) -> _ParsedModel | None:
     """Return a validated Pydantic result from a single-turn Responses request."""
@@ -357,7 +369,13 @@ def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, mo
     from backend.ai.token_budget import validate_text_request
     from backend.ai.parse_diagnostics import parse_response
     validate_text_request(request_kwargs)
-    return _responses_with_retries(model=model, operation='chat_completion_parse', request=lambda : parse_response(get_openai_client(), request_kwargs), extract=lambda response: _value_from_object(response, 'output_parsed'), token_counter=token_counter, raise_on_incomplete=raise_on_incomplete)
+    diagnostics = os.environ.get('LLM_PARSE_DIAGNOSTICS_DIR')
+    if OPENAI_STREAMING and not diagnostics:
+        request = lambda: _stream_response(request_kwargs, text_format=response_model, operation='chat_completion_parse')
+    else:
+        # Opt-in diagnostics retain the raw unary response for evidence capture.
+        request = lambda: parse_response(get_openai_client(), request_kwargs)
+    return _responses_with_retries(model=model, operation='chat_completion_parse', request=request, extract=lambda response: _value_from_object(response, 'output_parsed'), token_counter=token_counter, raise_on_incomplete=raise_on_incomplete)
 
 def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains: Optional[list[str]]=None, return_meta: bool=False, reasoning_effort: str | None=None, *, sys_prompt: str | None=None, prev_prompt_output: list[tuple[str, str]] | None=None):
     """Run a web-enabled response and return the text.
@@ -381,8 +399,8 @@ def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains
         request_kwargs['reasoning'] = {'effort': effective_effort}
     for attempt in range(1, CHAT_COMPLETION_MAX_ATTEMPTS + 1):
         try:
-            resp = get_openai_client().responses.create(**request_kwargs)
-        except APIConnectionError as error:
+            resp = _stream_response(request_kwargs, operation='web_search_completion') if OPENAI_STREAMING else get_openai_client().responses.create(**request_kwargs)
+        except (APIConnectionError, StreamNoProgress) as error:
             last_error = error
             retry_delay = _chat_completion_backoff_seconds(attempt)
         except APIStatusError as error:

@@ -7,6 +7,7 @@ import httpx2 as httpx
 from openai import OpenAI
 
 from backend.ai import base
+from tests.util import sse
 
 
 def test_shared_client_negotiates_supported_compression_and_reuses_client(monkeypatch):
@@ -20,7 +21,7 @@ def test_shared_client_negotiates_supported_compression_and_reuses_client(monkey
     assert constructor.call_args.kwargs['max_retries'] == 0
 
 
-def test_real_sdk_decodes_negotiated_gzip_tool_response(monkeypatch):
+def test_unary_escape_hatch_decodes_negotiated_gzip_tool_response(monkeypatch):
     observed = []
     payload = {'id': 'resp_offline', 'object': 'response', 'created_at': 1,
                'model': 'gpt-6-luna', 'status': 'completed',
@@ -37,6 +38,7 @@ def test_real_sdk_decodes_negotiated_gzip_tool_response(monkeypatch):
 
     transport = httpx.Client(transport=httpx.MockTransport(provider))
     monkeypatch.setattr(base, 'client', None)
+    monkeypatch.setattr(base, 'OPENAI_STREAMING', False)
     monkeypatch.setattr(base, 'OpenAI', lambda **kwargs: OpenAI(
         **{**kwargs, 'api_key': 'offline-placeholder'}, http_client=transport))
     try:
@@ -49,5 +51,27 @@ def test_real_sdk_decodes_negotiated_gzip_tool_response(monkeypatch):
         # Worker-scoped timeout copies must preserve compression negotiation.
         assert base.client.with_options(timeout=None).default_headers['Accept-Encoding'] == 'gzip, deflate'
         assert len(observed) == 1
+    finally:
+        transport.close()
+
+
+def test_default_streaming_path_sends_the_same_compression_header(monkeypatch):
+    observed = []
+
+    def provider(request):
+        observed.append(request.headers['accept-encoding'])
+        return httpx.Response(200, content=sse.sse(sse.completed([sse.function_call_item()])),
+                              headers={'Content-Type': 'text/event-stream'})
+
+    transport = httpx.Client(transport=httpx.MockTransport(provider))
+    monkeypatch.setattr(base, 'client', None)
+    monkeypatch.setattr(base, 'OPENAI_STREAMING', True)
+    monkeypatch.setattr(base, 'OpenAI', lambda **kwargs: OpenAI(
+        **{**kwargs, 'api_key': 'offline-placeholder'}, http_client=transport))
+    try:
+        result = base.responses_completion({'model': 'gpt-6-luna', 'input': 'Offline test'})
+        assert result is not None
+        assert result.output[0].name == 'list_documents'
+        assert observed == ['gzip, deflate']
     finally:
         transport.close()

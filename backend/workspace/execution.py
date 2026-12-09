@@ -5,8 +5,7 @@ from celery import shared_task
 from flask import current_app
 from backend.database import db
 from backend.util import workspace_service as service
-from backend.util.workspace_service import Workflow, WorkflowStopped, now
-LEASE_SECONDS = 1320
+from backend.util.workspace_service import Workflow, WorkflowStopped, LEASE_SECONDS, now
 TASK_OPTIONS = dict(bind=True, ignore_result=False, acks_late=False,
     reject_on_worker_lost=False, acks_on_failure_or_timeout=True,
     max_retries=0, soft_time_limit=1200, time_limit=1260)

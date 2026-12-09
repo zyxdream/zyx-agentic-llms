@@ -130,6 +130,9 @@ def test_llm_wrapper_records_provider_usage_before_output_validation(monkeypatch
         responses=SimpleNamespace(create=lambda **kwargs: response)
     )
     monkeypatch.setattr(base, "get_openai_client", lambda: client)
+    # This wrapper case exercises the unary escape hatch; the streamed usage path
+    # is covered by tests/test_streaming_transport.py.
+    monkeypatch.setattr(base, "OPENAI_STREAMING", False)
     monkeypatch.setattr(
         task_analytics,
         "increment_task_analytics",

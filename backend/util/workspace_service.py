@@ -15,6 +15,9 @@ from backend.models import WorkspaceRun as Workflow, ChatThread, TextEntry
 from backend.util.account_access import AccountUnavailable, require_enabled_account
 _execution = ContextVar('workspace_execution', default=None)
 ACTIVE = ('running', 'awaiting_user_confirmation')
+# One ownership window per claimed step. A streaming provider call extends it
+# through heartbeat() while the worker is demonstrably alive.
+LEASE_SECONDS = 1320
 
 class WorkflowStopped(Exception):
     """Stop an obsolete/cancelled attempt without treating it as an LLM error."""
@@ -208,6 +211,31 @@ def before_call():
     if current_execution() is not None:
         validate_execution()
         db.session.commit()
+
+def heartbeat(seconds=None):
+    """Extend the live worker's SQL lease while a streamed provider call runs.
+
+    Only the current lease token may extend ownership, and only while the run is
+    still active and before its deadline. A zero-row update means the run was
+    cancelled, the deadline passed or another attempt owns the lease; the caller
+    then stops instead of waiting for a response that can no longer be used.
+    """
+    context = _execution.get()
+    if not context or not context['token']:
+        return False
+    instant = now()
+    extension = timedelta(seconds=LEASE_SECONDS if seconds is None else seconds)
+    updated = Workflow.query.filter(
+        Workflow.id == context['id'], Workflow.status == 'running',
+        Workflow.lease_token == context['token'],
+        Workflow.lease_until.isnot(None), Workflow.lease_until > instant,
+        Workflow.deadline > instant,
+    ).update({'lease_until': instant + extension, 'last_progress_at': instant,
+              'updated_at': instant}, synchronize_session=False)
+    db.session.commit()
+    if not updated:
+        raise WorkflowStopped('This worker no longer owns the request.')
+    return True
 
 def guard_chat_write(state, memory):
     """Authorize a prospective publication against the locked canonical draft.

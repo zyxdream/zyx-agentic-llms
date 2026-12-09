@@ -118,6 +118,11 @@ Put the generated value in `ZYX_FLASK_SECRET_KEY`. Fill the rest:
 | `WORKSPACE_LEGAL_ENABLED` | `1` enables legal tools; `0` removes them. |
 | `LEGAL_API_TIMEOUT_SECONDS` | Optional CourtListener API request/response deadline; default `20`. |
 | `LEGAL_SOURCE_TIMEOUT_SECONDS` | Optional web/PDF source download deadline; default `45`. |
+| `OPENAI_STREAMING` | `1` streams worker provider calls (default); `0` restores the unary request path. |
+| `OPENAI_STREAM_READ_TIMEOUT_SECONDS` | Idle read deadline between streamed events before the attempt is retried; default `90`. |
+| `OPENAI_STREAM_HEARTBEAT_SECONDS` | Lease/cancellation heartbeat during a streamed call; default `30`. |
+| `OPENAI_STREAM_NO_PROGRESS_SECONDS` | Maximum time between semantic events before the attempt is retried; default `180`. |
+| `OPENAI_STREAM_CONNECT_TIMEOUT_SECONDS`, `OPENAI_STREAM_WRITE_TIMEOUT_SECONDS`, `OPENAI_STREAM_POOL_TIMEOUT_SECONDS` | Optional transport deadlines for streamed calls; defaults `15`, `30` and `15`. |
 | `FREE_LAW_API_TOKEN` | Optional CourtListener token; anonymous access is rate-limited. |
 | `ZYX_DATABASE_URL` | Optional absolute SQLite URL inside this project's `instance/`. |
 | `ZYX_AWS_REGION` | Optional, for cloud OCR. |

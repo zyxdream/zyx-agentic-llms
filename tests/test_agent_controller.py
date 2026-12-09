@@ -881,3 +881,43 @@ def test_search_chat_history_excludes_recent_two_turns(agent, monkeypatch):
     assert 'turn-0' in ids
     assert 'turn-2' not in ids and 'turn-3' not in ids
     assert result['searched_turns'] == 2
+
+
+def _owned_lease(agent, token='live-worker'):
+    agent.lease_token, agent.lease_until = token, service.now() + timedelta(minutes=1)
+    db.session.commit()
+    return token
+
+
+def test_heartbeat_extends_the_live_worker_lease(agent):
+    token = _owned_lease(agent)
+    before = service.now()
+    with service.execution(agent.id, token):
+        assert service.heartbeat() is True
+    db.session.expire_all()
+    assert agent.lease_token == token
+    assert agent.lease_until > before + timedelta(minutes=21)
+    assert agent.last_progress_at >= before
+
+
+@pytest.mark.parametrize('failure', ['replaced', 'cancelled', 'expired', 'deadline'])
+def test_heartbeat_rejects_a_lease_that_can_no_longer_write(agent, failure):
+    token = _owned_lease(agent)
+    if failure == 'replaced':
+        agent.lease_token = 'replacement-worker'
+    elif failure == 'cancelled':
+        agent.status = 'cancelled'
+    elif failure == 'expired':
+        agent.lease_until = service.now() - timedelta(seconds=1)
+    else:
+        agent.deadline = service.now() - timedelta(seconds=1)
+    db.session.commit()
+    before = agent.lease_until
+    with service.execution(agent.id, token), pytest.raises(service.WorkflowStopped):
+        service.heartbeat()
+    db.session.expire_all()
+    assert agent.lease_until == before
+
+
+def test_heartbeat_is_a_no_op_outside_an_owned_execution(app):
+    assert service.heartbeat() is False

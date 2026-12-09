@@ -747,6 +747,8 @@ only those into observations; every other budget error stops the run.
 | Invalid tool arguments or unknown ID | Saved error observation; controller chooses correction or another useful action. Invalid material IDs are rejected before writer generation. |
 | Preparation or source-version failure | Fatal; no tool execution against a stale snapshot |
 | Provider/controller failure | User-facing controller error; explicit Retry resumes saved steps |
+| Stalled provider stream | Idle-read timeout aborts the attempt; the step retries within its own budget |
+| Cancellation during a model call | The streaming heartbeat rejects the lease and aborts the in-flight response |
 | Compaction failure | Saved checkpoint retained; explicit Retry continues |
 | Worker loss or task timeout | Errback marks the task failed; lease and deadline checks prevent late writes |
 | Queue delivery lost after commit | Beat reconciler re-dispatches the saved task ID |
@@ -816,6 +818,15 @@ semantics, authorization, compaction and publication stay application-owned.
 Adding another provider means implementing the protocol and proving checkpoint,
 structured-output, tool-schema and budget behavior against the same offline
 suites and live benchmark; it does not mean rewriting the loop.
+
+Worker provider calls stream by default. A silent connection therefore fails as
+an idle-read timeout within seconds and the attempt is retried inside the same
+step, instead of occupying the whole Celery execution budget. The stream also
+rechecks worker ownership and cancellation at a fixed heartbeat interval, so a
+cancelled request stops paying for a response it can no longer publish.
+`OPENAI_STREAMING=0` restores the unary request path. The streamed call still
+returns the complete response, so checkpoints, usage accounting, structured
+parsing and tool-call decoding are unchanged.
 
 ## Extension points
 
