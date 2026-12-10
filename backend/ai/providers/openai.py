@@ -46,11 +46,32 @@ class OpenAIProvider:
         request['input'] = prepare_input(request)
         response = responses_completion(request)
         if response is None: raise ValueError('The controller provider returned no response.')
-        raw = response.model_dump(mode='json', exclude_none=True) if hasattr(response, 'model_dump') else response
-        output = _replayable_output(raw.get('output', []))
-        calls = [item for item in output if item.get('type') == 'function_call']
+        output = _replayable_output(_raw_output(response))
+        calls = _function_calls(output)
+        if not calls:
+            # Some providers occasionally answer in text even when a tool is
+            # required. The controller cannot act without a tool call, so ask
+            # once more with an explicit correction before failing the step.
+            corrected = {**request, 'input': [*request['input'], {
+                'role': 'user',
+                'content': ('Your previous reply contained no tool call. Call exactly one '
+                            'available tool now and do not answer in text.'),
+            }]}
+            response = responses_completion(corrected)
+            if response is None: raise ValueError('The controller provider returned no response.')
+            output = _replayable_output(_raw_output(response))
+            calls = _function_calls(output)
         if not calls: raise ValueError('The controller returned no application action.')
         return ModelDecision(checkpoint={'output': output}, tool_calls=calls)
+
+
+def _raw_output(response):
+    return (response.model_dump(mode='json', exclude_none=True)
+            if hasattr(response, 'model_dump') else response).get('output', [])
+
+
+def _function_calls(output):
+    return [item for item in output if item.get('type') == 'function_call']
 
 
 def _replayable_output(output):

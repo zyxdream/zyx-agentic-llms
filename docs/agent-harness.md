@@ -844,7 +844,10 @@ registered in the catalog.
 
 DeepSeek may return several tool calls in one response even when the request asks
 for one; the runtime orders `complete_task` and `request_user_input` last so every
-other call has a saved observation before publication or pause.
+other call has a saved observation before publication or pause. A provider that
+answers in text despite a required tool call receives one bounded corrective
+request; a second text-only reply stops the step as a controller error instead of
+publishing an unvalidated answer.
 
 SubQ Snap (`subq-snap-1.3`) is a typed Decisions model (`POST /v1/systemone`),
 not a text or tool model, so it cannot run an agent track. It is reserved for a

@@ -100,7 +100,8 @@ class Backend {
       autoComplete: false,
       confirmComplete: true,
       answer: 'Replay answer',
-      cancelOutcome: 'cancelled'
+      cancelOutcome: 'cancelled',
+      modelsAvailable: {}
     }, options);
   }
   run(chat = 'a', status = 'running', id = 'wf_' + chat) {
@@ -254,6 +255,18 @@ class Backend {
     let m;
     if (path === 'projects' && method === 'GET') return this.json(q, {
       projects: this.projects
+    });
+    if (path === 'models' && method === 'GET') return this.json(q, {
+      default: 'openai-sol',
+      models: [{
+        key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true
+      }, {
+        key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek',
+        available: this.modelsAvailable.deepseek !== false
+      }, {
+        key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq',
+        available: this.modelsAvailable.subq !== false
+      }]
     });
     if (path === 'projects' && method === 'POST') {
       if (this.projects.some(p => p.name === body.name)) return this.json(q,{code:'project_name_conflict',msg:'You already have a project with this name.'},409);

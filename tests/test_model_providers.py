@@ -234,3 +234,44 @@ def test_subq_decisions_client_validates_and_maps_errors(monkeypatch):
         subq_decisions.decide('state', {'q': {}})
     with pytest.raises(ValueError, match='nonempty state'):
         subq_decisions.decide('  ', questions)
+
+
+def test_decide_retries_once_when_a_provider_answers_without_a_tool(monkeypatch):
+    text = SimpleNamespace(model_dump=lambda **kwargs: {'output': [
+        {'type': 'message', 'role': 'assistant',
+         'content': [{'type': 'output_text', 'text': 'DEEPSEEK_OK'}]}]})
+    tool = SimpleNamespace(model_dump=lambda **kwargs: {'output': [
+        {'type': 'function_call', 'call_id': 'call_1', 'name': 'list_documents',
+         'arguments': '{}'}]})
+    seen = []
+
+    def completion(request):
+        seen.append(request)
+        return text if len(seen) == 1 else tool
+
+    monkeypatch.setattr(base, 'responses_completion', completion)
+    decision = OpenAIProvider().decide(
+        model='deepseek-flash', effort='medium', tools=[],
+        prepare_input=lambda request: [{'role': 'user', 'content': 'Offline'}])
+    assert decision.tool_calls[0]['name'] == 'list_documents'
+    assert len(seen) == 2
+    assert seen[1]['input'][-1]['role'] == 'user'
+    assert 'exactly one' in seen[1]['input'][-1]['content']
+
+
+def test_decide_fails_after_one_corrective_retry(monkeypatch):
+    text = SimpleNamespace(model_dump=lambda **kwargs: {'output': [
+        {'type': 'message', 'role': 'assistant',
+         'content': [{'type': 'output_text', 'text': 'still text'}]}]})
+    seen = []
+
+    def completion(request):
+        seen.append(request)
+        return text
+
+    monkeypatch.setattr(base, 'responses_completion', completion)
+    with pytest.raises(ValueError, match='no application action'):
+        OpenAIProvider().decide(
+            model='deepseek-flash', effort='medium', tools=[],
+            prepare_input=lambda request: [{'role': 'user', 'content': 'Offline'}])
+    assert len(seen) == 2
