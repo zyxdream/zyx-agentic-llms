@@ -137,10 +137,16 @@ def submit(user_id, data):
     # Freeze the role table into the run; retries reuse this snapshot.
     from backend.ai.model_settings import attach_model_settings, run_model_settings
     if existing:
+        from backend.ai import model_catalog
         from backend.util.prepared_retrieval import evidence_scope
         previous = json.loads(existing.data_json)
         data = attach_model_settings(data, previous)
-        if existing.user_id != user_id or existing.chat_thread_id != draft_id or any((previous.get(key) != data.get(key) for key in ('query', 'selected_section', 'draft_mode'))) or run_model_settings(previous) != run_model_settings(data) or (evidence_scope(previous['document_snapshot']) != evidence_scope(data['document_snapshot'])):
+        if (existing.user_id != user_id or existing.chat_thread_id != draft_id
+                or any((previous.get(key) != data.get(key) for key in ('query', 'selected_section', 'draft_mode')))
+                or run_model_settings(previous) != run_model_settings(data)
+                or model_catalog.normalize_selection(previous.get('model_selection'))
+                    != model_catalog.normalize_selection(data.get('model_selection'))
+                or (evidence_scope(previous['document_snapshot']) != evidence_scope(data['document_snapshot']))):
             raise ValueError('The submitted prompt identifier is already in use')
         if data.get('draft_document_id') is not None:
             from backend.util import workspace_store
@@ -380,6 +386,9 @@ def status(row, *, revision=None, include_revision=False):
     operation = agent['current_operation']
     label = 'Waiting for your answer' if row.status == 'awaiting_user_confirmation' else 'Finished' if row.status == 'completed' else 'Request cancelled' if row.status == 'cancelled' else 'Compacting earlier steps' if row.phase == 'compaction' else 'Choosing next action' if operation == 'choose_next_action' else operation.replace('_', ' ').capitalize()
     value = {'run_id': row.id, 'conversation_id': chat.public_id, 'document_id': document.public_id, 'status': row.status, 'phase': row.phase, 'ready': row.status != 'running', 'successful': row.status == 'completed', 'state': 'REVOKED' if row.status == 'cancelled' else row.status, 'info': {'status': row.error_message or label, 'agent': agent}, 'value': json.loads(row.result_json) if row.result_json else None}
+    model = json.loads(row.data_json).get('model_selection')
+    if model:
+        value['model'] = model
     if current_revision is not None:
         value['revision'] = current_revision
     return value

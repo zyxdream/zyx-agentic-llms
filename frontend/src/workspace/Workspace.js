@@ -22,6 +22,8 @@ export default function Workspace({
   const [content, setContent] = useState(null),
     [run, setRun] = useState(null),
     [query, setQuery] = useState('');
+  const [models, setModels] = useState([]),
+    [model, setModel] = useState(() => readChoice('workspace.model') || '');
   const [error, setError] = useState(''),
     [activity, setActivity] = useState(null);
   const [editing, setEditing] = useState(false),
@@ -82,6 +84,20 @@ export default function Workspace({
     window.addEventListener('beforeunload',warn);
     return () => window.removeEventListener('beforeunload',warn);
   },[]);
+  useEffect(() => {
+    let alive = true;
+    api('get', 'models').then(value => {
+      if (!alive) return;
+      const entries = value?.models || [];
+      setModels(entries);
+      setModel(current => entries.some(item => item.key === current) ? current : value?.default || '');
+    }).catch(() => { /* the composer keeps the default until the catalog loads */ });
+    return () => { alive = false; };
+  }, []);
+  const chooseModel = key => {
+    setModel(key);
+    rememberChoice('workspace.model', key);
+  };
   const navigation = useRef({project,chat,epoch:0});
   if (navigation.current.chat !== chat || navigation.current.project !== project) navigation.current = {project,chat,epoch:navigation.current.epoch + 1};
   const activitySequence = useRef(0);
@@ -212,6 +228,7 @@ export default function Workspace({
       const body = {
         query,
         run_id: pending.current.id,
+        model_selection: model || undefined,
         excludedDocumentIds: [...excluded],
         chatFiles: catalog.documents.filter(doc => doc.scope === 'chat' && doc.status !== 'cancelled' && !excluded.has(doc.document_id)).map(doc => ({
           name: doc.document_id,
@@ -341,7 +358,7 @@ export default function Workspace({
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
         <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment}/>
-        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')}/>
+        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')} model={model} models={models} onModel={chooseModel}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>
     </main>

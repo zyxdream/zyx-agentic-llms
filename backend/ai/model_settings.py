@@ -15,6 +15,8 @@ import json
 import os
 from pathlib import Path
 
+from backend.ai.model_catalog import SUPPORTED_PROVIDERS
+
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_SETTINGS_FILE = ROOT / 'config' / 'models.json'
 MODEL_SETTINGS_VERSION = 2
@@ -28,7 +30,8 @@ MODEL_ROLES = (
     'utility',
     'court_format',
 )
-SUPPORTED_PROVIDERS = {'openai'}
+# Provider names are owned by the model catalog; imported above for callers
+# that validate a setting without loading the catalog file.
 SUPPORTED_EFFORTS = {'none', 'low', 'medium', 'high', 'max'}
 # Obsolete request fields from the retired fast/deep UI. They are ignored and
 # stripped from new run data; historical rows may still contain them.
@@ -140,26 +143,55 @@ def run_model_settings(data):
     return _saved_model_settings(data) or load_model_settings()
 
 
+def selected_model_settings(selection, *, require_available=True):
+    """Build the run's role table from one composer selection.
+
+    Only primary roles follow the selection. The default entry leaves the
+    configured table untouched so existing environment overrides keep working.
+    """
+    from backend.ai import model_catalog
+    key = model_catalog.normalize_selection(selection)
+    value = model_catalog.entry(key)
+    # The default provider keeps historical admission behavior: a missing key
+    # fails at call time, not at submission. An explicit non-default choice is
+    # rejected before a run exists so the user sees why it cannot work.
+    if require_available and key != model_catalog.default_key() and not model_catalog.available(value):
+        raise ValueError(f"{value['label']} is unavailable: its provider key is not configured.")
+    settings = load_model_settings()
+    if key != model_catalog.default_key():
+        settings['roles'].update(model_catalog.selection_roles(key))
+    return settings, model_catalog.selection_snapshot(key, settings['roles'])
+
+
 def attach_model_settings(data, previous=None):
     """Freeze the current role table into a new run, or keep the saved table.
 
-    New runs receive the current table. Existing runs with a saved snapshot keep
-    it. Historical rows without a snapshot receive the current table; their
+    New runs receive the current table, with primary roles replaced by the
+    selected catalog entry. Existing runs with a saved snapshot keep it.
+    Historical rows without a snapshot receive the current table; their
     obsolete selector fields are ignored.
     """
+    from backend.ai import model_catalog
     result = dict(data)
     for key in OBSOLETE_SELECTOR_KEYS:
         result.pop(key, None)
+    requested = model_catalog.normalize_selection(result.pop('model_selection', None))
     incoming = _saved_model_settings(result)
     if previous is not None:
         saved = _saved_model_settings(previous)
         if saved is not None:
             if incoming is not None and incoming != saved:
                 raise ValueError('The submitted prompt identifier is already in use')
+            if requested != model_catalog.normalize_selection(previous.get('model_selection')):
+                raise ValueError('The submitted prompt identifier is already in use')
             result['model_settings'] = saved
+            result['model_selection'] = previous.get('model_selection')
             return result
     if incoming is not None:
         result['model_settings'] = incoming
+        result['model_selection'] = previous.get('model_selection') if isinstance(previous, dict) else None
         return result
-    result['model_settings'] = load_model_settings()
+    settings, snapshot = selected_model_settings(requested)
+    result['model_settings'] = settings
+    result['model_selection'] = snapshot
     return result

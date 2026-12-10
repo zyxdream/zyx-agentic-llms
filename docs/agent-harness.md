@@ -814,6 +814,43 @@ and low-logic work; `gpt-6.1-sol` medium handles controller decisions, analysis
 and drafting. Rows without a saved snapshot resolve the current
 table; obsolete selector fields are ignored.
 
+### Selectable models
+
+`config/model_catalog.json` lists the models a user may choose in the composer.
+A selection replaces only `controller`, `analysis` and `writer`; preparation,
+search, research, utility and court formatting keep the configured defaults, so
+compaction, the editor-write check, document preparation and the in-loop
+`web_search` tool are unaffected by the choice. The run stores the resolved
+selection in `data_json["model_selection"]` and reports it in run status.
+
+The default entry is OpenAI and leaves the configured role table untouched, so
+operator environment overrides still apply. An explicit non-default selection is
+rejected at admission when its provider key is absent. Historical runs without a
+selection resolve to the default.
+
+OpenAI, DeepSeek and SubQ Savant share the Responses API adapter in
+`backend/ai/providers/`; the transport is resolved from the model ID, so tool
+execution, authorization, compaction and publication code is provider-neutral.
+The adapter sends the smallest provider-native payload: OpenAI keeps `store`,
+`include` and `parallel_tool_calls`, while the other providers omit them. DeepSeek
+and SubQ keep their own default reasoning behavior, because sending an effort
+value is only meaningful for the configured OpenAI roles. `temperature` is never
+sent.
+
+`backend/ai/token_budget.py` reads each catalog entry's context limit and output
+reserve. An unlisted model keeps the legacy table, and an unknown model still
+gets no preflight measurement or compaction, so new selectable models must be
+registered in the catalog.
+
+DeepSeek may return several tool calls in one response even when the request asks
+for one; the runtime orders `complete_task` and `request_user_input` last so every
+other call has a saved observation before publication or pause.
+
+SubQ Snap (`subq-snap-1.3`) is a typed Decisions model (`POST /v1/systemone`),
+not a text or tool model, so it cannot run an agent track. It is reserved for a
+future comparison judge through `backend/ai/providers/subq_decisions.py` and is
+not part of the role table.
+
 ## Provider boundary
 
 The harness depends on a small protocol: `decide(...)` returns a provider

@@ -921,3 +921,26 @@ def test_heartbeat_rejects_a_lease_that_can_no_longer_write(agent, failure):
 
 def test_heartbeat_is_a_no_op_outside_an_owned_execution(app):
     assert service.heartbeat() is False
+
+
+def decision(*calls):
+    """One provider decision that requests several tools at once."""
+    return {'status': 'completed', 'output': [
+        {'id': 'rs_test', 'type': 'reasoning', 'summary': [], 'encrypted_content': 'encrypted-state'},
+        *[{'type': 'function_call', 'call_id': f'call_{index}', 'name': name,
+           'arguments': json.dumps(arguments)} for index, (name, arguments) in enumerate(calls)]]}
+
+
+def test_multi_call_decision_runs_terminal_control_last(agent, monkeypatch):
+    """DeepSeek always enables parallel calls; complete_task must not run first."""
+    monkeypatch.setattr(base, 'responses_completion', lambda request: decision(
+        ('complete_task', {'response': 'Prepared the summary.', 'candidate_id': None}),
+        ('list_documents', {})))
+    assert tick(agent) == {'continued': True}
+    queued = tasks.steps(agent).filter_by(kind='tool').order_by(AgentStep.sequence).all()
+    assert [step.name for step in queued] == ['list_documents', 'complete_task']
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'completed': True}
+    assert agent.status == 'completed'
+    states = {step.name: step.state for step in tasks.steps(agent).filter_by(kind='tool')}
+    assert states == {'list_documents': 'ready', 'complete_task': 'ready'}

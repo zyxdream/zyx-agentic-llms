@@ -1,6 +1,9 @@
 """Preflight textual Responses requests before provider dispatch."""
 import json
+
 import tiktoken
+
+from backend.ai import model_catalog
 
 CONTEXT_LIMITS = {name: 1_050_000 for name in ('gpt-5.5', 'gpt-5.4', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6-luna')}
 CONTEXT_LIMITS['gpt-5.4-mini'] = 400_000
@@ -30,11 +33,21 @@ class IncompleteStructuredOutput(ValueError):
 
 
 def usable_input_budget(request):
-    """Input allowance after the existing output reserve and safety margin."""
-    limit = CONTEXT_LIMITS.get(request.get('model'))
+    """Input allowance after the existing output reserve and safety margin.
+
+    The catalog owns limits and reserves for selectable models. Unlisted models
+    keep the legacy table, and remain unmeasured exactly as before.
+    """
+    model = request.get('model')
+    # The legacy table stays authoritative for registered OpenAI models so
+    # operators and tests can bound one model; the catalog adds the selectable
+    # providers and their reserves.
+    limit = CONTEXT_LIMITS.get(model) or model_catalog.context_limit(model)
     if limit is None:
         return  # Other products may register providers with their own budgets.
-    reserve = request.get('max_output_tokens') or DEFAULT_OUTPUT_RESERVE
+    reserve = (request.get('max_output_tokens')
+               or model_catalog.output_reserve(model)
+               or DEFAULT_OUTPUT_RESERVE)
     return limit - reserve - SAFETY_MARGIN
 
 

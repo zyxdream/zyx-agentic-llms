@@ -39,7 +39,8 @@ flowchart LR
 - `backend/agent_tasks.py`: initialize, choose an operation, execute one saved operation, pause for clarification, and publish.
 - `backend/workspace/execution.py`, `backend/util/workspace_service.py`: leases, recovery, freshness, cancellation and retries.
 - `backend/ai/agent_tools.py`: validated tool arguments and execution against accepted source/artifact scope.
-- `backend/ai/providers/`: provider contract and current decision adapter. `backend/ai/base.py` retains the current transport and structured helper calls.
+- `backend/ai/providers/`: provider contract plus the shared Responses adapter (OpenAI, DeepSeek, SubQ Savant) and the SubQ Snap Decisions client. `backend/ai/base.py` retains the transport and structured helper calls.
+- `backend/ai/model_catalog.py`, `config/model_catalog.json`: selectable composer models, their providers, context limits and output reserves. A selection overrides only controller, analysis and writer; other roles keep `config/models.json`.
 - `backend/workspace/state.py`, `backend/util/workspace_store.py`: auxiliary state and canonical document/conversation persistence.
 - `backend/document_preparation_tasks.py`, `backend/util/attachment_parser.py`, `backend/util/prepared_retrieval.py`: durable source preparation and versioned retrieval.
 - `backend/util/document_reading.py`: purpose-driven original reading, version-bound SQL navigation, presentation coverage and immutable working-note revisions. Uses existing run artifacts; no separate database or worker pipeline.

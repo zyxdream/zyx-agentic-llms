@@ -1,0 +1,40 @@
+{
+  "description": "Selectable models for a Workspace run. Adding an entry here makes it available to the composer selector. Provider credentials come from the referenced environment variable; never commit keys.",
+  "catalog_version": 1,
+  "default": "openai-sol",
+  "models": [
+    {
+      "key": "openai-sol",
+      "label": "OpenAI GPT-6.1 Sol",
+      "provider": "openai",
+      "model": "gpt-6.1-sol",
+      "effort": "medium",
+      "context_limit": 1050000,
+      "output_reserve": 128000,
+      "api_key_env": "OPENAI_API_KEY",
+      "send_reasoning": true
+    },
+    {
+      "key": "deepseek-flash",
+      "label": "DeepSeek V4.1 Flash",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "effort": "medium",
+      "context_limit": 1000000,
+      "output_reserve": 65536,
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "send_reasoning": false
+    },
+    {
+      "key": "subq-savant",
+      "label": "SubQ Savant 1.4",
+      "provider": "subq",
+      "model": "subq-savant-1.4",
+      "effort": "high",
+      "context_limit": 4000000,
+      "output_reserve": 32768,
+      "api_key_env": "ZYX_SUBQ_KEY",
+      "send_reasoning": false
+    }
+  ]
+}

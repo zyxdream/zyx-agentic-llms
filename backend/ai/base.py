@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import logging
 from backend.util.task_analytics import record_scoped_llm_response
 client = None
+_provider_clients = {}
 from pathlib import Path
 SYSTEM_PROMPT = (Path(__file__).parent/'prompts'/'SYSTEM').read_text()
 GPT_6_1_SOL_MODEL = 'gpt-6.1-sol'
@@ -40,8 +41,8 @@ _CHAT_COMPLETION_NON_RETRYABLE_RATE_LIMIT_CODES = {'billing_hard_limit_reached',
 _CHAT_COMPLETION_TRANSIENT_RESPONSE_CODES = {'rate_limit_exceeded', 'server_error', 'server_is_overloaded', 'slow_down'}
 logger = logging.getLogger(__name__)
 
-def get_openai_client():
-    """Create the client lazily and recheck scoped worker account/workflow access.
+def _execution_client(value):
+    """Recheck scoped worker account/workflow access and end the transaction.
 
     The agent worker enters service.execution before nested drafting calls.
     That context lets this shared provider adapter recheck SQL cancellation and
@@ -53,6 +54,17 @@ def get_openai_client():
     before_call and save_classification in workspace_service handle that
     separately.
     """
+    from backend.util.workspace_service import current_execution, validate_execution
+    if current_execution():
+        from backend.database import db
+        validate_execution()
+        db.session.commit()
+        return value.with_options(timeout=None)
+    return value
+
+
+def get_openai_client():
+    """Create the OpenAI client lazily and recheck scoped worker access."""
     global client
     from backend.util.account_access import check_current_account
     check_current_account()
@@ -61,13 +73,30 @@ def get_openai_client():
         # interface. Negotiate the supported compression formats explicitly.
         client = OpenAI(api_key=os.environ.get('OPENAI_API_KEY'), max_retries=0,
                         default_headers={'Accept-Encoding': 'gzip, deflate'})
-    from backend.util.workspace_service import current_execution, validate_execution
-    if current_execution():
-        from backend.database import db
-        validate_execution()
-        db.session.commit()
-        return client.with_options(timeout=None)
-    return client
+    return _execution_client(client)
+
+
+def get_provider_client(provider='openai'):
+    """Return the cached SDK client for one transport provider.
+
+    OpenAI keeps the shared ``client`` global so existing transport tests and
+    the worker timeout copy behave unchanged. Other providers are Responses
+    API compatible and differ only in base URL and credential.
+    """
+    if provider == 'openai':
+        return get_openai_client()
+    from backend.util.account_access import check_current_account
+    from backend.ai.providers import api_key, base_url
+    check_current_account()
+    cached = _provider_clients.get(provider)
+    if cached is None:
+        url = base_url(provider)
+        if not url:
+            raise ValueError(f'Unsupported model provider: {provider}')
+        cached = OpenAI(api_key=api_key(provider), base_url=url, max_retries=0,
+                        default_headers={'Accept-Encoding': 'gzip, deflate'})
+        _provider_clients[provider] = cached
+    return _execution_client(cached)
 
 def _extract_openai_retry_hint(error_message: str) -> tuple[int | None, str | None]:
     match = _OPENAI_RETRY_HINT_PATTERN.search(error_message)
@@ -177,7 +206,14 @@ def _chat_completion_response_total_tokens(response) -> int:
         return 0
 
 def _effective_reasoning_effort(model: str, reasoning_effort: str | None) -> str | None:
-    """Pin Sol's medium effort while preserving explicit caller overrides."""
+    """Return the effort to send, or None when the provider default applies.
+
+    Selectable non-OpenAI models leave reasoning at the provider default; the
+    catalog records the effort only for display and snapshot purposes.
+    """
+    from backend.ai import model_catalog
+    if not model_catalog.sends_reasoning(model):
+        return None
     if reasoning_effort is not None:
         return reasoning_effort
     return 'medium' if model in {GPT_6_SOL_MODEL, GPT_6_1_SOL_MODEL} else None
@@ -205,6 +241,8 @@ def _stream_progress(event, text_format):
         live_progress.phase('Waiting for model')
     elif kind == 'response.reasoning_summary_text.delta':
         live_progress.record('reasoning', getattr(event, 'delta', ''))
+    elif kind == 'response.reasoning_text.delta':
+        live_progress.record('reasoning', getattr(event, 'delta', ''))
     elif kind == 'response.output_text.delta' and text_format is None:
         live_progress.record('output', getattr(event, 'delta', ''))
     elif (kind == 'response.output_item.added'
@@ -212,7 +250,7 @@ def _stream_progress(event, text_format):
         live_progress.phase('Choosing next action')
 
 
-def _stream_response(request_kwargs, *, text_format=None, operation='stream'):
+def _stream_response(request_kwargs, *, client, text_format=None, operation='stream'):
     """Run one streamed Responses attempt and return its final response.
 
     A stalled transport raises ``APITimeoutError``; a stream that only emits
@@ -230,7 +268,7 @@ def _stream_response(request_kwargs, *, text_format=None, operation='stream'):
     terminal = None
     instant = time.monotonic()
     last_semantic = last_beat = instant
-    with get_openai_client().responses.stream(**kwargs) as stream:
+    with client.responses.stream(**kwargs) as stream:
         for event in stream:
             instant = time.monotonic()
             try:
@@ -354,32 +392,59 @@ def _controller_output(response):
         return response
     return None
 
-def responses_completion(request_kwargs, *, token_counter=None):
+def _parsed_output(response, response_model):
+    """Return SDK-parsed output, or parse the final message for other providers.
+
+    OpenAI populates ``output_parsed``. DeepSeek and SubQ return the JSON text in
+    the final message item, so the same schema is validated client-side.
+    """
+    parsed = _value_from_object(response, 'output_parsed')
+    if parsed is not None:
+        return parsed
+    texts = []
+    for item in _value_from_object(response, 'output', []) or []:
+        if _value_from_object(item, 'type') != 'message':
+            continue
+        parts = _value_from_object(item, 'content', []) or []
+        text = ''.join(str(_value_from_object(part, 'text') or '') for part in parts
+                       if _value_from_object(part, 'type') == 'output_text')
+        if text.strip():
+            texts.append(text)
+    if not texts:
+        return None
+    return response_model.model_validate_json(texts[-1])
+
+
+def responses_completion(request_kwargs, *, token_counter=None, provider=None):
     """Send prepared context and available tool definitions to the LLM.
 
     Return the complete model response so the controller can read its requested
     tool calls. Worker calls stream by default; ``OPENAI_STREAMING=0`` restores
-    the unary request path.
+    the unary request path. The provider is resolved from the model ID.
     """
+    from backend.ai.providers import provider_for
     from backend.ai.token_budget import validate_text_request
     validate_text_request(request_kwargs)
     model = request_kwargs['model']
+    client = get_provider_client(provider or provider_for(model))
     if OPENAI_STREAMING:
-        request = lambda: _stream_response(request_kwargs, operation='chat_completion')
+        request = lambda: _stream_response(request_kwargs, client=client, operation='chat_completion')
     else:
-        request = lambda: get_openai_client().responses.create(**request_kwargs)
+        request = lambda: client.responses.create(**request_kwargs)
     return _responses_with_retries(model=model, operation='chat_completion', request=request,
                                    extract=_controller_output, token_counter=token_counter)
 
 def chat_completion_j(prompt: str, model=DEFAULT_MODEL, sys_prompt=SYSTEM_PROMPT, token_counter=None, reasoning_effort: str | None=None) -> str | None:
     """Deprecated raw-JSON compatibility path for callers without typed schemas."""
+    from backend.ai.providers import provider_for
     request_kwargs = {'model': model, 'input': [{'role': 'system', 'content': sys_prompt}, {'role': 'user', 'content': prompt}], 'text': {'format': {'type': 'json_object'}}}
     effective_effort = _effective_reasoning_effort(model, reasoning_effort)
     if effective_effort is not None:
         request_kwargs['reasoning'] = {'effort': effective_effort}
     from backend.ai.token_budget import validate_text_request
     validate_text_request(request_kwargs)
-    request = (lambda: _stream_response(request_kwargs, operation='chat_completion_j')) if OPENAI_STREAMING else (lambda: get_openai_client().responses.create(**request_kwargs))
+    client = get_provider_client(provider_for(model))
+    request = (lambda: _stream_response(request_kwargs, client=client, operation='chat_completion_j')) if OPENAI_STREAMING else (lambda: client.responses.create(**request_kwargs))
     return _responses_with_retries(model=model, operation='chat_completion_j', request=request, extract=lambda response: _value_from_object(response, 'output_text'), token_counter=token_counter)
 
 def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, model: str, reasoning_effort: str | None, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, max_output_tokens: int | None=None, raise_on_incomplete: bool=False) -> _ParsedModel | None:
@@ -390,16 +455,20 @@ def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, mo
     effective_effort = _effective_reasoning_effort(model, reasoning_effort)
     if effective_effort is not None:
         request_kwargs['reasoning'] = {'effort': effective_effort}
+    from backend.ai.providers import provider_for
     from backend.ai.token_budget import validate_text_request
     from backend.ai.parse_diagnostics import parse_response
     validate_text_request(request_kwargs)
     diagnostics = os.environ.get('LLM_PARSE_DIAGNOSTICS_DIR')
+    client = get_provider_client(provider_for(model))
     if OPENAI_STREAMING and not diagnostics:
-        request = lambda: _stream_response(request_kwargs, text_format=response_model, operation='chat_completion_parse')
+        request = lambda: _stream_response(request_kwargs, client=client, text_format=response_model, operation='chat_completion_parse')
     else:
         # Opt-in diagnostics retain the raw unary response for evidence capture.
-        request = lambda: parse_response(get_openai_client(), request_kwargs)
-    return _responses_with_retries(model=model, operation='chat_completion_parse', request=request, extract=lambda response: _value_from_object(response, 'output_parsed'), token_counter=token_counter, raise_on_incomplete=raise_on_incomplete)
+        request = lambda: parse_response(client, request_kwargs)
+    return _responses_with_retries(model=model, operation='chat_completion_parse', request=request,
+                                   extract=lambda response: _parsed_output(response, response_model),
+                                   token_counter=token_counter, raise_on_incomplete=raise_on_incomplete)
 
 def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains: Optional[list[str]]=None, return_meta: bool=False, reasoning_effort: str | None=None, *, sys_prompt: str | None=None, prev_prompt_output: list[tuple[str, str]] | None=None):
     """Run a web-enabled response and return the text.
@@ -423,7 +492,11 @@ def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains
         request_kwargs['reasoning'] = {'effort': effective_effort}
     for attempt in range(1, CHAT_COMPLETION_MAX_ATTEMPTS + 1):
         try:
-            resp = _stream_response(request_kwargs, operation='web_search_completion') if OPENAI_STREAMING else get_openai_client().responses.create(**request_kwargs)
+            # Provider-side web search is an OpenAI built-in tool; keep this path
+            # on the OpenAI client regardless of the run's selected model.
+            resp = (_stream_response(request_kwargs, client=get_openai_client(),
+                                     operation='web_search_completion')
+                    if OPENAI_STREAMING else get_openai_client().responses.create(**request_kwargs))
         except (APIConnectionError, StreamNoProgress) as error:
             last_error = error
             retry_delay = _chat_completion_backoff_seconds(attempt)

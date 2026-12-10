@@ -363,6 +363,22 @@ def add_step(row, kind, name, *, call_id=None, arguments=None):
     db.session.flush()
     return step
 
+
+TERMINAL_ACTIONS = ('complete_task', 'request_user_input')
+
+
+def ordered_calls(calls):
+    """Order one decision's tool calls with terminal controls last.
+
+    DeepSeek always enables parallel tool calls even when asked not to, so one
+    decision can pair complete_task or request_user_input with other operations.
+    The controller never saw those operations' results, so keeping the terminal
+    call last preserves single-decision semantics and leaves every other call
+    with a saved observation before publication or pause.
+    """
+    return ([call for call in calls if call['name'] not in TERMINAL_ACTIONS]
+            + [call for call in calls if call['name'] in TERMINAL_ACTIONS])
+
 def dispatch(row, *, task_id=None, recover=False):
     workflow_id, task_id = (row.id, task_id or row.expected_task_id)
     if not task_id:
@@ -777,7 +793,7 @@ def advance(self, workflow_id):
                     ('presented_source_calls', 'reading_observations', 'reading_checkpoint_id') if k in result}
                 if receipt_summary:
                     step.summary_json = service.encode(receipt_summary)
-                for call in calls:
+                for call in ordered_calls(calls):
                     add_step(row, 'tool', call['name'], call_id=call['call_id'], arguments={'raw': call['arguments']})
             else:
                 try:

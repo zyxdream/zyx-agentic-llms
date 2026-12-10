@@ -253,3 +253,38 @@ test('renders live step activity and reuses the last progress revision', async (
     jest.useRealTimers();
   }
 });
+
+
+test('sends the selected model with the prompt', async () => {
+  const normal = axios.getMockImplementation();
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {
+      data: {
+        default: 'openai-sol',
+        models: [
+          {key:'openai-sol',label:'OpenAI GPT-6.1 Sol',provider:'openai',available:true},
+          {key:'deepseek-flash',label:'DeepSeek V4.1 Flash',provider:'deepseek',available:true},
+          {key:'subq-savant',label:'SubQ Savant 1.4',provider:'subq',available:true}
+        ]
+      }
+    };
+    if (request.url.endsWith('/runs')) return {
+      data: {run_id: request.data.run_id, status: 'running', info: {status: 'Working'}}
+    };
+    return normal(request);
+  });
+  render(<Workspace />);
+  await screen.findByRole('heading', {name: 'Review'});
+  const current = await screen.findByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'});
+  fireEvent.click(current);
+  fireEvent.click(screen.getByRole('option', {name: /DeepSeek V4.1 Flash/}));
+  expect(screen.getByRole('button', {name: 'Model: DeepSeek V4.1 Flash'})).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Message'), {target: {value: 'Draft a summary'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Send', exact: true}));
+  await waitFor(() => expect(axios.mock.calls.map(call => call[0])
+    .some(call => call.url.endsWith('/runs'))).toBe(true));
+  const submitted = axios.mock.calls.map(call => call[0])
+    .filter(call => call.url.endsWith('/runs')).at(-1);
+  expect(submitted.data.model_selection).toBe('deepseek-flash');
+  expect(sessionStorage.getItem('workspace.model')).toBe('deepseek-flash');
+});

@@ -1,7 +1,44 @@
-import React, {useLayoutEffect, useRef} from 'react';
+import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Icon, IconButton} from './WorkspaceUI';
 
-export default function WorkspaceComposer({query, onQuery, onSubmit, onAttach, disabled, busy, active, controlBusy, onStop, preparation, onPanel, onRemove, showPreparationError = true}) {
+function ModelSelect({model, models, onModel, disabled}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointer = event => {
+      if (ref.current && !ref.current.contains(event.target)) setOpen(false);
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const current = models.find(item => item.key === model) || models[0];
+  if (!current) return null;
+  return <div className="model-select" ref={ref}>
+    <button type="button" className="model-button" aria-haspopup="listbox" aria-expanded={open} aria-label={`Model: ${current.label}`} title={`Model: ${current.label}`} disabled={disabled} onClick={() => setOpen(value => !value)}>
+      <span className="model-name">{current.label}</span><Icon name="chevron" className="model-chevron"/>
+    </button>
+    {open && <div className="model-menu" role="listbox" aria-label="Choose model">
+      {models.map(item => <button type="button" key={item.key} role="option" aria-selected={item.key === current.key} className="model-option" disabled={!item.available} onClick={() => {
+        onModel(item.key);
+        setOpen(false);
+      }} title={item.available ? item.label : `${item.label} is unavailable: its provider key is not configured.`}>
+        <span className="model-option-label">{item.label}</span>
+        <small>{item.available ? (item.provider === 'openai' ? 'Default' : item.provider) : 'key not configured'}</small>
+        {item.key === current.key && <span className="model-check" aria-hidden="true">✓</span>}
+      </button>)}
+    </div>}
+  </div>;
+}
+
+export default function WorkspaceComposer({query, onQuery, onSubmit, onAttach, disabled, busy, active, controlBusy, onStop, preparation, onPanel, onRemove, showPreparationError = true, model, models = [], onModel}) {
   const ref = useRef(null);
   useLayoutEffect(() => { if (ref.current) { ref.current.style.height = 'auto'; ref.current.style.height = `${Math.min(ref.current.scrollHeight || 58, 180)}px`; } }, [query]);
   const unavailable = preparation.documents.filter(d => d.status !== 'ready' && d.status !== 'cancelled' && !preparation.excludedIds.has(d.document_id));
@@ -24,7 +61,10 @@ export default function WorkspaceComposer({query, onQuery, onSubmit, onAttach, d
       <div className="composer-tools"><div className="composer-options"><IconButton label="Attach files" icon="attach" disabled={disabled || active} onClick={onAttach}/>
       {attachments.length > 0 && <button className="exclusion-count" type="button" aria-label="Attachments" onClick={() => onPanel('attachments')}>Attachments <span>{attachments.length}</span></button>}
       {preparation.excludedIds.size > 0 && <span className="exclusion-count">{preparation.excludedIds.size} excluded</span>}</div>
+      <div className="composer-actions">
+      {models.length > 0 && <ModelSelect model={model} models={models} onModel={onModel} disabled={disabled || busy || active}/>}
       {active ? <button type="button" className="send-button" disabled={controlBusy} aria-label="Cancel request" title="Stop request" onClick={onStop}><Icon name="stop"/></button> : <div className="send-control"><button className="send-button" disabled={disabled || busy || !query.trim() || preparation.blocked} aria-label="Send" aria-keyshortcuts="Shift+Enter" title="Send (Shift+Enter)"><Icon name="send"/></button><span className="send-shortcut">shift+enter</span></div>}
+      </div>
       </div>
     </form>
   </div></div>;

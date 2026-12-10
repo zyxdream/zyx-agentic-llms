@@ -155,6 +155,15 @@ def active_run(conversation_id):
     row=WorkspaceRun.query.filter_by(active_chat_thread_id=chat.id,user_id=current_user.id).first()
     return {'run':runs.status(row) if row else None}
 
+
+@bp.get('/models')
+@auth_required
+@guarded
+def models():
+    """Selectable models for the composer; never exposes provider credentials."""
+    from backend.ai import model_catalog
+    return model_catalog.public_catalog()
+
 @bp.route('/documents/<document_id>',methods=['GET','PATCH'])
 @auth_required
 @guarded

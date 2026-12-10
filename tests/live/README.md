@@ -321,3 +321,41 @@ Use a descriptive label and timestamp, for example
 - [Live legal acceptance pack](legal/README.md)
 - [Runbook](../../docs/runbook.md)
 - [Agent harness](../../docs/agent-harness.md)
+
+## Provider transport and agent-flow checks
+
+Two opt-in scripts verify a selectable model outside the deterministic suite.
+Neither loads `tests/offline_guard.py`, and both require an explicit flag.
+
+```bash
+ZYX_LIVE_PROVIDER_SMOKE=1 .venv/bin/python tests/live/provider-smoke.py \
+    --live --providers subq-savant,subq-snap
+ZYX_LIVE_AGENT_FLOW=1 .venv/bin/python tests/live/agent-flow.py \
+    --live --model subq-savant
+```
+
+`provider-smoke.py` checks plain text, `text.format` structured output, one
+required function tool, the `function_call`/`function_call_output` replay the
+harness stores, and streaming, plus the SubQ Snap Decisions contract. It prints
+pass/fail and provider error codes only, never keys or response bodies.
+
+`agent-flow.py` creates an independent SQLite database under `instance/`,
+submits a real `WorkspaceRun`, and advances the saved steps in-process. Only
+Celery delivery and the optional brief maintenance task are stubbed, because
+they need Redis. It reports run status, saved steps, publication and usage.
+
+| Check | Model | Configuration | Result |
+| --- | --- | --- | --- |
+| Provider smoke | `subq-savant-1.4` | provider defaults; no reasoning or temperature sent | text, structured, required tool, replay and streaming passed |
+| Provider smoke | `subq-snap-1.3` | Decisions `/v1/systemone` | noul, choice and score passed; key identifies the model |
+| Provider smoke | `gpt-6.1-sol` | medium effort, unchanged OpenAI path | text, structured, required tool, replay and streaming passed |
+| Agent flow | `subq-savant` | analysis prompt, no attachments | completed; `list_documents` then `complete_task`; 2 LLM calls; 30,152 tokens |
+| Agent flow | `subq-savant` | drafting prompt | completed; `revise_draft` artifact published through `complete_task`; 83,893 tokens |
+| Agent flow | `gpt-6.1-sol` | analysis prompt, no attachments | completed; 2 LLM calls; 22,667 tokens |
+| Agent flow | `deepseek-flash` | analysis prompt, no attachments | blocked: provider returned HTTP 402 `Insufficient Balance`; account balance is 0.00 USD |
+
+The OpenAI run also exposed a transport regression the offline doubles did not
+cover: the current SDK adds `parsed_arguments` to `function_call` output items,
+and replaying it returns `unknown_parameter`. Saved checkpoints now drop
+SDK-only `parsed_*` fields before storage; see `_replayable_output` in
+`backend/ai/providers/openai.py` and its regression test.
