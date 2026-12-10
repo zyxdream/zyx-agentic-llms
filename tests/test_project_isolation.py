@@ -9,7 +9,7 @@ def test_legacy_environment_variables_are_not_used(monkeypatch):
     monkeypatch.setattr(config,'E2E_MODE',False)
     for name,value in {'REDIS_URL':'redis://localhost:6379/0','DATABASE_URL':'sqlite:////tmp/other-app.db',
         'WORKSPACE_DATABASE_URL':'sqlite:////tmp/old.db','CELERY_QUEUE':'celery','COGNITO_USERPOOL_ID':'old-pool',
-        'COGNITO_APP_CLIENT_ID':'old-client','FLASK_SECRET_KEY':'legacy-secret','JWT_SECRET_KEY':'legacy-secret'}.items():monkeypatch.setenv(name,value)
+        'COGNITO_APP_CLIENT_ID':'old-client','FLASK_SECRET_KEY':'legacy-secret'}.items():monkeypatch.setenv(name,value)
     settings=config.app_settings()
     assert settings['CELERY']['broker_url']=='redis://127.0.0.1:6390/0'
     assert settings['SECRET_KEY']!='legacy-secret'

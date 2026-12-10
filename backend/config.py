@@ -45,7 +45,7 @@ def app_settings():
     app_url=PUBLIC['appUrl']
     frontend_port=PUBLIC['frontendPort']
     settings = {
-        'SECRET_KEY': secret, 'JWT_SECRET_KEY': secret,
+        'SECRET_KEY': secret,
         'SQLALCHEMY_DATABASE_URI': database_url, 'SQLALCHEMY_TRACK_MODIFICATIONS': False,
         'WORKSPACE_LEGAL_ENABLED': os.getenv('WORKSPACE_LEGAL_ENABLED','1') != '0',
         'LEGAL_API_TIMEOUT_SECONDS': int(os.getenv('LEGAL_API_TIMEOUT_SECONDS', '20')),
