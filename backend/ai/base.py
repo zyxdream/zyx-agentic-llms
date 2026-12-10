@@ -197,6 +197,21 @@ def _stream_heartbeat():
         heartbeat()
 
 
+def _stream_progress(event, text_format):
+    """Publish best-effort live activity; never let progress fail the call."""
+    from backend.util import live_progress
+    kind = getattr(event, 'type', '')
+    if kind == 'response.created':
+        live_progress.phase('Waiting for model')
+    elif kind == 'response.reasoning_summary_text.delta':
+        live_progress.record('reasoning', getattr(event, 'delta', ''))
+    elif kind == 'response.output_text.delta' and text_format is None:
+        live_progress.record('output', getattr(event, 'delta', ''))
+    elif (kind == 'response.output_item.added'
+          and getattr(getattr(event, 'item', None), 'type', None) == 'function_call'):
+        live_progress.phase('Choosing next action')
+
+
 def _stream_response(request_kwargs, *, text_format=None, operation='stream'):
     """Run one streamed Responses attempt and return its final response.
 
@@ -218,6 +233,10 @@ def _stream_response(request_kwargs, *, text_format=None, operation='stream'):
     with get_openai_client().responses.stream(**kwargs) as stream:
         for event in stream:
             instant = time.monotonic()
+            try:
+                _stream_progress(event, text_format)
+            except Exception:
+                logger.debug('Live progress update failed', exc_info=True)
             if _stream_event_advances(event):
                 last_semantic = instant
             elif instant - last_semantic > STREAM_NO_PROGRESS_SECONDS:
@@ -307,6 +326,11 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
             logger.warning('%s terminal model=%s attempt=%s response_id=%s status=%s failure_class=retry_delay_too_long delay=%s', operation, model, attempt, response_id, status, retry_delay)
             return None
         logger.warning('%s retry model=%s attempt=%s response_id=%s status=%s failure_class=%s delay=%s', operation, model, attempt, response_id, status, failure_class, retry_delay)
+        try:
+            from backend.util import live_progress
+            live_progress.phase(f'Retrying model call ({attempt + 1}/{CHAT_COMPLETION_MAX_ATTEMPTS})')
+        except Exception:
+            logger.debug('Live progress retry notice failed', exc_info=True)
         sleep(retry_delay)
     logger.warning('%s attempts_exhausted model=%s attempts=%s', operation, model, CHAT_COMPLETION_MAX_ATTEMPTS)
     return None

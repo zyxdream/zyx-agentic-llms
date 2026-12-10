@@ -856,6 +856,23 @@ from `agent_steps` plus `agent_artifacts`; the live benchmark additionally recor
 metrics, tool errors, retries, outputs, confirmed versions and download checks.
 See the [live suite registry](../tests/live/README.md) for the recorded baselines.
 
+### Live activity
+
+While a step is running, the worker writes a throttled activity snapshot into
+that step's `summary_json.live`: a short preview derived from the saved tool
+arguments (purpose, resolved filenames, counts) and, for a streamed provider
+call, the tail of the reasoning summary or readable text output. The snapshot is
+not evidence, not an application record and is never used for authorization. It
+is overwritten when the step finishes and replaced by the failure message when a
+run stops.
+
+The browser polls `GET /api/workspace/runs/<runId>` every three seconds. The
+response includes a short `revision` digest of the run and step state; polling
+with the previous `?revision=` returns `unchanged: true` without rebuilding the
+step list while the run is active. Terminal runs always return the complete
+payload. The worker flush is throttled to 2.5 seconds, so the two clocks are
+independent and a poll never causes a write.
+
 ## Invariants to preserve
 
 1. Save the request before dispatch.

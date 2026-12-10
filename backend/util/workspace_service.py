@@ -329,17 +329,35 @@ def fail_task(task_id, message=None):
     return row.status == 'failed'
 
 def check_failure(row):
+    """Stop an active run only when its deadline, lease or queue wait crossed.
+
+    The common path stays read-only: polling must not take a write lock or
+    commit on every request. The condition is rechecked under the lock before
+    stopping so a concurrently renewed lease is never treated as lost.
+    """
+    row = Workflow.query.filter_by(id=row.id).populate_existing().one()
+    if row.status not in ACTIVE:
+        return row
+    instant = now()
+    queue_wait = int(current_app.config.get('WORKSPACE_QUEUE_WAIT_SECONDS', 1800))
+    expired = row.deadline <= instant
+    lease_lost = bool(row.status == 'running' and row.lease_until and row.lease_until <= instant)
+    queue_lost = bool(row.status == 'running' and not row.lease_until
+                      and row.last_progress_at < instant - timedelta(seconds=queue_wait))
+    if not (expired or lease_lost or queue_lost):
+        return row
     row = Workflow.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if row.status not in ACTIVE:
         db.session.commit()
         return row
-    (instant, message) = (now(), None)
+    instant = now()
+    message = None
     if row.deadline <= instant:
         message = 'The request reached its overall deadline. Click Retry to resume saved work.'
     elif row.status == 'running':
         if row.lease_until and row.lease_until <= instant:
             message = 'The request worker stopped or timed out. Click Retry to resume saved work.'
-        elif not row.lease_until and row.last_progress_at < instant - timedelta(seconds=int(current_app.config.get('WORKSPACE_QUEUE_WAIT_SECONDS', 1800))):
+        elif not row.lease_until and row.last_progress_at < instant - timedelta(seconds=queue_wait):
             message = 'No worker made progress before the queue-wait deadline. Check workers, then click Retry.'
     if message:
         stop(row, message)
@@ -347,16 +365,24 @@ def check_failure(row):
         db.session.commit()
     return row
 
-def status(row):
+def status(row, *, revision=None, include_revision=False):
     from backend.agent_tasks import progress
-    from backend.util import workspace_store
+    from backend.util import workspace_store, workspace_progress
     row = check_failure(row)
+    current_revision = workspace_progress.revision(row) if (include_revision or revision is not None) else None
+    if (revision is not None and revision == current_revision
+            and row.status not in ('completed', 'failed', 'cancelled')):
+        return {'run_id': row.id, 'status': row.status, 'phase': row.phase,
+                'revision': current_revision, 'unchanged': True}
     chat = db.session.get(ChatThread, row.chat_thread_id)
     document = workspace_store.document_for_chat(row.chat_thread_id, row.draft_document_id)
     agent = progress(row)
     operation = agent['current_operation']
     label = 'Waiting for your answer' if row.status == 'awaiting_user_confirmation' else 'Finished' if row.status == 'completed' else 'Request cancelled' if row.status == 'cancelled' else 'Compacting earlier steps' if row.phase == 'compaction' else 'Choosing next action' if operation == 'choose_next_action' else operation.replace('_', ' ').capitalize()
-    return {'run_id': row.id, 'conversation_id': chat.public_id, 'document_id': document.public_id, 'status': row.status, 'phase': row.phase, 'ready': row.status != 'running', 'successful': row.status == 'completed', 'state': 'REVOKED' if row.status == 'cancelled' else row.status, 'info': {'status': row.error_message or label, 'agent': agent}, 'value': json.loads(row.result_json) if row.result_json else None}
+    value = {'run_id': row.id, 'conversation_id': chat.public_id, 'document_id': document.public_id, 'status': row.status, 'phase': row.phase, 'ready': row.status != 'running', 'successful': row.status == 'completed', 'state': 'REVOKED' if row.status == 'cancelled' else row.status, 'info': {'status': row.error_message or label, 'agent': agent}, 'value': json.loads(row.result_json) if row.result_json else None}
+    if current_revision is not None:
+        value['revision'] = current_revision
+    return value
 
 def stop(row, message=None, cancelled=False):
     """Save a terminal status, release the active chat, and invalidate attempts.

@@ -733,11 +733,12 @@ def advance(self, workflow_id):
     if not token:
         return {'stale': True}
     row = db.session.get(service.Workflow, workflow_id)
-    from backend.util import agent_context
+    from backend.util import agent_context, live_progress
     try:
         with service.execution(row.id, token), task_llm_usage_scope(row.chat_thread_id, LLM_USAGE_CHAT):
             if service.complete_published_answer(row):
                 return {'completed': True}
+            live_progress.finish()
             initialize(row)
             working_draft.ensure(row)
             if agent_context.compaction_pending(row):
@@ -771,6 +772,7 @@ def advance(self, workflow_id):
                     return {'compacting': True}
                 row = locked_workflow(row.id, token)
                 step.result_json, step.state = (service.encode(result), 'ready')
+                step.summary_json = None
                 receipt_summary = {k: result[k] for k in
                     ('presented_source_calls', 'reading_observations', 'reading_checkpoint_id') if k in result}
                 if receipt_summary:
@@ -848,12 +850,49 @@ def advance(self, workflow_id):
         raise
 
 def progress(row):
-    history = [{'id': step.id, 'sequence': step.sequence, 'operation': step.name, 'status': step.state, 'result': json.loads(step.summary_json) if step.summary_json else None} for step in steps(row).filter_by(kind='tool').options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.name, AgentStep.state, AgentStep.summary_json)).all()]
+    history = [{'id': step.id, 'sequence': step.sequence, 'operation': step.name, 'status': step.state,
+                'result': json.loads(step.summary_json) if step.state == 'ready' and step.summary_json else None}
+               for step in steps(row).filter_by(kind='tool').options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.name, AgentStep.state, AgentStep.summary_json)).all()]
     artifacts = [{'id': saved.id, 'kind': saved.kind, 'url': f'workspace/runs/{row.id}/artifacts/{saved.id}'} for saved in db.session.query(AgentArtifact.id, AgentArtifact.kind).filter_by(run_id=row.id).all()]
     current = next((step['operation'] for step in history if step['status'] in ('running', 'waiting', 'queued')), 'choose_next_action')
     if current != 'choose_next_action' and current not in agent_tools.TOOL_TYPES:
         current = 'invalid_tool_call'
-    return {'steps': history, 'artifacts': artifacts, 'current_operation': current, 'stopping_reason': row.error_message}
+    return {'steps': history, 'artifacts': artifacts, 'current_operation': current,
+            'current': current_activity(row), 'stopping_reason': row.error_message}
+
+
+def current_activity(row):
+    """Describe the step the worker is executing, without exposing raw arguments."""
+    from backend.util import step_preview
+    if row.phase == 'compaction':
+        try:
+            marker = (json.loads(row.payload_json).get('agent_context') or {}).get('compaction_pending') or {}
+        except (TypeError, ValueError):
+            marker = {}
+        return {'step_id': None, 'operation': 'compaction', 'state': 'running',
+                'started_at': marker.get('marked_at'), 'elapsed_seconds': None,
+                'preview': {'label': 'Summarizing earlier steps'},
+                'live': {'kind': 'compaction', 'text': 'Summarizing earlier steps…',
+                         'updated_at': marker.get('marked_at')}}
+    step = (steps(row).filter(AgentStep.state != 'ready').order_by(AgentStep.sequence)
+            .options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.kind, AgentStep.name,
+                               AgentStep.state, AgentStep.arguments_json, AgentStep.summary_json,
+                               AgentStep.updated_at)).first())
+    if step is None:
+        return None
+    try:
+        summary = json.loads(step.summary_json) if step.summary_json else {}
+    except (TypeError, ValueError):
+        summary = {}
+    live = summary.get('live') if isinstance(summary, dict) else None
+    elapsed = None
+    if step.updated_at is not None:
+        elapsed = max(0, int((service.now() - step.updated_at).total_seconds()))
+    return {'step_id': step.id, 'operation': step.name, 'state': step.state,
+            'started_at': step.updated_at.isoformat() if step.updated_at else None,
+            'elapsed_seconds': elapsed,
+            'preview': step_preview.preview(row, step) if step.kind == 'tool' else {},
+            'live': live if isinstance(live, dict) else None}
 
 
 def system_instructions():

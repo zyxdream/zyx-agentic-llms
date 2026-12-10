@@ -6,6 +6,7 @@ confirmation save their changes before dispatching an agent task.
 """
 from functools import wraps
 import json
+import re
 from flask import Blueprint, request, send_file
 from backend.auth import auth_required, current_user
 from sqlalchemy.exc import OperationalError, IntegrityError
@@ -62,8 +63,16 @@ def active():
 @auth_required
 @guarded
 def progress(workflow_id):
-    """Return aggregate SQL progress/result for one authorized submitted prompt."""
-    return service.status(service.owned(workflow_id, current_user.id))
+    """Return aggregate SQL progress/result for one authorized submitted prompt.
+
+    ``?revision=`` enables a cheap unchanged response while the run is active;
+    terminal runs always return the complete payload.
+    """
+    revision = request.args.get('revision')
+    if revision is not None and not re.fullmatch(r'[0-9a-f]{16}', revision):
+        revision = None
+    return service.status(service.owned(workflow_id, current_user.id),
+                          revision=revision, include_revision=True)
 
 @bp.get('/<workflow_id>/artifacts/<artifact_id>')
 @auth_required

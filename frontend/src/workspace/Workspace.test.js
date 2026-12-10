@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import axios from 'axios';
 import Workspace from './Workspace';
 jest.mock('axios', () => Object.assign(jest.fn(), {
@@ -216,4 +216,40 @@ test('empty conversations show only the short welcome and generic Message input'
   expect(screen.queryByRole('combobox',{name:'Reasoning mode'})).toBeNull();
   expect(screen.queryByText('Fast',{exact:true})).toBeNull();
   expect(screen.queryByText('Deep',{exact:true})).toBeNull();
+});
+
+test('renders live step activity and reuses the last progress revision', async () => {
+  jest.useFakeTimers();
+  try {
+    const running = {
+      run_id: 'wf_live', status: 'running', revision: '0123456789abcdef',
+      info: { status: 'Analyzing material', agent: { current: {
+        step_id: 's1', operation: 'analyze_material', state: 'running', elapsed_seconds: 37,
+        preview: { purpose: 'Compare indemnification caps', targets: ['MSA.pdf'], target_count: 2 },
+        live: { kind: 'reasoning', text: 'checking clause 4' } } } }
+    };
+    const cheap = { run_id: 'wf_live', status: 'running', phase: 'agent',
+      revision: '0123456789abcdef', unchanged: true };
+    axios.mockImplementation(async ({url}) => {
+      if (url.endsWith('/projects')) return {data:{projects:[{id:1,name:'Research'}]}};
+      if (url.endsWith('/projects/1/conversations')) return {data:{conversations:[{id:'chat',name:'Review'}]}};
+      if (url.endsWith('/conversations/chat')) return {data:{...state, active_run: running}};
+      if (url.includes('/runs/wf_live')) return {data: url.includes('?revision=') ? cheap : running};
+      throw new Error(url);
+    });
+    render(<Workspace />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { jest.advanceTimersByTime(1200); });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText(/Compare indemnification caps/)).toBeTruthy();
+    expect(screen.getByText(/checking clause 4/)).toBeTruthy();
+    expect(screen.getByText(/37s/)).toBeTruthy();
+    await act(async () => { jest.advanceTimersByTime(3200); });
+    await act(async () => { await Promise.resolve(); });
+    const polling = axios.mock.calls.map(call => call[0].url)
+      .filter(url => url.includes('/runs/wf_live'));
+    expect(polling.some(url => url.includes('?revision=0123456789abcdef'))).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
 });

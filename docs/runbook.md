@@ -123,6 +123,9 @@ Put the generated value in `ZYX_FLASK_SECRET_KEY`. Fill the rest:
 | `OPENAI_STREAM_HEARTBEAT_SECONDS` | Lease/cancellation heartbeat during a streamed call; default `30`. |
 | `OPENAI_STREAM_NO_PROGRESS_SECONDS` | Maximum time between semantic events before the attempt is retried; default `180`. |
 | `OPENAI_STREAM_CONNECT_TIMEOUT_SECONDS`, `OPENAI_STREAM_WRITE_TIMEOUT_SECONDS`, `OPENAI_STREAM_POOL_TIMEOUT_SECONDS` | Optional transport deadlines for streamed calls; defaults `15`, `30` and `15`. |
+| `WORKSPACE_LIVE_PROGRESS` | `1` (default) publishes throttled live step activity; `0` disables it. |
+| `WORKSPACE_LIVE_PROGRESS_SECONDS` | Worker flush interval for live activity; default `2.5`. |
+| `WORKSPACE_LIVE_PROGRESS_CHARS` | Maximum stored live snapshot length; default `2000`. |
 | `FREE_LAW_API_TOKEN` | Optional CourtListener token; anonymous access is rate-limited. |
 | `ZYX_DATABASE_URL` | Optional absolute SQLite URL inside this project's `instance/`. |
 | `ZYX_AWS_REGION` | Optional, for cloud OCR. |

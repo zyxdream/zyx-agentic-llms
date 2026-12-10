@@ -119,6 +119,8 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .run-status-heading { display:flex; gap:9px; align-items:center; }
 .run-status-heading p { margin:0; }
 .working-dot { width:6px; height:6px; background:var(--accent); border-radius:50%; flex-shrink:0; }
+.run-preview { margin:7px 0 0; color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.run-live { margin:6px 0 0; color:var(--muted); font-size:12px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
 .document-shortcut { margin-top:15px; font-size:12px; background:var(--canvas); border-color:var(--border); }
 .document-shortcut span { color:var(--muted); margin-left:18px; }
 .subtle-button { font-size:12px; padding:6px 9px; }

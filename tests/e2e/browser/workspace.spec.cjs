@@ -279,7 +279,7 @@ test('only one status poller runs and conversation metadata is not repeatedly fe
   await open(page, backend);
   const initial = backend.count('conversations/a');
   for (let i = 0; i < 5; i++) {
-    await page.clock.runFor(2100);
+    await page.clock.runFor(3100);
     await expect.poll(() => backend.count('runs/wf_a')).toBeGreaterThan(i);
   }
   expect(backend.count('conversations/a') - initial).toBeLessThanOrEqual(1);
@@ -293,12 +293,12 @@ test('polling continues beyond 200 checks until the server timeout', async ({
   await page.clock.install();
   await open(page, backend);
   for (let i = 0; i < 205; i++) {
-    await page.clock.runFor(2100);
+    await page.clock.runFor(3100);
     await expect.poll(() => backend.count('runs/wf_a')).toBeGreaterThan(i);
   }
   backend.runs.wf_a.status = 'failed';
   backend.runs.wf_a.response = 'Server request deadline reached';
-  await page.clock.runFor(2100);
+  await page.clock.runFor(3100);
   await expect(page.getByText('Server request deadline reached', {
     exact: true
   })).toBeVisible();

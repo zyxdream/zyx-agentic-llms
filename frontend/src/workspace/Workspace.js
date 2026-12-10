@@ -14,6 +14,7 @@ import {Icon, Modal} from './WorkspaceUI';
 import {useProjectNavigation} from './useProjectNavigation';
 import {workspaceApi as api, readChoice, rememberChoice} from './workspaceApi';
 const terminal = v => ['completed', 'failed', 'cancelled'].includes(v?.status);
+const RUN_POLL_MS = 3000;
 export default function Workspace({
   onSignOut
 }) {
@@ -148,16 +149,24 @@ export default function Workspace({
   }, [project, chat, fail]);
   const runId = run?.run_id,
     runState = run?.status;
+  const revision = useRef('');
   useEffect(() => {
     if (!runId || terminal({
       status: runState
     })) return;
     let alive = true,
       timer;
+    revision.current = '';
     const poll = async () => {
       try {
-        const next = await api('get', `runs/${runId}`);
+        const query = revision.current ? `?revision=${revision.current}` : '';
+        const next = await api('get', `runs/${runId}${query}`);
         if (!alive) return;
+        if (next.unchanged) {
+          timer = setTimeout(poll, RUN_POLL_MS);
+          return;
+        }
+        revision.current = next.revision || '';
         if (terminal(next)) {
           const v = await api('get', `conversations/${chat}`);
           if (!alive) return;
@@ -165,7 +174,7 @@ export default function Workspace({
           setRun(v.active_run || next);
         } else {
           setRun(next);
-          timer = setTimeout(poll, 2000);
+          timer = setTimeout(poll, RUN_POLL_MS);
         }
       } catch (e) {
         if (alive) {
