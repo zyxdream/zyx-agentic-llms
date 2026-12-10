@@ -753,6 +753,7 @@ only those into observations; every other budget error stops the run.
 | Preparation or source-version failure | Fatal; no tool execution against a stale snapshot |
 | Provider/controller failure | User-facing controller error; explicit Retry resumes saved steps |
 | Stalled provider stream | Idle-read timeout aborts the attempt; the step retries within its own budget |
+| Malformed or truncated provider stream | Decode failure is retried inside the step; exhausted attempts stop the run |
 | Cancellation during a model call | The streaming heartbeat rejects the lease and aborts the in-flight response |
 | Compaction failure | Saved checkpoint retained; explicit Retry continues |
 | Compaction needed before a decision | One summarizer call per worker invocation; the saved decision runs after compaction completes |

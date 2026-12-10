@@ -1,4 +1,5 @@
 from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError, Timeout
+import json
 import os
 import random
 from email.utils import parsedate_to_datetime
@@ -299,7 +300,9 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
         status = None
         try:
             response = request()
-        except (APIConnectionError, StreamNoProgress) as error:
+        except (APIConnectionError, StreamNoProgress, json.JSONDecodeError, UnicodeDecodeError) as error:
+            # A malformed or truncated stream chunk is a transport failure, not
+            # a provider decision. Retry it inside the same worker step.
             failure_class = type(error).__name__
             retry_delay = _chat_completion_backoff_seconds(attempt)
         except APIStatusError as error:

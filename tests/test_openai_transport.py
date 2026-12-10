@@ -75,3 +75,24 @@ def test_default_streaming_path_sends_the_same_compression_header(monkeypatch):
         assert observed == ['gzip, deflate']
     finally:
         transport.close()
+
+
+def test_malformed_stream_chunk_is_retried(monkeypatch):
+    """A truncated provider stream is a transport failure, not a final answer."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(base, 'sleep', lambda *_: None)
+    calls = []
+
+    def request():
+        calls.append(1)
+        if len(calls) == 1:
+            raise json.JSONDecodeError('unexpected end of stream', '', 0)
+        return SimpleNamespace(id='resp_retry', status='completed', output=[],
+                               output_text='ok', usage=None)
+
+    result = base._responses_with_retries(
+        model='deepseek-flash', operation='test', request=request,
+        extract=lambda response: response.output_text)
+    assert result == 'ok'
+    assert len(calls) == 2
