@@ -348,11 +348,13 @@ they need Redis. It reports run status, saved steps, publication and usage.
 | --- | --- | --- | --- |
 | Provider smoke | `subq-savant-1.4` | provider defaults; no reasoning or temperature sent | text, structured, required tool, replay and streaming passed |
 | Provider smoke | `subq-snap-1.3` | Decisions `/v1/systemone` | noul, choice and score passed; key identifies the model |
+| Provider smoke | `deepseek-flash` | provider defaults; no reasoning or temperature sent | text, structured, required tool, replay and streaming passed |
 | Provider smoke | `gpt-6.1-sol` | medium effort, unchanged OpenAI path | text, structured, required tool, replay and streaming passed |
 | Agent flow | `subq-savant` | analysis prompt, no attachments | completed; `list_documents` then `complete_task`; 2 LLM calls; 30,152 tokens |
 | Agent flow | `subq-savant` | drafting prompt | completed; `revise_draft` artifact published through `complete_task`; 83,893 tokens |
 | Agent flow | `gpt-6.1-sol` | analysis prompt, no attachments | completed; 2 LLM calls; 22,667 tokens |
-| Agent flow | `deepseek-flash` | analysis prompt, no attachments | blocked: provider returned HTTP 402 `Insufficient Balance`; account balance is 0.00 USD |
+| Agent flow | `deepseek-flash` | analysis prompt, no attachments | completed; `list_documents` then `complete_task`; 2 LLM calls; 30,300 tokens |
+| Agent flow | `deepseek-flash` | drafting prompt | completed; draft artifact published through `complete_task`; 48,684 tokens |
 
 The OpenAI run also exposed a transport regression the offline doubles did not
 cover: the current SDK adds `parsed_arguments` to `function_call` output items,
