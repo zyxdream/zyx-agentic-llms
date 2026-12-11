@@ -96,6 +96,43 @@ def record(kind, text):
         session.close()
 
 
+def activity(kind, amount, label=None):
+    """Record counted activity such as structured output or tool arguments.
+
+    The UI shows a compact counter instead of raw structured JSON. Flushing is
+    throttled like ``record`` so a fast stream does not write on every delta.
+    """
+    if not ENABLED or not isinstance(amount, int) or amount <= 0:
+        return
+    context = service.current_execution()
+    if not context or not context.get('id'):
+        return
+    run_id = context['id']
+    step_id = _run_steps.get(run_id)
+    if step_id is None:
+        session = _session()
+        try:
+            step_id = _step_id(session, run_id)
+        finally:
+            session.close()
+        if step_id is None:
+            return
+    entry = _entry(step_id)
+    entry['kind'] = 'activity'
+    entry['count'] = entry.get('count', 0) + amount
+    entry['text'] = f'{label or kind} · {entry["count"]:,} chars'
+    entry['buffer'] = ''
+    instant = time.monotonic()
+    if instant - entry['last'] < FLUSH_SECONDS:
+        return
+    entry['last'] = instant
+    session = _session()
+    try:
+        _write(session, run_id, step_id, entry)
+    finally:
+        session.close()
+
+
 def phase(text):
     """Record a short activity line such as a retry or a pending decision."""
     if not ENABLED or not isinstance(text, str) or not text:

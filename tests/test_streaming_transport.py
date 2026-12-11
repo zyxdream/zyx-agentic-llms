@@ -1,4 +1,6 @@
 """Streamed provider transport: idle-timeout retry, parsing and heartbeats."""
+from types import SimpleNamespace
+
 import httpx2
 import pytest
 from pydantic import BaseModel
@@ -183,3 +185,106 @@ def test_lost_lease_aborts_the_stream_without_retrying(monkeypatch):
     with service.execution('wf_stream', 'token'), pytest.raises(WorkflowStopped):
         base.responses_completion(request())
     assert len(calls) == 1
+
+
+class _FakeStream:
+    def __init__(self, events, final=None):
+        self.events = events
+        self.final = final
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def __iter__(self):
+        return iter(self.events)
+
+    def get_final_response(self):
+        return self.final
+
+
+class _FakeClient:
+    def __init__(self, events, final=None):
+        self.responses = SimpleNamespace(stream=lambda **kwargs: _FakeStream(events, final))
+
+
+def _event(kind, **values):
+    return SimpleNamespace(type=kind, **values)
+
+
+def test_empty_text_deltas_do_not_reset_the_no_progress_watchdog(monkeypatch):
+    monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', 10.0)
+    events = [_event('response.created'),
+              _event('response.output_text.delta', delta=''),
+              _event('response.output_text.delta', delta=''),
+              _event('response.output_text.delta', delta='')]
+    times = iter([0.0, 0.0, 1.0, 20.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    with pytest.raises(base.StreamNoProgress) as error:
+        base._stream_response({'model': 'gpt-6-luna'}, client=_FakeClient(events),
+                              operation='test', attempt_seconds=100)
+    assert error.value.diagnostics['empty_delta_events'] == 2
+    assert error.value.diagnostics['events'] == 3
+
+
+def test_non_empty_output_delta_counts_as_progress(monkeypatch):
+    events = [_event('response.created'),
+              _event('response.output_text.delta', delta='x'),
+              _event('response.completed')]
+    times = iter([0.0, 0.0, 5.0, 6.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    client = _FakeClient(events, final='finished')
+    assert base._stream_response({'model': 'gpt-6-luna'}, client=client,
+                                 operation='test', attempt_seconds=100) == 'finished'
+
+
+def test_absolute_attempt_deadline_raises(monkeypatch):
+    events = [_event('response.created'),
+              _event('response.output_text.delta', delta='x'),
+              _event('response.output_text.delta', delta='y')]
+    times = iter([0.0, 0.0, 10.0, 20.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    with pytest.raises(base.StreamAttemptTimeout) as error:
+        base._stream_response({'model': 'gpt-6-luna'}, client=_FakeClient(events),
+                              operation='test', attempt_seconds=15)
+    assert error.value.diagnostics['attempt_seconds'] == 20.0
+
+
+def test_operation_deadline_stops_retries(monkeypatch):
+    monkeypatch.setattr(base, 'sleep', lambda seconds: None)
+    times = iter([0.0, 0.0, 6.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    calls = []
+
+    def request():
+        calls.append(1)
+        raise base.StreamNoProgress('stalled')
+
+    with pytest.raises(base.ProviderDeadlineExceeded) as error:
+        base._responses_with_retries(model='gpt-6-luna', operation='test',
+                                     request=request, extract=lambda response: response,
+                                     attempt_seconds=1, operation_seconds=5)
+    assert len(calls) == 1
+    assert error.value.operation == 'test' and error.value.attempts == 1
+
+
+def test_structured_output_deltas_publish_counters(monkeypatch):
+    from backend.util import live_progress
+    captured = []
+    monkeypatch.setattr(live_progress, 'activity',
+                        lambda kind, amount, label=None: captured.append((kind, amount, label)))
+    base._stream_progress(_event('response.output_text.delta', delta='{"verdict": 1}'), Verdict)
+    base._stream_progress(_event('response.function_call_arguments.delta', delta='{}'), Verdict)
+    assert captured == [('output', 14, 'Writing document'),
+                        ('arguments', 2, 'Preparing tool call')]
+
+
+def test_writer_response_models_use_the_writer_budget():
+    from backend.util.document_drafts import MarkdownDraftResult, MarkdownRevisionResult
+    writer = (base.PROVIDER_WRITER_ATTEMPT_SECONDS, base.PROVIDER_WRITER_OPERATION_SECONDS)
+    assert base._provider_budget(MarkdownDraftResult) == writer
+    assert base._provider_budget(MarkdownRevisionResult) == writer
+    assert base._provider_budget(Verdict) == (base.PROVIDER_ATTEMPT_SECONDS,
+                                               base.PROVIDER_OPERATION_SECONDS)

@@ -754,6 +754,7 @@ only those into observations; every other budget error stops the run.
 | Provider/controller failure | User-facing controller error; explicit Retry resumes saved steps |
 | Stalled provider stream | Idle-read timeout aborts the attempt; the step retries within its own budget |
 | Malformed or truncated provider stream | Decode failure is retried inside the step; exhausted attempts stop the run |
+| Provider attempt or operation budget exceeded | Fails with a recoverable provider error below the Celery soft limit; the controller can retry or reduce scope |
 | Schema-invalid structured response | One more attempt inside the step; field paths are logged without input values |
 | Cancellation during a model call | The streaming heartbeat rejects the lease and aborts the in-flight response |
 | Compaction failure | Saved checkpoint retained; explicit Retry continues |
@@ -875,6 +876,13 @@ cancelled request stops paying for a response it can no longer publish.
 `OPENAI_STREAMING=0` restores the unary request path. The streamed call still
 returns the complete response, so checkpoints, usage accounting, structured
 parsing and tool-call decoding are unchanged.
+
+Provider calls have per-attempt and per-operation wall-clock budgets below the
+Celery soft step limit (`PROVIDER_ATTEMPT_SECONDS`,
+`PROVIDER_OPERATION_SECONDS`, and tighter writer budgets). Empty stream deltas
+and idle events do not count as progress; structured-output bytes are counted
+for live activity without exposing raw JSON. Exhausting a budget raises a
+recoverable provider error instead of letting the worker be killed.
 
 ## Extension points
 

@@ -33,6 +33,15 @@ STREAM_WRITE_TIMEOUT_SECONDS = float(os.getenv('OPENAI_STREAM_WRITE_TIMEOUT_SECO
 STREAM_POOL_TIMEOUT_SECONDS = float(os.getenv('OPENAI_STREAM_POOL_TIMEOUT_SECONDS', '15'))
 STREAM_HEARTBEAT_SECONDS = float(os.getenv('OPENAI_STREAM_HEARTBEAT_SECONDS', '30'))
 STREAM_NO_PROGRESS_SECONDS = float(os.getenv('OPENAI_STREAM_NO_PROGRESS_SECONDS', '180'))
+# Absolute provider budgets. They sit below Celery's 1200s soft step limit so a
+# stalled or runaway provider call fails at the provider layer instead of
+# occupying the whole worker. Writer calls use a tighter budget because a
+# structured draft/revision should be bounded.
+PROVIDER_ATTEMPT_SECONDS = float(os.getenv('PROVIDER_ATTEMPT_SECONDS', '600'))
+PROVIDER_OPERATION_SECONDS = float(os.getenv('PROVIDER_OPERATION_SECONDS', '900'))
+PROVIDER_WRITER_ATTEMPT_SECONDS = float(os.getenv('PROVIDER_WRITER_ATTEMPT_SECONDS', '300'))
+PROVIDER_WRITER_OPERATION_SECONDS = float(os.getenv('PROVIDER_WRITER_OPERATION_SECONDS', '600'))
+WRITER_RESPONSE_MODELS = frozenset({'MarkdownDraftResult', 'MarkdownRevisionResult'})
 _STREAM_TERMINAL_EVENTS = {'response.completed', 'response.failed', 'response.incomplete'}
 _STREAM_IDLE_EVENTS = {'response.in_progress', 'response.queued'}
 _OPENAI_RETRY_HINT_PATTERN = re.compile('Please try again in (?:(\\d+(?:\\.\\d+)?)ms|(\\d+(?:\\.\\d+)?)s)')
@@ -222,9 +231,94 @@ def _effective_reasoning_effort(model: str, reasoning_effort: str | None) -> str
 class StreamNoProgress(RuntimeError):
     """A streamed provider call stopped producing semantic events."""
 
+    def __init__(self, message, *, diagnostics=None):
+        super().__init__(message)
+        self.diagnostics = diagnostics or {}
 
-def _stream_event_advances(event) -> bool:
-    return getattr(event, 'type', '') not in _STREAM_IDLE_EVENTS
+
+class StreamAttemptTimeout(StreamNoProgress):
+    """One provider attempt exceeded its absolute wall-clock budget."""
+
+
+class ProviderDeadlineExceeded(ValueError):
+    """A provider operation exceeded its total budget across attempts."""
+
+    def __init__(self, message, *, operation=None, elapsed=None, attempts=None, diagnostics=None):
+        super().__init__(message)
+        self.operation = operation
+        self.elapsed = elapsed
+        self.attempts = attempts
+        self.diagnostics = diagnostics or {}
+
+
+def _provider_budget(response_model=None):
+    """Return (attempt_seconds, operation_seconds) for a structured call."""
+    if getattr(response_model, '__name__', None) in WRITER_RESPONSE_MODELS:
+        return PROVIDER_WRITER_ATTEMPT_SECONDS, PROVIDER_WRITER_OPERATION_SECONDS
+    return PROVIDER_ATTEMPT_SECONDS, PROVIDER_OPERATION_SECONDS
+
+
+def _attempt_timeout(seconds):
+    return Timeout(connect=STREAM_CONNECT_TIMEOUT_SECONDS, read=seconds,
+                   write=STREAM_WRITE_TIMEOUT_SECONDS, pool=STREAM_POOL_TIMEOUT_SECONDS)
+
+
+def _stream_activity(event):
+    """Return (semantic_units, category) for one streamed event.
+
+    Empty deltas, created/in-progress events, keepalives and unknown metadata
+    are not progress. Counting only semantic payloads prevents a provider that
+    emits empty ``delta`` events from defeating the no-progress watchdog.
+    """
+    kind = getattr(event, 'type', '')
+    if kind in _STREAM_IDLE_EVENTS or kind == 'response.created':
+        return 0, None
+    if kind in _STREAM_TERMINAL_EVENTS:
+        return 1, 'terminal'
+    delta = getattr(event, 'delta', None)
+    if isinstance(delta, str):
+        if not delta:
+            return 0, 'empty_delta' if kind.endswith('.delta') else None
+        if kind == 'response.output_text.delta':
+            return len(delta), 'output'
+        if kind in ('response.reasoning_text.delta', 'response.reasoning_summary_text.delta'):
+            return len(delta), 'reasoning'
+        if kind == 'response.function_call_arguments.delta':
+            return len(delta), 'arguments'
+        return len(delta), 'other'
+    item = getattr(event, 'item', None)
+    if item is not None:
+        item_type = _value_from_object(item, 'type')
+        if item_type == 'function_call':
+            arguments = _value_from_object(item, 'arguments') or ''
+            return max(1, len(arguments)), 'function_call'
+        if item_type == 'message':
+            parts = _value_from_object(item, 'content', []) or []
+            text = ''.join(_value_from_object(part, 'text') or '' for part in parts)
+            return len(text), 'message'
+        if item_type == 'reasoning':
+            # Encrypted reasoning is opaque; completion of the item is still a
+            # semantic event even when no readable text is supplied.
+            return 1 if (_value_from_object(item, 'encrypted_content')
+                          or _value_from_object(item, 'summary')) else 0, 'reasoning_item'
+    if kind in ('response.output_text.done', 'response.function_call_arguments.done',
+                'response.reasoning_text.done', 'response.reasoning_summary_text.done'):
+        text = getattr(event, 'text', '') or ''
+        return len(text), kind
+    return 0, None
+
+
+def _stream_diagnostics(*, started, instant, events, empty_deltas, reasoning_bytes,
+                        output_bytes, argument_bytes, last_semantic):
+    return {
+        'attempt_seconds': round(instant - started, 3),
+        'events': events,
+        'empty_delta_events': empty_deltas,
+        'reasoning_bytes': reasoning_bytes,
+        'output_bytes': output_bytes,
+        'argument_bytes': argument_bytes,
+        'last_activity_seconds': round(instant - last_semantic, 3),
+    }
 
 
 def _stream_heartbeat():
@@ -244,21 +338,36 @@ def _stream_progress(event, text_format):
         live_progress.record('reasoning', getattr(event, 'delta', ''))
     elif kind == 'response.reasoning_text.delta':
         live_progress.record('reasoning', getattr(event, 'delta', ''))
-    elif kind == 'response.output_text.delta' and text_format is None:
-        live_progress.record('output', getattr(event, 'delta', ''))
-    elif (kind == 'response.output_item.added'
-          and getattr(getattr(event, 'item', None), 'type', None) == 'function_call'):
-        live_progress.phase('Choosing next action')
+    elif kind == 'response.output_text.delta':
+        delta = getattr(event, 'delta', '') or ''
+        if delta:
+            if text_format is None:
+                live_progress.record('output', delta)
+            else:
+                # Structured output is JSON; show a byte counter instead of raw text.
+                live_progress.activity('output', len(delta), 'Writing document')
+    elif kind == 'response.function_call_arguments.delta':
+        delta = getattr(event, 'delta', '') or ''
+        if delta:
+            live_progress.activity('arguments', len(delta), 'Preparing tool call')
+    elif kind == 'response.output_item.added':
+        item_type = _value_from_object(getattr(event, 'item', None), 'type')
+        if item_type == 'function_call':
+            live_progress.phase('Choosing next action')
+        elif item_type == 'reasoning':
+            live_progress.phase('Model reasoning')
 
 
-def _stream_response(request_kwargs, *, client, text_format=None, operation='stream'):
+def _stream_response(request_kwargs, *, client, text_format=None, operation='stream', attempt_seconds=None):
     """Run one streamed Responses attempt and return its final response.
 
     A stalled transport raises ``APITimeoutError``; a stream that only emits
-    non-semantic events raises ``StreamNoProgress``. Both are retried by
+    non-semantic events raises ``StreamNoProgress``. An attempt that exceeds its
+    absolute budget raises ``StreamAttemptTimeout``. All three are retried by
     ``_responses_with_retries`` inside the same worker step. ``WorkflowStopped``
     from a lost lease or cancellation aborts the stream immediately.
     """
+    attempt_seconds = PROVIDER_ATTEMPT_SECONDS if attempt_seconds is None else attempt_seconds
     kwargs = {key: value for key, value in request_kwargs.items() if key != 'text_format'}
     kwargs['timeout'] = Timeout(connect=STREAM_CONNECT_TIMEOUT_SECONDS,
                                 read=STREAM_READ_TIMEOUT_SECONDS,
@@ -267,19 +376,44 @@ def _stream_response(request_kwargs, *, client, text_format=None, operation='str
     if text_format is not None:
         kwargs['text_format'] = text_format
     terminal = None
-    instant = time.monotonic()
-    last_semantic = last_beat = instant
+    started = time.monotonic()
+    instant = last_semantic = last_beat = started
+    events = empty_deltas = reasoning_bytes = output_bytes = argument_bytes = 0
     with client.responses.stream(**kwargs) as stream:
         for event in stream:
             instant = time.monotonic()
+            events += 1
             try:
                 _stream_progress(event, text_format)
             except Exception:
                 logger.debug('Live progress update failed', exc_info=True)
-            if _stream_event_advances(event):
+            activity, category = _stream_activity(event)
+            if activity:
                 last_semantic = instant
-            elif instant - last_semantic > STREAM_NO_PROGRESS_SECONDS:
-                raise StreamNoProgress(operation + ' streamed events stopped advancing')
+                if category == 'reasoning':
+                    reasoning_bytes += activity
+                elif category == 'output':
+                    output_bytes += activity
+                elif category == 'arguments':
+                    argument_bytes += activity
+            elif category == 'empty_delta':
+                empty_deltas += 1
+            if attempt_seconds is not None and instant - started > attempt_seconds:
+                raise StreamAttemptTimeout(
+                    operation + ' exceeded its provider attempt budget',
+                    diagnostics=_stream_diagnostics(
+                        started=started, instant=instant, events=events,
+                        empty_deltas=empty_deltas, reasoning_bytes=reasoning_bytes,
+                        output_bytes=output_bytes, argument_bytes=argument_bytes,
+                        last_semantic=last_semantic))
+            if instant - last_semantic > STREAM_NO_PROGRESS_SECONDS:
+                raise StreamNoProgress(
+                    operation + ' streamed events stopped advancing',
+                    diagnostics=_stream_diagnostics(
+                        started=started, instant=instant, events=events,
+                        empty_deltas=empty_deltas, reasoning_bytes=reasoning_bytes,
+                        output_bytes=output_bytes, argument_bytes=argument_bytes,
+                        last_semantic=last_semantic))
             if instant - last_beat >= STREAM_HEARTBEAT_SECONDS:
                 _stream_heartbeat()
                 last_beat = instant
@@ -290,11 +424,29 @@ def _stream_response(request_kwargs, *, client, text_format=None, operation='str
     return getattr(terminal, 'response', None)
 
 
-def _responses_with_retries(*, model: str, operation: str, request: Callable[[], object], extract: Callable[[object], _ResponseValue | None], token_counter=None, raise_on_incomplete=False) -> _ResponseValue | None:
-    """Run one Responses request with bounded retries and per-attempt accounting."""
+def _responses_with_retries(*, model: str, operation: str, request: Callable[[], object], extract: Callable[[object], _ResponseValue | None], token_counter=None, raise_on_incomplete=False, attempt_seconds=None, operation_seconds=None) -> _ResponseValue | None:
+    """Run one Responses request with bounded retries and per-attempt accounting.
+
+    ``operation_seconds`` caps the total wall clock across attempts, below the
+    Celery soft step limit. Exceeding it raises ``ProviderDeadlineExceeded``
+    instead of letting the worker be killed.
+    """
     from backend.util.workspace_service import WorkflowStopped
     from backend.util.attachment_parser import WorkPending
+    attempt_seconds = PROVIDER_ATTEMPT_SECONDS if attempt_seconds is None else attempt_seconds
+    operation_seconds = PROVIDER_OPERATION_SECONDS if operation_seconds is None else operation_seconds
+    operation_started = time.monotonic()
+    last_diagnostics = None
     for attempt in range(1, CHAT_COMPLETION_MAX_ATTEMPTS + 1):
+        elapsed = time.monotonic() - operation_started
+        # Do not start an attempt that cannot fit in the remaining operation
+        # budget; otherwise a retry could run into Celery's soft limit.
+        if operation_seconds is not None and elapsed + attempt_seconds > operation_seconds:
+            raise ProviderDeadlineExceeded(
+                '{0} exceeded its {1:g}s provider budget after {2} attempt(s).'.format(
+                    operation, operation_seconds, attempt - 1),
+                operation=operation, elapsed=elapsed, attempts=attempt - 1,
+                diagnostics=last_diagnostics)
         retry_delay = None
         response_id = None
         status = None
@@ -304,6 +456,7 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
             # A malformed or truncated stream chunk is a transport failure, not
             # a provider decision. Retry it inside the same worker step.
             failure_class = type(error).__name__
+            last_diagnostics = getattr(error, 'diagnostics', None)
             retry_delay = _chat_completion_backoff_seconds(attempt)
         except APIStatusError as error:
             failure_class = 'http_{0}'.format(getattr(error, 'status_code', 'unknown'))
@@ -376,23 +529,36 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
         if retry_delay > CHAT_COMPLETION_MAX_RETRY_DELAY_SECONDS:
             logger.warning('%s terminal model=%s attempt=%s response_id=%s status=%s failure_class=retry_delay_too_long delay=%s', operation, model, attempt, response_id, status, retry_delay)
             return None
-        logger.warning('%s retry model=%s attempt=%s response_id=%s status=%s failure_class=%s delay=%s', operation, model, attempt, response_id, status, failure_class, retry_delay)
+        elapsed = time.monotonic() - operation_started
+        if operation_seconds is not None and elapsed + retry_delay > operation_seconds:
+            raise ProviderDeadlineExceeded(
+                '{0} exceeded its {1:g}s provider budget after {2} attempt(s).'.format(
+                    operation, operation_seconds, attempt),
+                operation=operation, elapsed=elapsed, attempts=attempt,
+                diagnostics=last_diagnostics)
+        logger.warning('%s retry model=%s attempt=%s response_id=%s status=%s failure_class=%s delay=%s diagnostics=%s',
+                       operation, model, attempt, response_id, status, failure_class, retry_delay,
+                       last_diagnostics)
         try:
             from backend.util import live_progress
             live_progress.phase(f'Retrying model call ({attempt + 1}/{CHAT_COMPLETION_MAX_ATTEMPTS})')
         except Exception:
             logger.debug('Live progress retry notice failed', exc_info=True)
         sleep(retry_delay)
-    logger.warning('%s attempts_exhausted model=%s attempts=%s', operation, model, CHAT_COMPLETION_MAX_ATTEMPTS)
+    logger.warning('%s attempts_exhausted model=%s attempts=%s diagnostics=%s',
+                   operation, model, CHAT_COMPLETION_MAX_ATTEMPTS, last_diagnostics)
     return None
 
-def chat_completion(prompt: str, model: str=DEFAULT_MODEL, *, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, reasoning_effort: str | None=None) -> str | None:
+def chat_completion(prompt: str, model: str=DEFAULT_MODEL, *, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, reasoning_effort: str | None=None, attempt_seconds=None, operation_seconds=None) -> str | None:
     """Return a free-text Responses API result, or ``None`` on terminal failure."""
+    attempt_seconds = PROVIDER_ATTEMPT_SECONDS if attempt_seconds is None else attempt_seconds
+    operation_seconds = PROVIDER_OPERATION_SECONDS if operation_seconds is None else operation_seconds
     request_kwargs = {'model': model, 'input': [{'role': 'system', 'content': sys_prompt}, {'role': 'user', 'content': prompt}]}
     effective_effort = _effective_reasoning_effort(model, reasoning_effort)
     if effective_effort is not None:
         request_kwargs['reasoning'] = {'effort': effective_effort}
-    response = responses_completion(request_kwargs, token_counter=token_counter)
+    response = responses_completion(request_kwargs, token_counter=token_counter,
+                                    attempt_seconds=attempt_seconds, operation_seconds=operation_seconds)
     return _value_from_object(response, 'output_text') if response is not None else None
 
 def _controller_output(response):
@@ -428,7 +594,8 @@ def _parsed_output(response, response_model):
     return response_model.model_validate_json(texts[-1])
 
 
-def responses_completion(request_kwargs, *, token_counter=None, provider=None):
+def responses_completion(request_kwargs, *, token_counter=None, provider=None,
+                         attempt_seconds=None, operation_seconds=None):
     """Send prepared context and available tool definitions to the LLM.
 
     Return the complete model response so the controller can read its requested
@@ -438,18 +605,24 @@ def responses_completion(request_kwargs, *, token_counter=None, provider=None):
     from backend.ai.providers import provider_for
     from backend.ai.token_budget import validate_text_request
     validate_text_request(request_kwargs)
+    attempt_seconds = PROVIDER_ATTEMPT_SECONDS if attempt_seconds is None else attempt_seconds
+    operation_seconds = PROVIDER_OPERATION_SECONDS if operation_seconds is None else operation_seconds
     model = request_kwargs['model']
     client = get_provider_client(provider or provider_for(model))
     if OPENAI_STREAMING:
-        request = lambda: _stream_response(request_kwargs, client=client, operation='chat_completion')
+        request = lambda: _stream_response(request_kwargs, client=client, operation='chat_completion',
+                                           attempt_seconds=attempt_seconds)
     else:
-        request = lambda: client.responses.create(**request_kwargs)
+        request = lambda: client.responses.create(**request_kwargs, timeout=_attempt_timeout(attempt_seconds))
     return _responses_with_retries(model=model, operation='chat_completion', request=request,
-                                   extract=_controller_output, token_counter=token_counter)
+                                   extract=_controller_output, token_counter=token_counter,
+                                   attempt_seconds=attempt_seconds, operation_seconds=operation_seconds)
 
 def chat_completion_j(prompt: str, model=DEFAULT_MODEL, sys_prompt=SYSTEM_PROMPT, token_counter=None, reasoning_effort: str | None=None) -> str | None:
     """Deprecated raw-JSON compatibility path for callers without typed schemas."""
     from backend.ai.providers import provider_for
+    attempt_seconds = PROVIDER_ATTEMPT_SECONDS
+    operation_seconds = PROVIDER_OPERATION_SECONDS
     request_kwargs = {'model': model, 'input': [{'role': 'system', 'content': sys_prompt}, {'role': 'user', 'content': prompt}], 'text': {'format': {'type': 'json_object'}}}
     effective_effort = _effective_reasoning_effort(model, reasoning_effort)
     if effective_effort is not None:
@@ -457,10 +630,15 @@ def chat_completion_j(prompt: str, model=DEFAULT_MODEL, sys_prompt=SYSTEM_PROMPT
     from backend.ai.token_budget import validate_text_request
     validate_text_request(request_kwargs)
     client = get_provider_client(provider_for(model))
-    request = (lambda: _stream_response(request_kwargs, client=client, operation='chat_completion_j')) if OPENAI_STREAMING else (lambda: client.responses.create(**request_kwargs))
-    return _responses_with_retries(model=model, operation='chat_completion_j', request=request, extract=lambda response: _value_from_object(response, 'output_text'), token_counter=token_counter)
+    request = (lambda: _stream_response(request_kwargs, client=client, operation='chat_completion_j',
+                                        attempt_seconds=attempt_seconds)) if OPENAI_STREAMING else (
+        lambda: client.responses.create(**request_kwargs, timeout=_attempt_timeout(attempt_seconds)))
+    return _responses_with_retries(model=model, operation='chat_completion_j', request=request,
+                                   extract=lambda response: _value_from_object(response, 'output_text'),
+                                   token_counter=token_counter, attempt_seconds=attempt_seconds,
+                                   operation_seconds=operation_seconds)
 
-def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, model: str, reasoning_effort: str | None, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, max_output_tokens: int | None=None, raise_on_incomplete: bool=False) -> _ParsedModel | None:
+def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, model: str, reasoning_effort: str | None, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, max_output_tokens: int | None=None, raise_on_incomplete: bool=False, attempt_seconds=None, operation_seconds=None) -> _ParsedModel | None:
     """Return a validated Pydantic result from a single-turn Responses request."""
     request_kwargs = {'model': model, 'input': [{'role': 'system', 'content': sys_prompt}, {'role': 'user', 'content': prompt}], 'text_format': response_model}
     if max_output_tokens is not None:
@@ -468,6 +646,9 @@ def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, mo
     effective_effort = _effective_reasoning_effort(model, reasoning_effort)
     if effective_effort is not None:
         request_kwargs['reasoning'] = {'effort': effective_effort}
+    writer_attempt, writer_operation = _provider_budget(response_model)
+    attempt_seconds = writer_attempt if attempt_seconds is None else attempt_seconds
+    operation_seconds = writer_operation if operation_seconds is None else operation_seconds
     from backend.ai.providers import provider_for
     from backend.ai.token_budget import validate_text_request
     from backend.ai.parse_diagnostics import parse_response
@@ -475,13 +656,16 @@ def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, mo
     diagnostics = os.environ.get('LLM_PARSE_DIAGNOSTICS_DIR')
     client = get_provider_client(provider_for(model))
     if OPENAI_STREAMING and not diagnostics:
-        request = lambda: _stream_response(request_kwargs, client=client, text_format=response_model, operation='chat_completion_parse')
+        request = lambda: _stream_response(request_kwargs, client=client, text_format=response_model,
+                                           operation='chat_completion_parse', attempt_seconds=attempt_seconds)
     else:
         # Opt-in diagnostics retain the raw unary response for evidence capture.
-        request = lambda: parse_response(client, request_kwargs)
+        unary_kwargs = {**request_kwargs, 'timeout': _attempt_timeout(attempt_seconds)}
+        request = lambda: parse_response(client, unary_kwargs)
     return _responses_with_retries(model=model, operation='chat_completion_parse', request=request,
                                    extract=lambda response: _parsed_output(response, response_model),
-                                   token_counter=token_counter, raise_on_incomplete=raise_on_incomplete)
+                                   token_counter=token_counter, raise_on_incomplete=raise_on_incomplete,
+                                   attempt_seconds=attempt_seconds, operation_seconds=operation_seconds)
 
 def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains: Optional[list[str]]=None, return_meta: bool=False, reasoning_effort: str | None=None, *, sys_prompt: str | None=None, prev_prompt_output: list[tuple[str, str]] | None=None):
     """Run a web-enabled response and return the text.
@@ -503,13 +687,18 @@ def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains
     effective_effort = _effective_reasoning_effort(model, reasoning_effort)
     if effective_effort is not None:
         request_kwargs['reasoning'] = {'effort': effective_effort}
+    attempt_seconds = PROVIDER_ATTEMPT_SECONDS
+    operation_seconds = PROVIDER_OPERATION_SECONDS
+    operation_started = time.monotonic()
     for attempt in range(1, CHAT_COMPLETION_MAX_ATTEMPTS + 1):
         try:
             # Provider-side web search is an OpenAI built-in tool; keep this path
             # on the OpenAI client regardless of the run's selected model.
             resp = (_stream_response(request_kwargs, client=get_openai_client(),
-                                     operation='web_search_completion')
-                    if OPENAI_STREAMING else get_openai_client().responses.create(**request_kwargs))
+                                     operation='web_search_completion',
+                                     attempt_seconds=attempt_seconds)
+                    if OPENAI_STREAMING else get_openai_client().responses.create(
+                        **request_kwargs, timeout=_attempt_timeout(attempt_seconds)))
         except (APIConnectionError, StreamNoProgress) as error:
             last_error = error
             retry_delay = _chat_completion_backoff_seconds(attempt)
@@ -527,6 +716,13 @@ def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains
             break
         if attempt == CHAT_COMPLETION_MAX_ATTEMPTS or retry_delay > CHAT_COMPLETION_MAX_RETRY_DELAY_SECONDS:
             raise last_error
+        elapsed = time.monotonic() - operation_started
+        if operation_seconds is not None and elapsed + attempt_seconds > operation_seconds:
+            raise ProviderDeadlineExceeded(
+                'web_search_completion exceeded its {0:g}s provider budget after {1} attempt(s).'.format(
+                    operation_seconds, attempt),
+                operation='web_search_completion', elapsed=elapsed, attempts=attempt,
+                diagnostics=getattr(last_error, 'diagnostics', None))
         logger.warning('web_search_completion retry model=%s attempt=%s failure_class=%s delay=%s', model, attempt, type(last_error).__name__, retry_delay)
         sleep(retry_delay)
     output_text = _value_from_object(resp, 'output_text', '') or ''
