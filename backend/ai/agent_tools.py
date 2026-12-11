@@ -39,6 +39,11 @@ GENERAL_ANALYSIS_GUIDANCE = (
     'Return analysis findings only. The application saves your response as an analysis artifact. '
     'Focus on the user\'s requested assessment. Do not expand the review beyond that scope unless a material '
     'issue directly changes the requested conclusion. Do not treat supporting context as the target. '
+    'For tabular or spreadsheet comparisons, label original and revised states in every table and finding, '
+    'and update or qualify invalidated statements. A CSV has no cell types: a string read does not establish '
+    'Excel formatting or formula behavior. Separate additive components from informational, subtotal or '
+    'non-additive rows and label the latter. When attributing several sequential changes, state the order and '
+    'that individual effects depend on it. '
 )
 
 

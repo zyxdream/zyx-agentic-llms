@@ -127,6 +127,17 @@ GENERAL_SOURCE_GUIDANCE = (
 SOURCE_LOCATION_GUIDANCE = GENERAL_SOURCE_GUIDANCE + LEGAL_SOURCE_GUIDANCE
 
 
+TABULAR_STATE_GUIDANCE = (
+    'For tabular or spreadsheet-based documents, label original and revised states in every affected table, '
+    'heading and finding when assumptions, inputs or computed values change, and update or qualify statements '
+    'the change invalidates, including cached-value and formatting observations. Dependent statements are part '
+    'of the revision; if focused replacements cannot cover them, use rewrite mode instead of leaving mixed states. '
+    'A CSV has no cell types: reading a field as a Python string does not establish Excel cell formatting or '
+    'formula behavior. Separate additive components from informational, subtotal or non-additive rows and label '
+    'the latter; when attributing several sequential changes, state the order and that individual effects depend on it. '
+)
+
+
 BASE_DRAFT_INSTRUCTIONS = (
     'Include its visible title or heading in the Markdown when appropriate; the separate title is document metadata. '
     'Use headings, paragraphs, lists, tables, quotations and fenced code as the document requires. '
@@ -142,7 +153,7 @@ BASE_DRAFT_INSTRUCTIONS = (
     'For generated file deliverables, refer only to their supplied display filenames. '
     'The application supplies download controls separately; never invent sandbox:/, local filesystem, '
     'or download links in the document. '
-    + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE
+    + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE + TABULAR_STATE_GUIDANCE
 )
 
 LEGAL_DRAFT_INSTRUCTIONS = (
@@ -168,6 +179,8 @@ REVISION_INSTRUCTIONS = (
     'substantial restructuring or a complete rewrite; return complete Markdown and replacements=[]. '
     'Choose from the requested scope, without word-count thresholds. Do not switch a focused edit to '
     'rewrite merely because a patch failed. Correct the exact replacement instead. '
+    'When a value change also affects other statements, include those dependent edits or use rewrite mode; '
+    'do not leave original and revised states mixed. '
     'Preserve title metadata with title=null unless the request changes it. '
 )
 
