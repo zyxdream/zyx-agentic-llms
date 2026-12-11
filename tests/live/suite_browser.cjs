@@ -1,7 +1,7 @@
 /* Drive a live suite through the normal signed-in Workspace browser.
  *
  * Usage:
- *   node tests/live/suite_browser.cjs <run-directory> [snapshot|prepare|run] [project-id] [--model=<catalog-key>]
+ *   node tests/live/suite_browser.cjs <run-directory> [snapshot|prepare|run] [project-id] [--model=<catalog-key>] [--observe-minutes=NN]
  *
  * The run directory contains scenarios.json, state.json and controlled-browser.json.
  * No credentials are exported. Uploads are limited to the suite's declared files.
@@ -13,13 +13,24 @@ const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { chromium } = require(path.join(ROOT, 'frontend/node_modules/playwright'));
-const RUN = path.resolve(process.argv[2]);
-const ACTION = process.argv[3] || 'run';
-const FILTER = process.argv[4];
-const REP_FILTER = process.argv[5];
+const ARGS = process.argv.slice(2);
+const POSITIONAL = ARGS.filter(value => !value.startsWith('--'));
+const OPTIONS = Object.fromEntries(ARGS.filter(value => value.startsWith('--')).map(value => {
+  const [name, ...rest] = value.slice(2).split('=');
+  return [name, rest.length ? rest.join('=') : 'true'];
+}));
+const RUN = path.resolve(POSITIONAL[0]);
+const ACTION = POSITIONAL[1] || 'run';
+const FILTER = POSITIONAL[2];
+const REP_FILTER = POSITIONAL[3];
+const OBSERVE_MINUTES = Number(OPTIONS['observe-minutes'] || 60);
+if (!Number.isFinite(OBSERVE_MINUTES) || OBSERVE_MINUTES <= 0) {
+  throw Error('--observe-minutes must be a positive number');
+}
+const OBSERVE_MS = OBSERVE_MINUTES * 60 * 1000;
 const CFG = JSON.parse(fs.readFileSync(path.join(RUN, 'scenarios.json'), 'utf8'));
 const INFO = JSON.parse(fs.readFileSync(path.join(RUN, 'controlled-browser.json'), 'utf8'));
-const MODEL = (process.argv.find(value => value.startsWith('--model=')) || '').split('=').slice(1).join('=');
+const MODEL = OPTIONS.model || '';
 const SELECTION = MODEL ? JSON.parse(fs.readFileSync(path.join(RUN, 'model-selection.json'), 'utf8')) : null;
 let state = JSON.parse(fs.readFileSync(path.join(RUN, 'state.json'), 'utf8'));
 const save = () => fs.writeFileSync(path.join(RUN, 'state.json'), JSON.stringify(state, null, 2) + '\n');
@@ -39,6 +50,7 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
   const page = browser.contexts()[0].pages().find(p => p.url().startsWith('http://localhost:3010/'));
   if (!page) throw Error('Open Workspace in the signed-in evaluation browser.');
   page.setDefaultTimeout(30000);
+  log({event: 'driver_config', observe_minutes: OBSERVE_MINUTES, model: MODEL || null});
   await page.setViewportSize({width: 1440, height: 900});
   if (MODEL) {
     await page.evaluate(key => sessionStorage.setItem('workspace.model', key), MODEL);
@@ -154,7 +166,7 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
         log({ event: 'progress', turn: turn.id, status: run.status, phase: run.phase,
               last_step: run.last_step, tool_calls: run.tool_counts, tool_errors: run.tool_errors.length });
       }
-      if (Date.now() - started > 40 * 60 * 1000) throw Error('Observation timeout for ' + turn.id);
+      if (Date.now() - started > OBSERVE_MS) throw Error('Observation timeout for ' + turn.id);
       await sleep(3000);
     }
   }

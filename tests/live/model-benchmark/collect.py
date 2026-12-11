@@ -30,6 +30,7 @@ def main(run):
   for r in c.execute("SELECT sequence,result_json,summary_json FROM agent_steps WHERE run_id=? AND kind='model' ORDER BY sequence",(rid,)):
    result=json.loads(r['result_json'] or '{}')
    summary=json.loads(r['summary_json'] or '{}')
+   if not isinstance(summary,dict):summary={}
    item=summary.get('decision_diagnostics')
    if isinstance(item,dict):diagnostics[rid].append(item)
    # Retain tool choices, never private reasoning/encrypted provider checkpoints.
@@ -89,7 +90,7 @@ def main(run):
  write(run/'metrics.json',metrics);write(run/'download-verification.json',downloads)
  if metrics:
   with (run/'metrics.csv').open('w',newline='') as f:w=csv.DictWriter(f,fieldnames=list(metrics[0]));w.writeheader();w.writerows(metrics)
- summary={'status':state['status'],'collected_at':datetime.now(timezone.utc).isoformat(),'projects':projects,'turns_recorded':len(metrics),'completed_turns':sum(r['status']=='completed' for r in metrics),'agent_wall_seconds':round(sum(r['agent_wall_seconds'] or 0 for r in metrics),3),'llm_calls':sum(r['llm_calls'] or 0 for r in metrics),'total_tokens':sum(r['total_tokens'] or 0 for r in metrics),'tool_errors':sum(r['tool_errors'] for r in metrics),'decision_retries':sum(r['decision_retries'] for r in metrics),'no_tool_first':sum(r['no_tool_first'] for r in metrics),'downloads_recorded':len(downloads),'recorded_models':dict(Counter(u['model'] for u in usage)),'semantic_review':'see quality-review.json when written'}
+ summary={'status':state['status'],'scope':state.get('scope',[]),'scope_turns':state.get('scope_turns',0),'collected_at':datetime.now(timezone.utc).isoformat(),'projects':projects,'turns_recorded':len(metrics),'completed_turns':sum(r['status']=='completed' for r in metrics),'agent_wall_seconds':round(sum(r['agent_wall_seconds'] or 0 for r in metrics),3),'llm_calls':sum(r['llm_calls'] or 0 for r in metrics),'total_tokens':sum(r['total_tokens'] or 0 for r in metrics),'tool_errors':sum(r['tool_errors'] for r in metrics),'decision_retries':sum(r['decision_retries'] for r in metrics),'no_tool_first':sum(r['no_tool_first'] for r in metrics),'downloads_recorded':len(downloads),'recorded_models':dict(Counter(u['model'] for u in usage)),'semantic_review':'see quality-review.json when written'}
  write(run/'benchmark-summary.json',summary)
  print(json.dumps(summary))
 

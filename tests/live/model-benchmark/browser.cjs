@@ -1,12 +1,19 @@
 /* Normal signed-in Workspace DOM only; no credential export or auth bypass.
- * Optional --model=<catalog-key> selects the composer model and asserts the pill. */
+ * Optional --model=<catalog-key> selects the composer model and asserts the pill.
+ * Optional --observe-minutes=NN sets the per-turn driver watchdog (default 60). */
 const fs=require('fs'),path=require('path'),crypto=require('crypto'),{execFileSync}=require('child_process');
 const ROOT=path.resolve(__dirname,'../../..');
 const {chromium}=require(path.join(ROOT,'frontend/node_modules/playwright'));
-const RUN=path.resolve(process.argv[2]);
+const ARGS=process.argv.slice(2);
+const POSITIONAL=ARGS.filter(v=>!v.startsWith('--'));
+const OPTIONS=Object.fromEntries(ARGS.filter(v=>v.startsWith('--')).map(v=>{const [name,...rest]=v.slice(2).split('=');return [name,rest.length?rest.join('='):'true'];}));
+const RUN=path.resolve(POSITIONAL[0]);
+const OBSERVE_MINUTES=Number(OPTIONS['observe-minutes']||60);
+if(!Number.isFinite(OBSERVE_MINUTES)||OBSERVE_MINUTES<=0)throw Error('--observe-minutes must be a positive number');
+const OBSERVE_MS=OBSERVE_MINUTES*60*1000;
 const CFG=JSON.parse(fs.readFileSync(path.join(RUN,'scenarios.json')));
 const info=JSON.parse(fs.readFileSync(path.join(RUN,'controlled-browser.json')));
-const MODEL=(process.argv.find(v=>v.startsWith('--model='))||'').split('=').slice(1).join('=');
+const MODEL=OPTIONS.model||'';
 const SELECTION=MODEL?JSON.parse(fs.readFileSync(path.join(RUN,'model-selection.json'))):null;
 let state=JSON.parse(fs.readFileSync(path.join(RUN,'state.json')));
 const save=()=>fs.writeFileSync(path.join(RUN,'state.json'),JSON.stringify(state,null,2)+'\n');
@@ -19,6 +26,7 @@ const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
  const page=browser.contexts()[0].pages().find(p=>p.url().startsWith('http://localhost:3010/'));
  if(!page)throw Error('Open Workspace in the signed-in evaluation browser.');
  page.setDefaultTimeout(25000);
+ log({event:'driver_config',observe_minutes:OBSERVE_MINUTES,model:MODEL||null});
  await page.setViewportSize({width:1440,height:900});
  if(MODEL){await page.evaluate(k=>sessionStorage.setItem('workspace.model',k),MODEL);await page.reload({waitUntil:'domcontentloaded'});log({event:'model_selected',model:MODEL,label:SELECTION.label});}
  async function expand(){const b=page.getByRole('button',{name:'Expand sidebar',exact:true});if(await b.isVisible())await b.click();}
@@ -91,7 +99,7 @@ const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
     if(r.status!=='completed')throw Error('Benchmark stopped for '+r.status+'; preserve the attempt and inspect it.');return;
    }
    if(Date.now()-last>30000){last=Date.now();log({event:'progress',turn:t.id,status:r.status,phase:r.phase,last_step:r.last_step,tool_calls:r.tool_counts,tool_errors:r.tool_errors.length});}
-   if(Date.now()-start>35*60*1000)throw Error('Observation timeout; do not resubmit the admitted run.');
+   if(Date.now()-start>OBSERVE_MS)throw Error('Observation timeout; do not resubmit the admitted run.');
    await sleep(3000);
   }
  }
@@ -113,9 +121,10 @@ const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
   t.output={characters:markdown.length,words:markdown.trim().split(/\s+/).length,markdown_sha256:hash(markdown),docx_bytes:body.length,docx_sha256:hash(body),download_ms:Date.now()-started,draft_version:status().cases[t.workflow].draft_version};
   t.captured_at=new Date().toISOString();save();log({event:'captured',turn:t.id,...t.output});
  }
- const action=process.argv[3]||'snapshot';
+ const action=POSITIONAL[1]||'snapshot';
  if(action==='snapshot'){log({url:page.url(),text:(await page.locator('body').innerText()).slice(0,1800)});process.exit(0);}
- const workflows=process.argv[4]?CFG.workflows.filter(w=>w.id===process.argv[4]):CFG.workflows;
+ const workflows=POSITIONAL[2]?CFG.workflows.filter(w=>w.id===POSITIONAL[2]):CFG.workflows;
+ state.scope=workflows.map(w=>w.id);state.scope_turns=workflows.reduce((n,w)=>n+w.turns.length,0);save();
  for(const w of workflows){
   const c=await prepare(w);
   if(action==='prepare')continue;
@@ -142,6 +151,8 @@ const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
   }
   c.status='completed';save();
  }
- state.status=Object.values(state.cases).every(c=>c.status==='completed')&&state.turns.length===CFG.workflows.reduce((n,w)=>n+w.turns.length,0)?'completed':'partial';save();
+ const selectedTurns=state.turns.filter(t=>state.scope.includes(t.workflow));
+ const selectedComplete=workflows.every(w=>state.cases[w.id]?.status==='completed');
+ state.status=selectedComplete&&selectedTurns.length===state.scope_turns?'completed':'partial';save();
  log({event:'driver_finished',status:state.status});process.exit(0);
 })().catch(e=>{log({event:'driver_error',error:e.message});process.exit(1)});

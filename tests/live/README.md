@@ -380,3 +380,11 @@ node tests/live/model-benchmark/browser.cjs /absolute/path/to/new-run run sulliv
 ```
 
 Use a dedicated local CDP port when the normal evaluation browser is also open.
+
+Per-workflow benchmark arms record `scope` and report `completed` when every
+selected turn completes; `partial` means a selected turn is missing or failed.
+Both browser runners accept `--observe-minutes=NN` (default 60) for the per-turn
+driver watchdog; the application's own six-hour request deadline is unchanged.
+The Excel audit can run SQL-only without the raw proxy: `calls` is then 0 and
+prompt-component token estimates are omitted, while turn, tool, skill, domain
+and legal evidence remain in `audit/audit.json` and `audit/README.md`.

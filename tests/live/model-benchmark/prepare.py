@@ -50,7 +50,7 @@ def main():
  head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
  identity={'head':head,'application_source_sha256':hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest(),'files':hashes,'python':sys.version,'platform':platform.platform(),'packages':{d.metadata['Name']:d.version for d in importlib.metadata.distributions() if d.metadata['Name']},'runner_hashes':{str(p.relative_to(PACK)):digest(p) for p in PACK.rglob('*') if p.is_file() and '__pycache__' not in p.parts}}
  (out/'code-identity.json').write_text(json.dumps(identity,indent=2)+'\n')
- (out/'state.json').write_text(json.dumps({'created_at':datetime.now(timezone.utc).isoformat(),'status':'prepared','benchmark_version':cfg['benchmark_version'],'head':head,'cases':{},'turns':[]},indent=2)+'\n')
+ (out/'state.json').write_text(json.dumps({'created_at':datetime.now(timezone.utc).isoformat(),'status':'prepared','benchmark_version':cfg['benchmark_version'],'head':head,'scope':[],'scope_turns':0,'cases':{},'turns':[]},indent=2)+'\n')
  (out/'controlled-browser.json').write_text(json.dumps({'port':a.cdp_port})+'\n')
  sys.path.insert(0,str(ROOT))
  from scripts import dev
