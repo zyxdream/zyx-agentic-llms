@@ -144,7 +144,7 @@ def test_selected_roles_leave_other_roles_on_configured_defaults(monkeypatch):
     monkeypatch.setenv('DEEPSEEK_API_KEY', 'offline')
     settings, snapshot = model_settings.selected_model_settings('deepseek-flash')
     assert settings['roles']['controller'] == {
-        'provider': 'deepseek', 'model': 'deepseek-flash', 'effort': 'medium'}
+        'provider': 'deepseek', 'model': 'deepseek-flash', 'effort': 'high'}
     for role in ('analysis', 'writer'):
         assert settings['roles'][role]['model'] == 'deepseek-flash'
     for role in ('preparation', 'research', 'search', 'utility', 'court_format'):

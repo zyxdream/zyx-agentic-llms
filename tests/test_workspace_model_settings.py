@@ -110,12 +110,12 @@ def test_new_run_freezes_the_selected_model_roles(client, monkeypatch):
     data = json.loads(db.session.get(WorkspaceRun, 'wf_selected_model').data_json)
     for role in ('controller', 'analysis', 'writer'):
         assert data['model_settings']['roles'][role] == {
-            'provider': 'deepseek', 'model': 'deepseek-flash', 'effort': 'medium'}
+            'provider': 'deepseek', 'model': 'deepseek-flash', 'effort': 'high'}
     for role in ('preparation', 'research', 'search', 'utility', 'court_format'):
         assert data['model_settings']['roles'][role]['provider'] == 'openai'
     assert data['model_selection'] == {'key': 'deepseek-flash', 'label': 'DeepSeek V4.1 Flash',
                                        'provider': 'deepseek', 'model': 'deepseek-flash',
-                                       'effort': 'medium'}
+                                       'effort': 'high'}
     assert response.get_json()['model']['key'] == 'deepseek-flash'
 
 

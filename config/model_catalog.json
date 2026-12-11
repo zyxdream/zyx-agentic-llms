@@ -19,7 +19,7 @@
       "label": "DeepSeek V4.1 Flash",
       "provider": "deepseek",
       "model": "deepseek-flash",
-      "effort": "medium",
+      "effort": "high",
       "context_limit": 1000000,
       "output_reserve": 65536,
       "api_key_env": "DEEPSEEK_API_KEY",

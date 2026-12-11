@@ -55,7 +55,7 @@ def test_selection_roles_cover_only_primary_roles():
     assert roles['controller'] == {'provider': 'subq', 'model': 'subq-savant-1.4', 'effort': 'high'}
     snapshot = model_catalog.selection_snapshot('deepseek-flash')
     assert snapshot == {'key': 'deepseek-flash', 'label': 'DeepSeek V4.1 Flash',
-                        'provider': 'deepseek', 'model': 'deepseek-flash', 'effort': 'medium'}
+                        'provider': 'deepseek', 'model': 'deepseek-flash', 'effort': 'high'}
 
 
 def test_unknown_and_malformed_selections_fail_loudly():
