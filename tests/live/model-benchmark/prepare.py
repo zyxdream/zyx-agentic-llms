@@ -35,6 +35,7 @@ def validate(cfg):
 def main():
  p=argparse.ArgumentParser(description=__doc__)
  p.add_argument('--label',default='openai');p.add_argument('--cdp-port',type=int,default=64954)
+ p.add_argument('--model',default='')
  p.add_argument('--validate-only',action='store_true');a=p.parse_args()
  cfg=json.loads((PACK/'scenarios.json').read_text())
  validate(cfg)
@@ -55,10 +56,16 @@ def main():
  from scripts import dev
  os.environ.update(dev.environment())
  from backend.ai import model_settings,base
- settings=model_settings.load_model_settings()
+ selection=None
+ if a.model:
+  settings,selection=model_settings.selected_model_settings(a.model)
+  (out/'model-selection.json').write_text(json.dumps(selection,indent=2)+'\n')
+ else:
+  settings=model_settings.load_model_settings()
  controller=settings['roles']['controller']
  preparation=settings['roles']['preparation']
- runtime={'provider':os.getenv('MODEL_PROVIDER','openai'),'model_settings':settings,'controller_model':controller['model'],'controller_effort':controller['effort'],'effective_effort':base._effective_reasoning_effort(controller['model'],controller['effort']),'preparation_model':preparation['model'],'preparation_effort':preparation['effort'],'base_default_model':base.DEFAULT_MODEL,'service_records':dev.read_state(),'hardware':{'logical_cpus':os.cpu_count()}}
+ runtime={'provider':selection['provider'] if selection else os.getenv('MODEL_PROVIDER','openai'),'model_settings':settings,'controller_model':controller['model'],'controller_effort':controller['effort'],'effective_effort':base._effective_reasoning_effort(controller['model'],controller['effort']),'preparation_model':preparation['model'],'preparation_effort':preparation['effort'],'base_default_model':base.DEFAULT_MODEL,'service_records':dev.read_state(),'hardware':{'logical_cpus':os.cpu_count()}}
+ if selection:runtime['model_selection']=selection
  (out/'runtime-configuration.json').write_text(json.dumps(runtime,indent=2)+'\n')
  print(str(out))
 

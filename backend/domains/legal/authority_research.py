@@ -1611,8 +1611,10 @@ def read(ops, args):
     """
     from backend.domains.legal import authority_sources, published_pages
     alternatives = getattr(args, 'alternative_queries', [])
-    if args.query is None and alternatives:
-        raise ValueError('alternative_queries must be [] when query=null.')
+    if args.query is None:
+        # Reading from an offset is not a search. Ignore alternatives rather
+        # than failing a saved or model call that supplied them unnecessarily.
+        alternatives = []
     parent = args.research_id
     record = copy.deepcopy(resolve_artifact(ops, parent, RESEARCH_KIND))
     source = next((value for value in record['sources'] if value['id'] == args.source_id), None)

@@ -183,6 +183,8 @@ def test_sdk_only_fields_are_not_saved_for_replay(monkeypatch):
         prepare_input=lambda request: [{'role': 'user', 'content': 'Offline'}])
     assert decision.tool_calls[0]['name'] == 'list_documents'
     saved = decision.checkpoint['output']
+    assert decision.checkpoint['decision_diagnostics']['retry_used'] is False
+    assert decision.checkpoint['decision_diagnostics']['first_had_function_call'] is True
     assert 'parsed_arguments' not in saved[1]
     assert saved[0] == {'type': 'reasoning', 'encrypted_content': 'cipher', 'summary': []}
     assert saved[1]['call_id'] == 'call_1'
@@ -257,6 +259,13 @@ def test_decide_retries_once_when_a_provider_answers_without_a_tool(monkeypatch)
     assert len(seen) == 2
     assert seen[1]['input'][-1]['role'] == 'user'
     assert 'exactly one' in seen[1]['input'][-1]['content']
+    assert decision.checkpoint['decision_diagnostics'] == {
+        'attempts': 2,
+        'first_output_types': ['message'],
+        'first_had_function_call': False,
+        'retry_used': True,
+        'retry_succeeded': True,
+    }
 
 
 def test_decide_fails_after_one_corrective_retry(monkeypatch):

@@ -48,10 +48,19 @@ class OpenAIProvider:
         if response is None: raise ValueError('The controller provider returned no response.')
         output = _replayable_output(_raw_output(response))
         calls = _function_calls(output)
+        diagnostics = {
+            'attempts': 1,
+            'first_output_types': [item.get('type') for item in output],
+            'first_had_function_call': bool(calls),
+            'retry_used': False,
+            'retry_succeeded': False,
+        }
         if not calls:
             # Some providers occasionally answer in text even when a tool is
             # required. The controller cannot act without a tool call, so ask
             # once more with an explicit correction before failing the step.
+            diagnostics['attempts'] = 2
+            diagnostics['retry_used'] = True
             corrected = {**request, 'input': [*request['input'], {
                 'role': 'user',
                 'content': ('Your previous reply contained no tool call. Call exactly one '
@@ -61,8 +70,11 @@ class OpenAIProvider:
             if response is None: raise ValueError('The controller provider returned no response.')
             output = _replayable_output(_raw_output(response))
             calls = _function_calls(output)
+            diagnostics['retry_succeeded'] = bool(calls)
         if not calls: raise ValueError('The controller returned no application action.')
-        return ModelDecision(checkpoint={'output': output}, tool_calls=calls)
+        return ModelDecision(
+            checkpoint={'output': output, 'decision_diagnostics': diagnostics},
+            tool_calls=calls)
 
 
 def _raw_output(response):

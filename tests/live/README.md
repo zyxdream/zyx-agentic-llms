@@ -361,3 +361,22 @@ cover: the current SDK adds `parsed_arguments` to `function_call` output items,
 and replaying it returns `unknown_parameter`. Saved checkpoints now drop
 SDK-only `parsed_*` fields before storage; see `_replayable_output` in
 `backend/ai/providers/openai.py` and its regression test.
+
+## Selecting a model for a live suite
+
+The Excel and Sullivan suite runners accept `--model=<catalog-key>` on both the
+prepare and browser steps. Preparation records the resolved role table and writes
+`model-selection.json`; the browser step seeds the composer selection, sets a
+desktop viewport and asserts the pill before each turn.
+
+```bash
+.venv/bin/python tests/live/suite_prepare.py tests/live/excel-neutral \
+    --label deepseek --model deepseek-flash --cdp-port 64955
+node tests/live/suite_browser.cjs /absolute/path/to/new-run run --model=deepseek-flash
+
+.venv/bin/python tests/live/model-benchmark/prepare.py \
+    --label deepseek --model deepseek-flash --cdp-port 64955
+node tests/live/model-benchmark/browser.cjs /absolute/path/to/new-run run sullivan --model=deepseek-flash
+```
+
+Use a dedicated local CDP port when the normal evaluation browser is also open.

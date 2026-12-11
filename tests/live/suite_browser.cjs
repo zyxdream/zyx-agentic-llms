@@ -1,7 +1,7 @@
 /* Drive a live suite through the normal signed-in Workspace browser.
  *
  * Usage:
- *   node tests/live/suite_browser.cjs <run-directory> [snapshot|prepare|run] [project-id]
+ *   node tests/live/suite_browser.cjs <run-directory> [snapshot|prepare|run] [project-id] [--model=<catalog-key>]
  *
  * The run directory contains scenarios.json, state.json and controlled-browser.json.
  * No credentials are exported. Uploads are limited to the suite's declared files.
@@ -19,6 +19,8 @@ const FILTER = process.argv[4];
 const REP_FILTER = process.argv[5];
 const CFG = JSON.parse(fs.readFileSync(path.join(RUN, 'scenarios.json'), 'utf8'));
 const INFO = JSON.parse(fs.readFileSync(path.join(RUN, 'controlled-browser.json'), 'utf8'));
+const MODEL = (process.argv.find(value => value.startsWith('--model=')) || '').split('=').slice(1).join('=');
+const SELECTION = MODEL ? JSON.parse(fs.readFileSync(path.join(RUN, 'model-selection.json'), 'utf8')) : null;
 let state = JSON.parse(fs.readFileSync(path.join(RUN, 'state.json'), 'utf8'));
 const save = () => fs.writeFileSync(path.join(RUN, 'state.json'), JSON.stringify(state, null, 2) + '\n');
 const log = item => {
@@ -37,6 +39,12 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
   const page = browser.contexts()[0].pages().find(p => p.url().startsWith('http://localhost:3010/'));
   if (!page) throw Error('Open Workspace in the signed-in evaluation browser.');
   page.setDefaultTimeout(30000);
+  await page.setViewportSize({width: 1440, height: 900});
+  if (MODEL) {
+    await page.evaluate(key => sessionStorage.setItem('workspace.model', key), MODEL);
+    await page.reload({waitUntil: 'domcontentloaded'});
+    log({event: 'model_selected', model: MODEL, label: SELECTION.label});
+  }
 
   async function expand() {
     const button = page.getByRole('button', { name: 'Expand sidebar', exact: true });
@@ -52,6 +60,8 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
     await page.getByRole('list', { name: 'Conversations in ' + project.project_name })
       .getByRole('button', { name: chat.name, exact: true }).click();
     await page.getByRole('textbox', { name: 'Message', exact: true }).waitFor();
+    if (SELECTION) await page.getByRole('button', {
+      name: 'Model: ' + SELECTION.label, exact: true }).waitFor();
   }
   async function uploadProject(project) {
     const entries = project.documents.map(name => path.join(ROOT, CFG.input_root, name));

@@ -944,3 +944,7 @@ def test_multi_call_decision_runs_terminal_control_last(agent, monkeypatch):
     assert agent.status == 'completed'
     states = {step.name: step.state for step in tasks.steps(agent).filter_by(kind='tool')}
     assert states == {'list_documents': 'ready', 'complete_task': 'ready'}
+    model_step = tasks.steps(agent).filter_by(kind='model').first()
+    diagnostics = json.loads(model_step.summary_json or '{}')['decision_diagnostics']
+    assert diagnostics['first_had_function_call'] is True
+    assert diagnostics['retry_used'] is False

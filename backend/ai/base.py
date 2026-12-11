@@ -6,7 +6,7 @@ from email.utils import parsedate_to_datetime
 import tiktoken
 from typing import Callable, Optional, TypeVar
 from celery.exceptions import SoftTimeLimitExceeded
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 import re
 from time import sleep
 import time
@@ -351,13 +351,23 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
                     output = extract(response)
                 except SoftTimeLimitExceeded:
                     raise
+                except ValidationError as error:
+                    # A schema-invalid structured response is retryable once
+                    # more. Log field paths only; never log input values.
+                    fields = ['.'.join(str(part) for part in item['loc'])
+                              for item in error.errors(include_input=False)]
+                    logger.warning('%s retry model=%s attempt=%s response_id=%s status=%s failure_class=validation_error fields=%s',
+                                   operation, model, attempt, response_id, status, fields)
+                    failure_class = 'validation_error'
+                    retry_delay = _chat_completion_backoff_seconds(attempt)
                 except Exception as error:
                     logger.warning('%s terminal model=%s attempt=%s response_id=%s status=%s failure_class=%s', operation, model, attempt, response_id, status, type(error).__name__)
                     return None
-                if output is not None and (not isinstance(output, str) or output.strip()):
-                    return output
-                failure_class = 'empty_output'
-                retry_delay = _chat_completion_backoff_seconds(attempt)
+                else:
+                    if output is not None and (not isinstance(output, str) or output.strip()):
+                        return output
+                    failure_class = 'empty_output'
+                    retry_delay = _chat_completion_backoff_seconds(attempt)
             if retry_delay is None:
                 logger.warning('%s terminal model=%s attempt=%s response_id=%s status=%s failure_class=%s', operation, model, attempt, response_id, status, failure_class)
                 return None

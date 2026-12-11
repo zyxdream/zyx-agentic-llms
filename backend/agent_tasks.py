@@ -791,6 +791,8 @@ def advance(self, workflow_id):
                 step.summary_json = None
                 receipt_summary = {k: result[k] for k in
                     ('presented_source_calls', 'reading_observations', 'reading_checkpoint_id') if k in result}
+                if 'decision_diagnostics' in result:
+                    receipt_summary['decision_diagnostics'] = result['decision_diagnostics']
                 if receipt_summary:
                     step.summary_json = service.encode(receipt_summary)
                 for call in ordered_calls(calls):

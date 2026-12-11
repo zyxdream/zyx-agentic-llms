@@ -53,19 +53,11 @@ def test_legacy_read_arguments_default_alternatives_without_changing_saved_call(
     assert saved == original
 
 
-@pytest.mark.parametrize('through_arguments', [True, False], ids=['schema', 'direct-reader'])
-def test_page_reads_reject_alternatives_before_source_access(ops, monkeypatch, through_arguments):
-    rid, sid = add_web_source(ops, monkeypatch)
-    saved = {'research_id': rid, 'source_id': sid, 'opinion_id': None,
+def test_page_reads_ignore_alternatives_without_a_query():
+    saved = {'research_id': 'research', 'source_id': 'source', 'opinion_id': None,
              'query': None, 'alternative_queries': ['some phrase'], 'start': 0}
-    before = record(rid)
-    if through_arguments:
-        with pytest.raises(ValueError):
-            agent_tools.arguments('read_authority', saved)
-    else:
-        with pytest.raises(ValueError):
-            research.read(ops, SimpleNamespace(**saved))
-    assert record(rid) == before
+    parsed = agent_tools.arguments('read_authority', saved)
+    assert parsed.query is None and parsed.alternative_queries == []
 
 
 def test_original_phrase_has_priority_over_earlier_alternative_matches(ops, monkeypatch):

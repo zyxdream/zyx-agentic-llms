@@ -24,13 +24,17 @@ def main(run):
  JOIN draft_documents d ON d.id=v.document_id JOIN chat_threads t ON t.id=d.chat_thread_id
  WHERE t.projectId IN ({marks}) ORDER BY v.created_at,v.draft_version''',projects)]
  for v in versions:v['draft']=json.loads(v.pop('draft_json'))
- decisions=[]
+ decisions=[];diagnostics={}
  for rid in by_id:
-  for r in c.execute("SELECT sequence,result_json FROM agent_steps WHERE run_id=? AND kind='model' ORDER BY sequence",(rid,)):
+  diagnostics[rid]=[]
+  for r in c.execute("SELECT sequence,result_json,summary_json FROM agent_steps WHERE run_id=? AND kind='model' ORDER BY sequence",(rid,)):
    result=json.loads(r['result_json'] or '{}')
+   summary=json.loads(r['summary_json'] or '{}')
+   item=summary.get('decision_diagnostics')
+   if isinstance(item,dict):diagnostics[rid].append(item)
    # Retain tool choices, never private reasoning/encrypted provider checkpoints.
    choices=[{k:v for k,v in x.items() if k in ('type','name','call_id','arguments')} for x in result.get('output',[]) if x.get('type')=='function_call']
-   decisions.append({'run_id':rid,'sequence':r['sequence'],'tool_calls':choices})
+   decisions.append({'run_id':rid,'sequence':r['sequence'],'tool_calls':choices,**({'decision_diagnostics':item} if isinstance(item,dict) else {})})
  c.close();write(run/'confirmed-versions.json',versions);write(run/'model-decisions.json',decisions)
  usage=[]
  chat_ids={r['chat_thread_id'] for r in evidence['runs']}
@@ -44,6 +48,9 @@ def main(run):
   if rid not in by_id:continue
   r=by_id[rid];tools=[s for s in r['steps'] if s['kind']=='tool'];model_steps=[s for s in r['steps'] if s['kind']=='model']
   counts=r['tool_counts'];before=t.get('usage_before',{});after=t.get('usage_after',{})
+  turn_diagnostics=diagnostics.get(rid,[])
+  decision_retries=sum(1 for d in turn_diagnostics if d.get('retry_used'))
+  no_tool_first=sum(1 for d in turn_diagnostics if d.get('first_had_function_call') is False)
   delta=lambda key:after.get(key,0)-before.get(key,0) if 'usage_after' in t else None
   response=r['result'].get('response') or r['result'].get('error_message') or ''
   (responses/(t['id']+'.md')).write_text(response+'\n')
@@ -57,6 +64,7 @@ def main(run):
     'decision_steps':len(model_steps),'decision_step_seconds':round(sum(s['elapsed_seconds'] or 0 for s in model_steps),3),
     'tool_steps':len(tools),'tool_step_seconds':round(sum(s['elapsed_seconds'] or 0 for s in tools),3),
     'tool_errors':r['tool_error_count'],'explicit_run_retries':r['attempts'],
+    'decision_retries':decision_retries,'no_tool_first':no_tool_first,
     'search_calls':sum(counts.get(k,0) for k in ('search_legal_sources','web_search')),'source_read_calls':counts.get('read_authority',0),
     'exact_duplicate_search_arguments':sum(n-1 for n in Counter(normalized_queries).values()),
     'llm_calls':delta('llmCallCount'),'total_tokens':delta('totalTokens'),
@@ -81,7 +89,7 @@ def main(run):
  write(run/'metrics.json',metrics);write(run/'download-verification.json',downloads)
  if metrics:
   with (run/'metrics.csv').open('w',newline='') as f:w=csv.DictWriter(f,fieldnames=list(metrics[0]));w.writeheader();w.writerows(metrics)
- summary={'status':state['status'],'collected_at':datetime.now(timezone.utc).isoformat(),'projects':projects,'turns_recorded':len(metrics),'completed_turns':sum(r['status']=='completed' for r in metrics),'agent_wall_seconds':round(sum(r['agent_wall_seconds'] or 0 for r in metrics),3),'llm_calls':sum(r['llm_calls'] or 0 for r in metrics),'total_tokens':sum(r['total_tokens'] or 0 for r in metrics),'tool_errors':sum(r['tool_errors'] for r in metrics),'downloads_recorded':len(downloads),'recorded_models':dict(Counter(u['model'] for u in usage)),'semantic_review':'see quality-review.json when written'}
+ summary={'status':state['status'],'collected_at':datetime.now(timezone.utc).isoformat(),'projects':projects,'turns_recorded':len(metrics),'completed_turns':sum(r['status']=='completed' for r in metrics),'agent_wall_seconds':round(sum(r['agent_wall_seconds'] or 0 for r in metrics),3),'llm_calls':sum(r['llm_calls'] or 0 for r in metrics),'total_tokens':sum(r['total_tokens'] or 0 for r in metrics),'tool_errors':sum(r['tool_errors'] for r in metrics),'decision_retries':sum(r['decision_retries'] for r in metrics),'no_tool_first':sum(r['no_tool_first'] for r in metrics),'downloads_recorded':len(downloads),'recorded_models':dict(Counter(u['model'] for u in usage)),'semantic_review':'see quality-review.json when written'}
  write(run/'benchmark-summary.json',summary)
  print(json.dumps(summary))
 

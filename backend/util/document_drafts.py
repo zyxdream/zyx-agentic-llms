@@ -262,7 +262,7 @@ def write_document(*, assignment, instructions, conversation, materials, target,
         sys_prompt=editing_instructions + BASE_DRAFT_INSTRUCTIONS + domain_instructions + skill_fragments,
         raise_on_incomplete=True)
     if result is None:
-        raise ValueError('The drafting provider did not produce a document.')
+        raise ValueError('The drafting provider did not return a document that matches the required schema after retries.')
     if workspace_revision:
         return apply_revision(target, result)
     result = MarkdownDraftResult.model_validate(result)

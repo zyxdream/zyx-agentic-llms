@@ -1,10 +1,13 @@
-/* Normal signed-in Workspace DOM only; no credential export or auth bypass. */
+/* Normal signed-in Workspace DOM only; no credential export or auth bypass.
+ * Optional --model=<catalog-key> selects the composer model and asserts the pill. */
 const fs=require('fs'),path=require('path'),crypto=require('crypto'),{execFileSync}=require('child_process');
 const ROOT=path.resolve(__dirname,'../../..');
 const {chromium}=require(path.join(ROOT,'frontend/node_modules/playwright'));
 const RUN=path.resolve(process.argv[2]);
 const CFG=JSON.parse(fs.readFileSync(path.join(RUN,'scenarios.json')));
 const info=JSON.parse(fs.readFileSync(path.join(RUN,'controlled-browser.json')));
+const MODEL=(process.argv.find(v=>v.startsWith('--model='))||'').split('=').slice(1).join('=');
+const SELECTION=MODEL?JSON.parse(fs.readFileSync(path.join(RUN,'model-selection.json'))):null;
 let state=JSON.parse(fs.readFileSync(path.join(RUN,'state.json')));
 const save=()=>fs.writeFileSync(path.join(RUN,'state.json'),JSON.stringify(state,null,2)+'\n');
 const log=x=>{const item={at:new Date().toISOString(),...x};fs.appendFileSync(path.join(RUN,'browser-actions.jsonl'),JSON.stringify(item)+'\n');console.log(JSON.stringify(item));};
@@ -16,8 +19,10 @@ const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
  const page=browser.contexts()[0].pages().find(p=>p.url().startsWith('http://localhost:3010/'));
  if(!page)throw Error('Open Workspace in the signed-in evaluation browser.');
  page.setDefaultTimeout(25000);
+ await page.setViewportSize({width:1440,height:900});
+ if(MODEL){await page.evaluate(k=>sessionStorage.setItem('workspace.model',k),MODEL);await page.reload({waitUntil:'domcontentloaded'});log({event:'model_selected',model:MODEL,label:SELECTION.label});}
  async function expand(){const b=page.getByRole('button',{name:'Expand sidebar',exact:true});if(await b.isVisible())await b.click();}
- async function open(c){await expand();await page.getByRole('button',{name:'Open project '+c.project_name,exact:true}).click();await page.getByRole('list',{name:'Conversations in '+c.project_name}).getByRole('button',{name:c.chat_name,exact:true}).click();await page.getByRole('textbox',{name:'Message',exact:true}).waitFor();}
+ async function open(c){await expand();await page.getByRole('button',{name:'Open project '+c.project_name,exact:true}).click();await page.getByRole('list',{name:'Conversations in '+c.project_name}).getByRole('button',{name:c.chat_name,exact:true}).click();await page.getByRole('textbox',{name:'Message',exact:true}).waitFor();if(SELECTION)await page.getByRole('button',{name:'Model: '+SELECTION.label,exact:true}).waitFor();}
  async function upload(keys,scope){
   if(!keys.length)return;
   const entries=keys.map(k=>CFG.files[k]);

@@ -96,3 +96,30 @@ def test_malformed_stream_chunk_is_retried(monkeypatch):
         extract=lambda response: response.output_text)
     assert result == 'ok'
     assert len(calls) == 2
+
+
+def test_schema_validation_failure_is_retried(monkeypatch):
+    """A structured response that violates its schema gets one more attempt."""
+    from types import SimpleNamespace
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        colour: str
+
+    monkeypatch.setattr(base, 'sleep', lambda *_: None)
+    calls = []
+
+    def request():
+        calls.append(1)
+        return SimpleNamespace(id='resp_schema', status='completed', output=[],
+                               output_text='json text', usage=None)
+
+    def extract(response):
+        if len(calls) == 1:
+            Answer.model_validate({'colour': 1})  # raises ValidationError
+        return Answer(colour='teal')
+
+    result = base._responses_with_retries(
+        model='deepseek-flash', operation='test', request=request, extract=extract)
+    assert result.colour == 'teal'
+    assert len(calls) == 2

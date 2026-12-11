@@ -13,7 +13,7 @@ import copy
 import json
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 
 from backend.ai.token_budget import ContextBudgetExceeded, estimate_text_tokens
@@ -283,9 +283,11 @@ class Complete(Arguments):
         'One outcome for EVERY review_item in the current request audit scopes; [] when no audit was declared. '
         'Use list_documents.citation_review for the current checklist and evidence options. Resubmit the full '
         'list after a rejected completion; partial lists are not retained. State which checks the finding covers; '
-        'an identity-only finding may cite research metadata, but a quotation-wording or legal-support finding '
-        'requires a retrieved authority passage. Reading an opinion alone is not an assessment. The application '
-        'adds a coverage table to your final response; do not duplicate it.'))
+        'Every assessed finding MUST include at least one supporting evidence_id from the checklist or supplied '
+        'source material. An assessed finding with no evidence_ids rejects the entire completion. An identity-only '
+        'finding may cite research metadata, but a quotation-wording or legal-support finding requires a retrieved '
+        'authority passage. Reading an opinion alone is not an assessment. The application adds a coverage table '
+        'to your final response; do not duplicate it.'))
     response: str = Field(min_length=1)
     candidate_id: str | None = Field(description='Use working_draft to publish the current working candidate (or its exact ID); older candidates are rejected. null leaves the editor draft unchanged.')
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
@@ -319,8 +321,25 @@ class PythonRun(Arguments):
         'check_workbook(path, checks=[{"changes": {"Inputs!B2": 12}, "expected": {"Summary!C4": 24}}]) '
         'tests nominated input/output relationships on disposable copies; choose actual cells and independently expected results. '
         'Each call starts fresh.'))
-    file_ids: list[str] = Field(description='Original file IDs selected from the document catalogue; XLSX/CSV originals and extracted text for other documents. Only these files enter the runner.')
-    artifact_ids: list[str] = Field(description='Saved result or derived-file artifact IDs from this assignment or an earlier completed turn in this chat to reload; not prepared_artifact_id values.')
+    file_ids: list[str] = Field(description='List of original file IDs selected from the document catalogue; XLSX/CSV originals and extracted text for other documents. Only these files enter the runner. Send a list, not a JSON-encoded string.')
+    artifact_ids: list[str] = Field(description='List of saved result or derived-file artifact IDs from this assignment or an earlier completed turn in this chat to reload; not prepared_artifact_id values. Send a list, not a JSON-encoded string.')
+
+    @field_validator('file_ids', 'artifact_ids', mode='before')
+    @classmethod
+    def parse_json_id_list(cls, value):
+        """Accept a JSON-encoded list, which models sometimes send instead of an array.
+
+        Only unambiguous string arrays are normalized. Anything else keeps its
+        original value so the strict schema still rejects it.
+        """
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except (TypeError, ValueError):
+                return value
+            if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
+                return parsed
+        return value
 
 
 class AuthorityTarget(Arguments):
@@ -354,13 +373,16 @@ class ReadAuthority(Arguments):
     opinion_id: int | None = Field(description='Null initially: auto-read a sole opinion or return choices. For multiple opinions select a supplied numeric opinion_id, never cluster_id. After invalid_opinion_id, retry the returned choices; that is not source unavailability. A phrase miss applies only to the selected opinion; results identify opinion_role, case_opinions and opinion_search scope. Do not assume the first or lead opinion. For a quotation check, supply the preserved quotation as query and set search_remaining_opinions=true to try the other enumerated opinions before reporting a case-wide miss. For a full-text or chunk read, use query=null and search_remaining_opinions=false. Null for webpages/PDFs.')
     search_remaining_opinions: bool = Field(description='When true, a non-null query is required. The selected opinion is searched first; on a miss, one bounded pass is made over the other enumerated CourtListener opinions in supplied order, returning the first matching passage and an opinion_matches index of every match. Failed or timed-out opinions are disclosed, not treated as no-match. Use true only for a quotation or phrase check and always supply the preserved quotation or phrase as query. Use false when query=null, when reading a source or chunk, when selecting a specific opinion, or when the user limits the review to one opinion.')
     query: str | None = Field(description='Phrase allowing capitalization, whitespace/newlines, quotation-mark/dash variants and invisible soft hyphens. Preserves phrase order; no synonyms, semantic matching, OCR correction or joining visibly broken words. A shorter unchanged fragment can locate context without verifying the complete quotation. Null reads original text from start.')
-    alternative_queries: list[str] = Field(description='Ordered phrases tried only after query misses, each from start with the same formatting tolerances. Prefer useful shorter unchanged fragments. [] when unused or query=null. Returns one passage; alternative matches do not validate the original wording, attribution or support.')
+    alternative_queries: list[str] = Field(description='Ordered phrases tried only after query misses, each from start with the same formatting tolerances. Prefer useful shorter unchanged fragments. Ignored and cleared when query=null; otherwise [] when unused. Returns one passage; alternative matches do not validate the original wording, attribution or support.')
     start: int = Field(ge=0, description='Zero-based source-text offset. Searches cover this suffix. Next occurrence uses match_end; next chunk uses next_start with query=null. Clear alternatives for either. New phrases may need start=0.')
 
     @model_validator(mode='after')
     def valid_alternatives(self):
-        if self.query is None and self.alternative_queries:
-            raise ValueError('alternative_queries must be [] when query=null.')
+        if self.query is None:
+            # Reading from an offset is not a search, so alternatives cannot be
+            # tried. Clearing them keeps the documented meaning without turning
+            # a harmless extra field into a failed tool call.
+            self.alternative_queries = []
         if self.search_remaining_opinions and self.query is None:
             raise ValueError('search_remaining_opinions=True requires a query.')
         if any(not value.replace('\u00ad', '').strip() for value in self.alternative_queries):
@@ -390,7 +412,7 @@ TOOL_TYPES = {
     'create_draft': (CreateRequest, 'Create the first Markdown candidate from instructions/materials; editor unchanged. After a candidate exists, revise working_draft. Supports headings, lists, tables and fenced code.'),
     'revise_draft': (ReviseRequest, 'Revise working_draft continuously; earlier candidates cannot be edit bases. Initial editor/upload can start the first revision. Use general_revision for Workspace targets. Both modes use the shared prepared-text engine for first upload edits; originals stay unchanged. Focused edits use validated replacements; broad changes may rewrite. Invalid replacements save nothing: reread and retry. Unchanged results save no candidate; successful candidates leave the editor unchanged.'),
     'request_user_input': (Question, 'Pause only for ambiguity that would materially change the plan or result. Ask one concise question with concrete options; do not ask for routine permission.'),
-    'complete_task': (Complete, 'Publish the final response, optional candidate and explicitly selected generated files once the requested assignment is complete. Assess the actual result against the user request before completing; inspect the saved working draft when needed. When an audit exists, account for every citation review item through citation_review_results. Use output_file_ids for working application download cards, not sandbox or filesystem links. Disclose unresolved issues.'),
+    'complete_task': (Complete, 'Publish the final response, optional candidate and explicitly selected generated files once the requested assignment is complete. Assess the actual result against the user request before completing; inspect the saved working draft when needed. When an audit exists, account for every citation review item through citation_review_results; every assessed finding must include at least one supporting evidence_id or the completion is rejected. Use output_file_ids for working application download cards, not sandbox or filesystem links. Disclose unresolved issues.'),
 }
 
 
