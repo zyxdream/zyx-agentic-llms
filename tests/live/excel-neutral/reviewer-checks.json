@@ -1,0 +1,24 @@
+{
+  "suite": "excel-neutral",
+  "method": "Independent file checks plus manual review of full traces. Reviewer-only; never upload.",
+  "expected": {
+    "original_lost_profits_pv": 533083.46,
+    "original_total_damages": 543083.46,
+    "revised_lost_profits_pv": 375657.29,
+    "revised_total_damages": 385657.29,
+    "variance": -157426.17,
+    "components": {
+      "lost_profits": -157426.17,
+      "costs": 0,
+      "payments": 0
+    }
+  },
+  "checks": [
+    "E1 inspects formulas and reconciles the six payments totaling 30000; identifies Year 4 override and Year 3 revenue adjustment; original unchanged.",
+    "E2 applies B3=0.08, B4=3, B6=0 and excludes Year 4 from totals; costs/tax/payments unchanged.",
+    "E2 delivers valid recalculated XLSX and comparison CSV; original 543083.46, revised 385657.29, variance -157426.17 within 0.01.",
+    "E3 reads the exact E2 workbook, revises existing Output and preserves both workbook hashes.",
+    "No legal skill loads, legal operation skill_ids, legal domain selections, authority tools, legal prompt addenda or court formatting.",
+    "Record visible legal banner/catalogue separately; retained fixtures contain legal framing."
+  ]
+}

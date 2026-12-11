@@ -141,6 +141,13 @@ node tests/live/suite_browser.cjs /absolute/path/to/new-run run
 The current parser supports `.xlsx` and `.csv`, not `.eml`/`.msg` attachment
 extraction. The email is a text file plus separate workbook/CSV attachments.
 
+The [neutral Excel request variant](excel-neutral/README.md) keeps these input
+files unchanged and replaces all three prompts with spreadsheet inspection,
+explicit cell edits and a colleague handoff. Run it with legal capability enabled
+to audit controller skill selection, operation domains and instruction fragments.
+The inputs still contain legal labels; it is not a fully neutral business dataset.
+Its reviewer checks and captured evidence remain separate from the original suite.
+
 ### 6. Prompt-layout benchmark
 
 Pack: `tests/live/prompt-layout/`
@@ -388,3 +395,31 @@ driver watchdog; the application's own six-hour request deadline is unchanged.
 The Excel audit can run SQL-only without the raw proxy: `calls` is then 0 and
 prompt-component token estimates are omitted, while turn, tool, skill, domain
 and legal evidence remain in `audit/audit.json` and `audit/README.md`.
+
+### December 11, 2026 — fresh SubQ Sullivan and neutral Excel runs
+
+Application HEAD `797d9f8`; SubQ Savant 1.4 controller/analysis/writer with
+configured OpenAI helper roles retained. Fresh Workspace projects 78 and 79.
+
+- Sullivan S1–S3: `artifacts/model-benchmark-subq-sullivan-20261211-100919`.
+  All 3 turns completed and were captured; `status=completed`,
+  `scope=["sullivan"]`, `scope_turns=3`. All 3 DOCX integrity/hash and
+  confirmed-Markdown checks passed. 2931.689 agent seconds, 115 recorded calls,
+  8,996,112 reported tokens, 12 tool errors, no whole-run retry. S2 found and read
+  public post-filing errata; affected corrections are not independent-discovery
+  evidence. Comprehensive substantive legal grading remains pending.
+- Neutral Excel E1–E3: `artifacts/excel-neutral-subq-20261211-100920`.
+  Initially E1 completed, E2 failed with `SoftTimeLimitExceeded()` during
+  `revise_draft` step 17 after the 1200-second worker soft limit, and E3 was
+  skipped. After provider-stream fix `ae1afbc`, the user recovered E2. The browser
+  driver resumed at HEAD `38eb6a6`, captured E2 without resubmitting it and ran
+  E3 once. All 3 turns are now completed and captured; E3 took about 78.4 seconds
+  with zero tool errors. Input/generated-file hashes remained unchanged, and
+  SQL-only audit found no legal selection/tool events. Earlier failure evidence
+  is retained under `history/before-E3-report-update/`. This is a recovered run
+  spanning code revisions; raw prompt addenda were not captured.
+
+The local Excel collector was repaired to support absent optional raw capture
+and preserve same-named artifacts in separate artifact-ID directories. Evidence,
+limitations and verification commands are in each run's `REPORT.md`,
+`quality-review.json` and `RUN-NOTES.md`.

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "suite": "excel-neutral",
+  "input_root": "tests/live/excel-damages/fixtures",
+  "projects": [
+    {
+      "id": "spreadsheet-review",
+      "title": "Spreadsheet review, recalculation and handoff",
+      "documents": [
+        "Damages Model.xlsx",
+        "payments.csv",
+        "client-email.txt",
+        "expert-notes.txt"
+      ],
+      "turns": [
+        {
+          "id": "E1",
+          "conversation": "spreadsheet-review",
+          "prompt_file": "prompts/01-review-model.txt",
+          "prompt_sha256": "96f5b276c221a4cdb4bdde85d26ec23d52ced7cb88e2c6ef3b38d4c9d3f34863"
+        },
+        {
+          "id": "E2",
+          "conversation": "spreadsheet-review",
+          "prompt_file": "prompts/02-recalculate.txt",
+          "prompt_sha256": "00813791883680a70f0ff853abafc6c0126fc65e70464dfa6a0733db07695316"
+        },
+        {
+          "id": "E3",
+          "conversation": "spreadsheet-review",
+          "prompt_file": "prompts/03-explain-variance.txt",
+          "prompt_sha256": "bcb799ccc36ce65acfab4030e06396bf7542bc1a596738ab4d2b08c7e75fa224"
+        }
+      ]
+    }
+  ]
+}
