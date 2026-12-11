@@ -55,6 +55,7 @@ def test_payroll_correct_then_add_citation_keeps_corrected_base_and_publishes_la
     assert state(agent)['draft']['markdown'] == 'Corrected paragraph. [Citation]'
     assert state(agent)['draft']['parent_revision_id'] == corrected
     assert state(agent)['chat_history_meta'][-1]['candidate_id'] == final
+    assert state(agent)['chat_history_meta'][-1]['draft_version'] == state(agent)['draft_version']
     assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == 3
     assert PublishedDraftVersion.query.count() == 2
     assert PublishedDraftVersion.query.filter_by(source='agent').one().candidate_id == final

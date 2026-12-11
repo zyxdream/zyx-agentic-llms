@@ -6,8 +6,9 @@ from flask import Blueprint, request, send_file, current_app
 from sqlalchemy.exc import IntegrityError
 from backend.auth import auth_required, current_user
 from backend.database import db
-from backend.models import Project, ChatThread, DraftDocument, WorkspaceRun, AgentArtifact, DocumentPreparation, UploadedFiles, UploadGroup
+from backend.models import Project, ChatThread, DraftDocument, WorkspaceRun, AgentArtifact, DocumentPreparation, UploadedFiles, UploadGroup, ConversationTurn, PublishedDraftVersion
 from backend.util import workspace_store, workspace_service as runs, document_preparation as preparation
+from backend.util.document_drafts import draft_to_markdown
 from backend.util.account_access import require_enabled_account
 from backend.workspace_runs import guarded
 from backend.workspace.project_access import lock_project
@@ -110,6 +111,13 @@ def conversation(conversation_id):
     document=workspace_store.document_for_chat(value.id)
     stored_turns=workspace_store.turns(value.id)
     history=[{'id':t.id,'run_id':t.run_id,'query':t.user_text,'response':t.assistant_text,'metadata':json.loads(t.metadata_json or '{}'),'created_at':t.created_at.isoformat()} for t in stored_turns]
+    # Historical turns predate the stored version number. Resolve it from the
+    # confirmed version so the per-turn Output action can show its version.
+    versions={v.candidate_id:v.draft_version for v in PublishedDraftVersion.query.filter_by(document_id=document.id).all() if v.candidate_id}
+    for item in history:
+        meta=item['metadata']
+        if not meta.get('draft_version') and meta.get('candidate_id') in versions:
+            meta['draft_version']=versions[meta['candidate_id']]
     known={t.run_id for t in stored_turns if t.run_id}
     saved_runs=WorkspaceRun.query.filter_by(chat_thread_id=value.id).order_by(WorkspaceRun.created_at,WorkspaceRun.id).all()
     overlays=[]
@@ -163,6 +171,42 @@ def models():
     """Selectable models for the composer; never exposes provider credentials."""
     from backend.ai import model_catalog
     return model_catalog.public_catalog()
+
+
+@bp.get('/conversations/<conversation_id>/turns/<turn_id>/output')
+@auth_required
+@guarded
+def turn_output(conversation_id, turn_id):
+    """Return the read-only Output snapshot published by one completed turn."""
+    chat=owned_chat(conversation_id)
+    turn=ConversationTurn.query.filter_by(id=turn_id,chat_thread_id=chat.id).first()
+    if turn is None:
+        raise runs.WorkflowNotFound('Turn not found')
+    meta=json.loads(turn.metadata_json or '{}')
+    candidate_id=meta.get('candidate_id')
+    if not candidate_id:
+        raise runs.WorkflowNotFound('No output was published for this turn')
+    document=workspace_store.document_for_chat(chat.id)
+    if document is not None:
+        version=PublishedDraftVersion.query.filter_by(document_id=document.id,candidate_id=candidate_id).first()
+        if version is not None:
+            draft=json.loads(version.draft_json)
+            return {'turn_id':turn.id,'run_id':turn.run_id,'candidate_id':candidate_id,
+                    'draft_version':version.draft_version,'version_id':version.id,
+                    'source':version.source,'created_at':version.created_at.isoformat(),
+                    'title':draft.get('title'),'markdown':draft_to_markdown(draft),'draft':draft}
+    # Older publications can predate the confirmed-version row. The saved
+    # candidate remains the durable fallback for the turn's own run.
+    artifact=(AgentArtifact.query.filter_by(id=candidate_id,run_id=turn.run_id,kind='draft').first()
+              if turn.run_id else None)
+    if artifact is not None:
+        content=json.loads(artifact.content_json)
+        draft=content.get('draft') or {}
+        return {'turn_id':turn.id,'run_id':turn.run_id,'candidate_id':candidate_id,
+                'draft_version':meta.get('draft_version'),'version_id':None,
+                'source':'candidate','created_at':artifact.created_at.isoformat(),
+                'title':draft.get('title'),'markdown':draft_to_markdown(draft),'draft':draft}
+    raise runs.WorkflowNotFound('No output was published for this turn')
 
 @bp.route('/documents/<document_id>',methods=['GET','PATCH'])
 @auth_required

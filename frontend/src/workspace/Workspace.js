@@ -11,6 +11,7 @@ import WorkspaceInspector from './WorkspaceInspector';
 import {PanelDivider, usePanelLayout} from './PanelLayout';
 import WorkspaceUploads from './WorkspaceUploads';
 import {Icon, Modal} from './WorkspaceUI';
+import {renderDocumentMarkdown} from './documentMarkdown';
 import {useProjectNavigation} from './useProjectNavigation';
 import {workspaceApi as api, readChoice, rememberChoice} from './workspaceApi';
 const terminal = v => ['completed', 'failed', 'cancelled'].includes(v?.status);
@@ -24,6 +25,7 @@ export default function Workspace({
     [query, setQuery] = useState('');
   const [models, setModels] = useState([]),
     [model, setModel] = useState(() => readChoice('workspace.model') || '');
+  const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState(''),
     [activity, setActivity] = useState(null);
   const [editing, setEditing] = useState(false),
@@ -138,6 +140,7 @@ export default function Workspace({
     setEditing(false);
     setEditor('');
     setSource({});
+    setSnapshot(null);
     setQuery('');
     pending.current = null;
     if (chat) {
@@ -340,6 +343,14 @@ export default function Workspace({
     const attachment = preparation.documents.find(doc => doc.scope === 'chat' && doc.document_id === id);
     if (attachment?.status === 'ready') readSource(`sources/${id}/content`, 'attachments');
   }
+  async function openTurnOutput(turn) {
+    if (!chat || !turn?.metadata?.candidate_id) return;
+    const current = navigationGuard();
+    await action(async () => {
+      const value = await api('get', `conversations/${chat}/turns/${turn.id}/output`);
+      if (current()) setSnapshot(value);
+    });
+  }
   async function removeDocument(document) {
     const current = navigationGuard();
     await action(async () => {
@@ -357,13 +368,19 @@ export default function Workspace({
       {panelWanted && !panelOpen && <p className="panel-width-notice" role="status">Widen the window to show the right panel beside the conversation.</p>}
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
-        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment}/>
+        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput}/>
         <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')} model={model} models={models} onModel={chooseModel}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>
     </main>
     {panelOpen && <PanelDivider side="right" value={layout.right} onResize={value => layout.resize('right',value)}/> }
     <WorkspaceInspector key={panelKey} open={panelOpen} tabs={panel.tabs || []} tab={panel.tab} onTab={showPanel} onCloseTab={closeTab} onClose={closePanel} content={content} markdown={markdown} editing={editing} editor={editor} setEditor={setEditor} busy={busy} active={active} onSave={save} onEdit={() => {setEditor(markdown);setBaseVersion(content.document_version);setEditing(true);}} onDiscard={() => setEditing(false)} format={format} setFormat={setFormat} onDownload={download} preparation={preparation} onAttach={attachFiles} onFolder={() => uploads.current?.folder()} sources={source} onRead={(document,view) => readSource(`sources/${document.document_id}/content`,view)} onCloseSource={view => setSource(values => ({...values,[view]:null}))} onNextSource={value => readSource(`sources/${value.id}/content?start=${value.end}`, value.view)} onRetry={document => action(() => preparation.retry(document))} onRemove={removeDocument}/>
+    {snapshot && <Modal title={`Output at this prompt${snapshot.draft_version ? ` · v${snapshot.draft_version}` : ''}`} onClose={() => setSnapshot(null)}>
+      <p className="field-help">Read-only snapshot saved when this prompt completed{snapshot.created_at ? ` · ${new Date(snapshot.created_at).toLocaleString()}` : ''}.</p>
+      <div className="snapshot-output markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(snapshot.markdown || '')}}/>
+      {!snapshot.markdown && <p className="muted">This prompt did not publish a document.</p>}
+      <div className="dialog-actions"><button data-autofocus onClick={() => setSnapshot(null)}>Close</button><button onClick={() => {setSnapshot(null); showPanel('output');}}>Current output</button></div>
+    </Modal>}
     {discard && <Modal title="Unsaved document changes" onClose={() => setDiscard(null)}><p>Your document has unsaved changes. Discard them before leaving this conversation?</p><div className="dialog-actions"><button data-autofocus onClick={() => setDiscard(null)}>Keep editing</button><button className="danger-button" onClick={() => {const proceed=discard;dirtyRef.current=false;setEditing(false);setDiscard(null);proceed();}}>Discard changes</button></div></Modal>}
   </div>;
 }

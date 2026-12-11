@@ -686,6 +686,7 @@ def _publish(row, args, step, verification, review):
     if saved is not None:
         document = service.validate_document_target(row, lock=True, check_version=True)
         state['draft_version'] = workspace_store.update_document(row.chat_thread_id, document.id, state['draft'], expected_version=row.base_draft_version if row.base_draft_version is not None else document.draft_version, draft_before=prior_draft, source="agent", candidate_id=saved.id)
+        meta['draft_version'] = state['draft_version']
     workspace_store.append_turn(row.chat_thread_id, data['query'], response, meta=meta, workflow_id=row.id)
     state.pop('active_task_id', None)
     workspace_state.update_active_workflow(state, run_id=row.id, status='completed', phase='finalize', pending_turn=None, pending_confirmation=None)

@@ -288,3 +288,31 @@ test('sends the selected model with the prompt', async () => {
   expect(submitted.data.model_selection).toBe('deepseek-flash');
   expect(sessionStorage.getItem('workspace.model')).toBe('deepseek-flash');
 });
+
+
+test('opens a read-only Output snapshot from an earlier turn', async () => {
+  const history = [{
+    id: 't1', run_id: 'wf_s1', query: 'Review the motion',
+    response: 'Done', created_at: '2026-12-10T16:51:42Z',
+    metadata: {candidate_id: 'c1', draft_version: 2}
+  }];
+  axios.mockImplementation(async ({url}) => {
+    if (url.endsWith('/projects')) return {data: {projects: [{id: 1, name: 'Research'}]}};
+    if (url.endsWith('/projects/1/conversations')) return {
+      data: {conversations: [{id: 'chat', name: 'Review'}]}
+    };
+    if (url.endsWith('/conversations/chat')) return {data: {...state, history}};
+    if (url.endsWith('/conversations/chat/turns/t1/output')) return {
+      data: {turn_id: 't1', draft_version: 2, title: 'Risk register',
+             markdown: '# Risk register\n\nEarlier output.'}
+    };
+    throw new Error(`Unexpected ${url}`);
+  });
+  render(<Workspace />);
+  await screen.findByRole('heading', {name: 'Review'});
+  fireEvent.click(await screen.findByRole('button', {name: /Output at this prompt · v2/}));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent('Risk register');
+  expect(dialog).toHaveTextContent('Earlier output.');
+  expect(dialog).toHaveTextContent('Read-only snapshot');
+});
