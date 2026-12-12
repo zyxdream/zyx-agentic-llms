@@ -10,6 +10,7 @@ callers can read probabilities, confidence and usage.
 from __future__ import annotations
 
 import httpx
+import math
 
 DEFAULT_MODEL = 'subq-snap-1.3'
 QUESTION_TYPES = frozenset({'noul', 'choice', 'score'})
@@ -41,6 +42,51 @@ def validate_questions(questions):
     return questions
 
 
+def _probability(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1
+
+
+def validate_answers(payload, questions):
+    """Reject missing, unrelated or malformed decisions before application use.
+
+    Native probability metadata is optional to callers, but must be valid when
+    present. It is provider metadata, never a numerical quality score.
+    """
+    answers = payload.get('answers') if isinstance(payload, dict) else None
+    if not isinstance(answers, dict) or set(answers) != set(questions):
+        raise DecisionsError('The Decisions response does not match the requested questions.')
+    for name, question in questions.items():
+        answer = answers[name]
+        kind = question['type']
+        if not isinstance(answer, dict) or answer.get('type') != kind:
+            raise DecisionsError('The Decisions response has an invalid answer type.')
+        if kind == 'noul':
+            if not _probability(answer.get('noul')):
+                raise DecisionsError('The Decisions response has an invalid yes/no probability.')
+            options = None
+        elif kind == 'choice':
+            criteria = question['criteria']
+            options = set(criteria) if isinstance(criteria, dict) else set()
+            if not isinstance(answer.get('choice'), str) or answer['choice'] not in options:
+                raise DecisionsError('The Decisions response selected an unavailable option.')
+        else:
+            criteria = question['criteria']
+            levels = len(criteria) if isinstance(criteria, list) else 0
+            score = answer.get('score')
+            if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= levels - 1:
+                raise DecisionsError('The Decisions response has an invalid ordered score.')
+            options = {str(index) for index in range(levels)}
+        if 'confidence' in answer and not _probability(answer['confidence']):
+            raise DecisionsError('The Decisions response has invalid confidence metadata.')
+        if 'probabilities' in answer:
+            probabilities = answer['probabilities']
+            if (options is None or not isinstance(probabilities, dict) or set(probabilities) != options
+                    or not all(_probability(value) for value in probabilities.values())
+                    or not math.isclose(sum(probabilities.values()), 1, abs_tol=1e-4)):
+                raise DecisionsError('The Decisions response has invalid probability metadata.')
+    return payload
+
+
 def decide(state, questions, *, model=DEFAULT_MODEL, images=None, timeout=60, post=None):
     """Return ``{'model', 'answers', 'usage'}`` for one typed decision request."""
     from backend.ai import model_catalog
@@ -69,7 +115,4 @@ def decide(state, questions, *, model=DEFAULT_MODEL, images=None, timeout=60, po
         raise DecisionsError(
             detail.get('message') or f'The Decisions provider returned HTTP {response.status_code}.',
             status=response.status_code, error_type=detail.get('error_type'))
-    if not isinstance(payload, dict) or not isinstance(payload.get('answers'), dict):
-        raise DecisionsError('The Decisions provider returned no answers.',
-                             status=response.status_code)
-    return payload
+    return validate_answers(payload, questions)

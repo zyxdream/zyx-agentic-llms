@@ -385,6 +385,12 @@ def ordered_calls(calls):
             + [call for call in calls if call['name'] in TERMINAL_ACTIONS])
 
 def dispatch(row, *, task_id=None, recover=False):
+    from backend.workspace import comparisons
+    if comparisons.is_comparison(row):
+        return comparisons.dispatch(row, task_id=task_id, recover=recover)
+    if comparisons.is_judge(row):
+        from backend.workspace import comparison_judges
+        return comparison_judges.dispatch(row, task_id=task_id, recover=recover)
     workflow_id, task_id = (row.id, task_id or row.expected_task_id)
     if not task_id:
         return False
@@ -426,7 +432,9 @@ def initialize(row):
     from xml.sax.saxutils import escape
     from flask import current_app
     data = json.loads(row.data_json)
-    state = workspace_state.load_state_from_memory(DBMemory(db, row.chat_thread_id))
+    starting = data.get('_comparison_start')
+    state = (copy.deepcopy(starting['state']) if starting is not None else
+             workspace_state.load_state_from_memory(DBMemory(db, row.chat_thread_id)))
     utility = model_settings.run_model_setting(data, 'utility')
     conversation = conversation_context.for_request(state, data, data['query'],
                                                      doc_id=row.chat_thread_id, model=utility['model']) or {
@@ -436,9 +444,10 @@ def initialize(row):
     saved_state = {key: copy.deepcopy(state.get(key, default)) for key, default in (
         ('draft', {}), ('validated_cases', {}), ('constraints', {}),
         ('chat_thread_id', None), ('draft_document_id', None), ('draft_version', None))}
-    sections = document_sections(row)
+    sections = copy.deepcopy(starting['sections']) if starting is not None else document_sections(row)
     chat = db.session.get(ChatThread, row.chat_thread_id)
-    project = (project_context_state.payload(chat.projectId)
+    project = (copy.deepcopy(starting['project']) if starting is not None else
+               project_context_state.payload(chat.projectId)
                if chat is not None and chat.projectId else project_context_state.empty_payload())
     project['documents'] = sections['project_documents']
     current_draft = {'artifact_id': 'current_draft', 'title': saved_state['draft'].get('title'),
@@ -451,15 +460,15 @@ def initialize(row):
                              revision_id=saved_state['draft'].get('revision_id'),
                              characters=len(saved_state['draft']['markdown']))
     from backend.domains.legal.authority_research import catalogue as research_catalogue
-    authority = research_catalogue(row)
-    generated = generated_files(row)
+    authority = copy.deepcopy(starting['authority']) if starting is not None else research_catalogue(row)
+    generated = copy.deepcopy(starting['generated']) if starting is not None else generated_files(row)
     benchmark = bool(current_app.config.get('PROMPT_LAYOUT_BENCHMARK'))
     layout = data.get('prompt_layout') if benchmark else None
     summary_mode = data.get('project_summary') if benchmark else None
     if summary_mode == 'off':
         project = {**project, 'summary': '', 'status': 'empty',
                    'notice': 'Project summary disabled for this benchmark arm.'}
-    current_date = datetime.now(timezone.utc).date().isoformat()
+    current_date = starting['date'] if starting is not None else datetime.now(timezone.utc).date().isoformat()
     session_parts = ['<session_memory>', '<earlier_chat_documents>',
                      escape(service.encode(sections['earlier_chat_documents'])),
                      '</earlier_chat_documents>', '<generated_files>',
@@ -540,6 +549,9 @@ def initialize(row):
             'current_draft': current_draft, 'current_date': current_date,
             'chat_thread_id': state.get('chat_thread_id'),
             'draft_document_id': state.get('draft_document_id')}
+    if starting is not None:
+        from backend.workspace import comparisons
+        comparisons.lock_comparison(row)
     row = service.validate_execution(lock=True)
     row.payload_json = service.encode({'agent_context': {
         'working_candidate_id': None, 'state': saved_state, 'conversation': conversation,
@@ -621,6 +633,9 @@ def publish(row, args, step):
         review = citation_review.preflight(row, args.citation_review_results)
         from backend.util.output_files import preflight_output_files
         verification = preflight_output_files(row, args.output_file_ids)
+        from backend.workspace import comparisons
+        if comparisons.is_generator(row):
+            return comparisons.complete_generator(row, args, step, verification, review)
         return _publish(row, args, step, verification, review)
     except Exception:
         db.session.rollback()
@@ -724,6 +739,8 @@ def pause(row, step, args):
     row.lease_token = row.lease_until = None
     row.dispatch_pending = False
     db.session.commit()
+    from backend.workspace import comparisons
+    comparisons.refresh_for_generator(row)
 
 def answer_question(row, decision):
     from backend.util.document_preparation import validate_snapshot
@@ -743,6 +760,8 @@ def answer_question(row, decision):
     next_task_id = service.prepare_agent_dispatch(row)
     db.session.commit()
     dispatch(row, task_id=next_task_id)
+    from backend.workspace import comparisons
+    comparisons.refresh_for_generator(row)
 
 @shared_task(**TASK_OPTIONS)
 def advance(self, workflow_id):

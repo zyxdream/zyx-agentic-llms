@@ -83,6 +83,115 @@ application record.
 
 ## Lifecycle
 
+### Independent generator runs and judges (backend only)
+
+Comparison execution is opt-in through a separate API; ordinary single-model
+submission and publication keep their existing behavior. Frontend comparison
+controls and adopting a result remain future work.
+
+`POST /api/workspace/conversations/<conversation_id>/comparisons` accepts the
+normal prompt/document selection fields plus `generator_models`, an ordered
+array of exactly two distinct catalog keys (`openai-sol`, `deepseek-flash`,
+`subq-savant`). Optional `judge_models` selects one or more distinct judges from
+those three keys plus `subq-snap`; omission retains generator-only execution.
+`GET /api/workspace/models` includes a separate `judge_models` list; Snap is not
+added to the ordinary generator model choices. Supply a `run_id` for replay-safe
+submission. Reusing that ID with a changed generator/judge list, prompt, document
+selection or target is rejected.
+Only the server may create `_comparison` fields; ordinary run submission strips
+private input fields and cannot resubmit a comparison or generator ID.
+
+One saved SQL run owns the conversation's active request. Two additional runs
+hold their own settings, steps, leases, reading notes, drafts and files. The
+initial prompt, prepared-source versions, full conversation records, current
+Output, project context and available previous results are saved at admission.
+A Celery preparation task builds the common initial controller context once,
+then gives both generators separate copies and dispatches both. Generator
+selection changes controller/analysis/writer roles; existing helper roles stay
+on their configured models. New generator results and research cannot enter the
+other generator's document lists, artifact reads or history searches.
+
+`complete_task` still verifies selected drafts/files and saves the exact final
+response, draft and file IDs, but a comparison generator does not publish to
+Output, append a canonical turn or update the shared conversation brief. Its
+completion and the completed tool step are committed together. The comparison
+reports `completed` only when both generators and all requested judge work have
+completed successfully. With judges selected, generation transitions to
+`judging` and retains the active conversation slot until judge work finishes or
+fails. `generators_completed` remains separate from judge completion. A partial
+judge failure reports `failed` while preserving successful results. Results
+remain excluded from later ordinary runs until a future explicit adoption
+feature exists.
+
+Judge input is frozen before provider calls. Accepted uploaded text is captured
+with its versions at admission. Initial conversation/Output context comes from
+the saved starting state. Each generator's clarifications, uploaded excerpts,
+external source observations and generated material stay with that generator's
+final response, selected Output and selected generated files. Reading an upload
+through a tool retains its user-uploaded origin. External passages, search
+snippets, found-only URLs and generated web-search summaries are distinguished;
+summaries, analyses and notes are never promoted to original evidence. Generated
+files are read from their verified selected bytes using local extraction only;
+missing text, unsupported formats and visual-content gaps are explicit. No new
+research or paid OCR occurs while assembling judge input.
+
+The judge receives general instructions to compare instruction following,
+supported correctness and clarity. Its choice is `A`, `B`, `tie`, or
+`insufficient_evidence`; the degree of difference is `identical`, `very_similar`,
+`moderately_different`, or `significantly_different`. Text-generating judges also
+return a brief explanation and remaining issues. Snap answers two native choice
+questions; its optional probabilities are provider metadata, not quality scores.
+No judge can publish Output or automatically adopt a candidate.
+
+The complete serialized request is measured, including instructions, shared
+documents, evidence and answer schema/questions. The allowance reserves the
+configured answer space plus the existing safety margin. An oversized combined
+comparison splits into response and Output comparisons without truncating the
+inputs. Each oversized pair fails independently with its reason and size/limit;
+successful pairs remain available. A provider-reported context overflow uses
+the same split path. With no new Output or generated files, only responses are
+compared. A call using at least 80% of its allowance receives a second call with
+the entire A/B sections reversed, only after its first verdict succeeds. All
+calls for one judge execute sequentially. Failed first calls wait for explicit
+Retry before reversal. Saved mappings normalize choices back to generator IDs;
+order disagreements and response/Output disagreements are exposed without an
+extra deciding call or an automatic overall winner.
+
+Backend actions:
+
+- `GET /api/workspace/comparisons/<id>`: comparison, per-generator status, and
+  each judge's saved selection, calls, verdicts, partial failures and disagreements.
+- `GET /api/workspace/comparisons/<id>/generators/<run_id>/output`: completed,
+  read-only response/draft/file selection. Existing authorized run artifact/file
+  endpoints remain available for the saved files.
+- `POST /api/workspace/comparisons/<id>/generators/<run_id>/confirm`:
+  `{ "decision": { "answer": "..." } }` resumes only that generator's saved
+  question. Both generators may have separate questions. Waiting for an answer
+  is not completion.
+- `POST /api/workspace/comparisons/<id>/generators/<run_id>/retry`: retry a failed
+  generator, preserving its completed steps and the other generator's result.
+  No automatic restart of a terminal failed generator occurs. Source/Output
+  changes or another active conversation request reject retry.
+- `POST /api/workspace/comparisons/<id>/cancel`: invalidate all unfinished runs
+  in one SQL transaction, retaining completed results. There is no separate
+  per-generator cancellation; the existing run-cancel route also cancels the
+  whole comparison when given a generator ID.
+- `POST /api/workspace/comparisons/<id>/retry`: recover failed shared preparation
+  before either generator started. It cannot regenerate completed generators.
+- `POST /api/workspace/comparisons/<id>/judges/<run_id>/retry`: resume only failed
+  judge work, preserving successful calls and frozen inputs. Other active
+  conversation requests and changed accepted source versions reject retry.
+
+Pending delivery is recovered through the existing SQL reconciliation task.
+Late delivery or failure callbacks from an earlier preparation task cannot stop
+already-started generators. Cancellation, request deadlines and worker ownership
+checks prevent late writes, including judge results; SQL state remains
+authoritative if broker revocation fails. Internal links use existing run JSON
+fields; no live database migration,
+provider credentials or paid execution is required for the offline tests.
+
+### Ordinary single-model lifecycle
+
 ```mermaid
 stateDiagram-v2
   [*] --> running: admission saves run, then dispatch
@@ -853,9 +962,9 @@ request; a second text-only reply stops the step as a controller error instead o
 publishing an unvalidated answer.
 
 SubQ Snap (`subq-snap-1.3`) is a typed Decisions model (`POST /v1/systemone`),
-not a text or tool model, so it cannot run an agent track. It is reserved for a
-future comparison judge through `backend/ai/providers/subq_decisions.py` and is
-not part of the role table.
+not a text or tool model, so it cannot run an agent track. Optional comparison
+judging uses it through `backend/ai/providers/subq_decisions.py`; it remains
+outside the role table.
 
 ## Provider boundary
 

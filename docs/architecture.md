@@ -38,6 +38,12 @@ flowchart LR
 - `backend/workspace/routes.py`, `backend/workspace_runs.py`: owned project/conversation/document APIs and saved run actions/artifacts.
 - `backend/agent_tasks.py`: initialize, choose an operation, execute one saved operation, pause for clarification, and publish.
 - `backend/workspace/execution.py`, `backend/util/workspace_service.py`: leases, recovery, freshness, cancellation and retries.
+- `backend/workspace/comparisons.py`: comparison admission, shared starting context,
+  two independent generator runs, saved results without chat publication, and recovery.
+- `backend/workspace/comparison_judges.py`, `backend/workspace/comparison_judge_input.py`:
+  saved judge calls, independent failures/retries, and input assembly preserving source origins.
+- `backend/ai/comparison_judge.py`: complete-input budgeting, structured text judges
+  and native Snap choices over saved comparison results.
 - `backend/ai/agent_tools.py`: validated tool arguments and execution against accepted source/artifact scope.
 - `backend/ai/providers/`: provider contract plus the shared Responses adapter (OpenAI, DeepSeek, SubQ Savant) and the SubQ Snap Decisions client. `backend/ai/base.py` retains the transport and structured helper calls.
 - `backend/ai/model_catalog.py`, `config/model_catalog.json`: selectable composer models, their providers, context limits and output reserves. A selection overrides only controller, analysis and writer; other roles keep `config/models.json`.
@@ -61,6 +67,22 @@ flowchart LR
 The API authorizes conversation ownership, captures an immutable prepared-source snapshot, and saves a `WorkspaceRun` before publishing a job. A worker conditionally claims that run with a lease. The model chooses a tool; its decision is stored. A subsequent worker executes that saved operation, rechecking ownership and cancellation before provider calls and writes. There is no fixed retrieve/draft/review sequence and no Celery chain/chord orchestration. When the next controller input needs compaction, one summarizer call runs in its own worker invocation and the saved decision is re-dispatched afterward.
 
 Clarification saves the question and releases execution until the user answers. Completion atomically saves an optional selected document candidate and the durable conversation turn. Explicit retry resumes saved history; cancellation invalidates the worker lease so late results cannot publish. Beat recovers jobs whose SQL dispatch remains pending.
+
+The backend also accepts explicit comparison requests. One `WorkspaceRun` owns
+the conversation's active slot and two linked runs execute the existing agent
+loop independently. Server-owned `_comparison` data identifies these records;
+no schema change or upgrade of the existing database is required. Starting
+documents, history, Output and model settings are saved before dispatch. A
+preparation task assembles the common controller context once, then dispatches
+both generators. Each generator saves its response/draft/files without changing
+Output, canonical turns or conversation summaries. Comparison work is excluded
+from other runs' document/research lists. Single-model requests retain their
+existing admission, agent loop and publication behavior. Optional judge runs
+start only after both generators complete and keep source origins explicit.
+Their saved calls support size-driven splitting and sequential A/B reversal,
+without publishing or choosing an overall winner automatically. User adoption
+and comparison frontend controls are not implemented yet. See the backend API
+and recovery behavior in [the agent harness](agent-harness.md#independent-generator-runs-and-judges-backend-only).
 
 Source preparations have their own independent checkpointed workers and queue. Those continuations are ingestion infrastructure, not the removed version-0 agent pipeline.
 

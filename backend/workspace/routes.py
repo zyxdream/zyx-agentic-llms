@@ -124,6 +124,8 @@ def conversation(conversation_id):
     for run in saved_runs:
         if run.id in known:continue
         original=json.loads(run.data_json)
+        if original.get('_comparison'):
+            continue
         result=json.loads(run.result_json) if run.result_json else {}
         overlays.append({'id':run.id,'run_id':run.id,'query':original.get('display_user_message') or original['query'],
             'response':result.get('response') or run.error_message or '', 'status':run.status,
@@ -155,6 +157,118 @@ def submit(conversation_id):
     if prior is None:increment_task_analytics(chat.id,{'promptsSent':1},user_id=current_user.id)
     return runs.status(row),202
 
+
+@bp.post('/conversations/<conversation_id>/comparisons')
+@auth_required
+@guarded
+def submit_comparison(conversation_id):
+    from backend.workspace import comparisons
+    chat = owned_chat(conversation_id)
+    data = dict(request.get_json(silent=True) or {})
+    data['conversation_id'] = data['chat_thread_id'] = chat.public_id
+    data['document_snapshot'] = preparation.build_snapshot(current_user.id, chat.public_id, data)
+    db.session.commit()
+    row = comparisons.submit(current_user.id, data)
+    preparation.mark_snapshot_committed(json.loads(row.data_json)['document_snapshot'])
+    comparisons.dispatch(row)
+    return comparisons.status(row), 202
+
+
+def owned_comparison(comparison_id):
+    from backend.workspace import comparisons
+    row = runs.owned(comparison_id, current_user.id)
+    if not comparisons.is_comparison(row):
+        raise runs.WorkflowNotFound('Comparison not found')
+    return row
+
+
+def owned_generator(comparison_id, generator_id):
+    from backend.workspace import comparisons
+    comparison = owned_comparison(comparison_id)
+    if generator_id not in comparisons.details(comparison)['run_ids']:
+        raise runs.WorkflowNotFound('Generator not found in this comparison')
+    return comparison, runs.owned(generator_id, current_user.id)
+
+
+@bp.get('/comparisons/<comparison_id>')
+@auth_required
+@guarded
+def comparison_progress(comparison_id):
+    from backend.workspace import comparisons
+    return comparisons.status(owned_comparison(comparison_id))
+
+
+@bp.post('/comparisons/<comparison_id>/cancel')
+@auth_required
+@guarded
+def comparison_cancel(comparison_id):
+    from backend.workspace import comparisons
+    row = owned_comparison(comparison_id)
+    comparisons.stop(row, cancelled=True)
+    return comparisons.status(row)
+
+
+@bp.post('/comparisons/<comparison_id>/retry')
+@auth_required
+@guarded
+def comparison_retry_preparation(comparison_id):
+    from backend.workspace import comparisons
+    row = owned_comparison(comparison_id)
+    comparisons.retry_preparation(row)
+    comparisons.dispatch(row)
+    return comparisons.status(row)
+
+
+@bp.post('/comparisons/<comparison_id>/generators/<generator_id>/retry')
+@auth_required
+@guarded
+def comparison_retry(comparison_id, generator_id):
+    from backend.workspace import comparisons
+    from backend.agent_tasks import dispatch
+    _, generator = owned_generator(comparison_id, generator_id)
+    comparisons.retry_generator(generator)
+    dispatch(generator)
+    return runs.status(generator)
+
+
+@bp.post('/comparisons/<comparison_id>/generators/<generator_id>/confirm')
+@auth_required
+@guarded
+def comparison_confirm(comparison_id, generator_id):
+    from backend.agent_tasks import answer_question
+    comparison, generator = owned_generator(comparison_id, generator_id)
+    decision = (request.get_json(silent=True) or {}).get('decision') or {}
+    if decision.get('cancelled'):
+        from backend.workspace import comparisons
+        comparisons.stop(comparison, cancelled=True)
+    else:
+        answer_question(generator, decision)
+    return runs.status(generator)
+
+
+@bp.get('/comparisons/<comparison_id>/generators/<generator_id>/output')
+@auth_required
+@guarded
+def comparison_output(comparison_id, generator_id):
+    _, generator = owned_generator(comparison_id, generator_id)
+    if generator.status != 'completed':
+        raise ValueError('This generator has not completed.')
+    return {'run_id': generator.id, 'result': json.loads(generator.result_json)}
+
+
+@bp.post('/comparisons/<comparison_id>/judges/<judge_id>/retry')
+@auth_required
+@guarded
+def comparison_retry_judge(comparison_id, judge_id):
+    from backend.workspace import comparisons, comparison_judges
+    comparison = owned_comparison(comparison_id)
+    if judge_id not in comparisons.details(comparison).get('judge_ids', []):
+        raise runs.WorkflowNotFound('Judge not found in this comparison')
+    judge = runs.owned(judge_id, current_user.id)
+    comparison_judges.retry(judge)
+    comparison_judges.dispatch(judge)
+    return comparison_judges.status(judge)
+
 @bp.get('/conversations/<conversation_id>/runs/active')
 @auth_required
 @guarded
@@ -169,8 +283,13 @@ def active_run(conversation_id):
 @guarded
 def models():
     """Selectable models for the composer; never exposes provider credentials."""
-    from backend.ai import model_catalog
-    return model_catalog.public_catalog()
+    from backend.ai import model_catalog, comparison_judge
+    value = model_catalog.public_catalog()
+    value['judge_models'] = [{**{field: selection[field] for field in ('key', 'label', 'provider', 'model')},
+                              'available': model_catalog.available(selection)}
+                             for selection in [comparison_judge.judge_entry(item['key'])
+                                 for item in model_catalog.models()] + [comparison_judge.judge_entry('subq-snap')]]
+    return value
 
 
 @bp.get('/conversations/<conversation_id>/turns/<turn_id>/output')

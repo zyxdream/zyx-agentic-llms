@@ -295,6 +295,9 @@ def _owned_row(row, uid):
     workflow = db.session.get(service.Workflow, saved.run_id) if saved else None
     if not workflow or workflow.user_id != row.user_id or workflow.chat_thread_id != row.chat_thread_id:
         raise ValueError('Research artifact is unavailable in this chat.')
+    from backend.workspace.comparisons import can_read_run
+    if not can_read_run(row, workflow):
+        raise ValueError('Research artifact is unavailable to this generator.')
     validate_snapshot(workflow.user_id, workflow.chat_thread_id,
                       json.loads(workflow.data_json)['document_snapshot'])
     return saved
@@ -341,10 +344,12 @@ def _read_passages(record, limit=10):
 
 def catalogue(row, *, include_passages=False):
     """Compact research heads for initialization/list_documents, never bodies."""
+    from backend.workspace.comparisons import visible_run_ids
     records = (AgentArtifact.query.join(service.Workflow,
                AgentArtifact.run_id == service.Workflow.id)
                .filter(service.Workflow.user_id == row.user_id,
                        service.Workflow.chat_thread_id == row.chat_thread_id,
+                       service.Workflow.id.in_(visible_run_ids(row)),
                        AgentArtifact.kind == RESEARCH_KIND)
                .order_by(AgentArtifact.created_at, AgentArtifact.id).all())
     decoded = [(record, json.loads(record.content_json)) for record in records]
@@ -1457,6 +1462,7 @@ def _cached_body(ops, cache, source, opinion):
 def _cache_from_other_snapshot(ops, source, opinion):
     """Find an authorized exact-source cache without merging research findings."""
     from backend.domains.legal.authority_sources import reject_blocked_source
+    from backend.workspace.comparisons import visible_run_ids
     if not source.get('identity_key'):
         return None
     selected = _cache_opinion(source, opinion)
@@ -1468,6 +1474,7 @@ def _cache_from_other_snapshot(ops, source, opinion):
     records = (AgentArtifact.query.join(service.Workflow, AgentArtifact.run_id == service.Workflow.id)
         .filter(service.Workflow.user_id == ops.row.user_id,
                 service.Workflow.chat_thread_id == ops.row.chat_thread_id,
+                service.Workflow.id.in_(visible_run_ids(ops.row)),
                 AgentArtifact.kind == RESEARCH_KIND,
                 AgentArtifact.content_json.contains(source['id'])))
     cache_ids = set()
@@ -1485,6 +1492,7 @@ def _cache_from_other_snapshot(ops, source, opinion):
     candidates = (AgentArtifact.query.join(service.Workflow, AgentArtifact.run_id == service.Workflow.id)
         .filter(service.Workflow.user_id == ops.row.user_id,
                 service.Workflow.chat_thread_id == ops.row.chat_thread_id,
+                service.Workflow.id.in_(visible_run_ids(ops.row)),
                 AgentArtifact.id.in_(cache_ids), AgentArtifact.kind == SOURCE_KIND)
         .order_by(AgentArtifact.created_at.desc(), AgentArtifact.id.desc()))
     for row in candidates:

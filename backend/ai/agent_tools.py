@@ -540,8 +540,10 @@ class Operations:
         if saved is None or saved.run_id == self.row.id:
             return None
         run = db.session.get(WorkspaceRun, saved.run_id)
+        from backend.workspace.comparisons import can_read_run
         if (run is None or run.chat_thread_id != self.row.chat_thread_id
-                or run.user_id != self.row.user_id or run.status != 'completed'):
+                or run.user_id != self.row.user_id or run.status != 'completed'
+                or not can_read_run(self.row, run)):
             return None
         return saved
 

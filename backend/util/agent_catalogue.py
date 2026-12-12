@@ -45,12 +45,14 @@ def _shrink(card):
 
 def _prior_file_use(row):
     """Return files read, analyzed or used by completed earlier turns in this chat."""
+    from backend.workspace.comparisons import visible_run_ids
     rows = (db.session.query(AgentArtifact)
             .join(WorkspaceRun, WorkspaceRun.id == AgentArtifact.run_id)
             .filter(WorkspaceRun.chat_thread_id == row.chat_thread_id,
                     WorkspaceRun.user_id == row.user_id,
                     WorkspaceRun.status == 'completed',
                     WorkspaceRun.id != row.id,
+                    WorkspaceRun.id.in_(visible_run_ids(row)),
                     AgentArtifact.kind.in_(('source', 'analysis', 'python_execution')))
             .all())
     source_files = {}
@@ -204,12 +206,14 @@ def generated_files(row, limit=20):
     These are read-only inputs for later turns. They are not part of the frozen
     source snapshot, and they are never exposed across chats or accounts.
     """
+    from backend.workspace.comparisons import visible_run_ids
     rows = (db.session.query(AgentArtifact, WorkspaceRun)
             .join(WorkspaceRun, WorkspaceRun.id == AgentArtifact.run_id)
             .filter(AgentArtifact.kind == 'derived_file',
                     WorkspaceRun.chat_thread_id == row.chat_thread_id,
                     WorkspaceRun.user_id == row.user_id,
                     WorkspaceRun.status == 'completed',
+                    WorkspaceRun.id.in_(visible_run_ids(row)),
                     WorkspaceRun.id != row.id)
             .order_by(AgentArtifact.created_at.desc())
             .limit(limit)

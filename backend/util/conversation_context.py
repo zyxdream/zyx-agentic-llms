@@ -38,6 +38,14 @@ def archive_removed(state, memory):
 
 def available_turns(state, doc_id=None):
     """Read canonical turns, including history outside the latest-100 display."""
+    from backend.util import workspace_service as service
+    execution = service.current_execution()
+    if execution is not None:
+        from backend.models import WorkspaceRun
+        row = service.db.session.get(WorkspaceRun, execution['id'])
+        accepted = json.loads(row.data_json) if row else {}
+        if '_comparison_turns' in accepted:
+            return accepted['_comparison_turns']
     unique = {}
     if doc_id is not None:
         from backend.models import AgentStep, WorkspaceRun
@@ -224,8 +232,8 @@ def _turn_file_refs(meta):
     return refs
 
 
-def build(state, query, *, doc_id=None, model, token_counter=None):
-    records = available_turns(state, doc_id)
+def build(state, query, *, doc_id=None, model, token_counter=None, records=None):
+    records = available_turns(state, doc_id) if records is None else records
     history = [conversation_turn(r) for r in records]
     brief = compact(state.get('conversation_brief', ''), 3900, model=model, token_counter=token_counter)
     recent_records = records[-2:]
@@ -252,9 +260,11 @@ def build(state, query, *, doc_id=None, model, token_counter=None):
         # A short acknowledgment without documents must not sever the link to
         # the most recent document-backed work in this same chat.
         for prior in WorkspaceRun.query.with_entities(
-                WorkspaceRun.id, WorkspaceRun.payload_json).filter_by(
+                WorkspaceRun.id, WorkspaceRun.payload_json, WorkspaceRun.data_json).filter_by(
                 draft_id=doc_id, status='completed').order_by(
                 WorkspaceRun.created_at.desc(), WorkspaceRun.id.desc()).yield_per(8):
+            if json.loads(prior.data_json).get('_comparison'):
+                continue
             if not prior.payload_json:
                 continue
             saved_payload = json.loads(prior.payload_json)
@@ -323,7 +333,12 @@ def for_request(state, data, query, *, doc_id, model, token_counter=None):
             accepted['_conversation_basis'] = basis
             row.data_json = service.encode(accepted)
             service.db.session.commit()
-    result = build({**state, **basis}, query, doc_id=doc_id, model=model, token_counter=token_counter)
+    starting = accepted.get('_comparison_start')
+    result = build({**state, **basis}, query, doc_id=None if starting else doc_id,
+                   model=model, token_counter=token_counter,
+                   **({'records': starting['turns']} if starting else {}))
+    if starting:
+        result['previous_workflow_id'] = starting['previous_workflow_id']
     if row:
         service.validate_execution(lock=True)
         accepted = json.loads(row.data_json)
