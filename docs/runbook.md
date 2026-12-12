@@ -121,7 +121,7 @@ Put the generated value in `ZYX_FLASK_SECRET_KEY`. Fill the rest:
 | `OPENAI_STREAMING` | `1` streams worker provider calls (default); `0` restores the unary request path. |
 | `OPENAI_STREAM_READ_TIMEOUT_SECONDS` | Idle read deadline between streamed events before the attempt is retried; default `90`. |
 | `OPENAI_STREAM_HEARTBEAT_SECONDS` | Lease/cancellation heartbeat during a streamed call; default `30`. |
-| `OPENAI_STREAM_NO_PROGRESS_SECONDS` | Maximum time between semantic events before the attempt is retried; default `180`. |
+| `OPENAI_STREAM_NO_PROGRESS_SECONDS` | Maximum time between semantic events before the attempt is retried; default `180`. Transport keepalive bytes do not reset it. |
 | `OPENAI_STREAM_CONNECT_TIMEOUT_SECONDS`, `OPENAI_STREAM_WRITE_TIMEOUT_SECONDS`, `OPENAI_STREAM_POOL_TIMEOUT_SECONDS` | Optional transport deadlines for streamed calls; defaults `15`, `30` and `15`. |
 | `WORKSPACE_LIVE_PROGRESS` | `1` (default) publishes throttled live step activity; `0` disables it. |
 | `WORKSPACE_LIVE_PROGRESS_SECONDS` | Worker flush interval for live activity; default `2.5`. |

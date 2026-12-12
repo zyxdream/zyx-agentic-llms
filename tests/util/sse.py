@@ -106,3 +106,33 @@ def stalled(events=()):
         yield body
         raise httpx2.ReadTimeout('offline idle timeout')
     return chunks
+
+
+def frame(event):
+    """One SSE frame, so tests can interleave frames with transport bytes."""
+    return sse([event])
+
+
+KEEPALIVE = b': keepalive\n\n'
+
+
+class ChunkedBody(httpx2.SyncByteStream):
+    """A streamed body that yields explicit chunks, including SSE comments."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.closed = False
+
+    def __iter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+
+def chunked(chunks, body=None):
+    """A streaming SSE response over explicit chunks."""
+    body = body if body is not None else ChunkedBody(chunks)
+    return httpx2.Response(200, stream=body,
+                           headers={'content-type': 'text/event-stream'})

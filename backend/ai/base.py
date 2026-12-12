@@ -308,17 +308,104 @@ def _stream_activity(event):
     return 0, None
 
 
-def _stream_diagnostics(*, started, instant, events, empty_deltas, reasoning_bytes,
-                        output_bytes, argument_bytes, last_semantic):
-    return {
-        'attempt_seconds': round(instant - started, 3),
-        'events': events,
-        'empty_delta_events': empty_deltas,
-        'reasoning_bytes': reasoning_bytes,
-        'output_bytes': output_bytes,
-        'argument_bytes': argument_bytes,
-        'last_activity_seconds': round(instant - last_semantic, 3),
-    }
+class _StreamWatch:
+    """Wall-clock guard for one streamed provider attempt.
+
+    Ticked by decoded bytes as well as emitted events. Providers can keep an
+    SSE connection open with comment-only keepalive frames, which the SDK drops
+    before it yields an event; an event-only guard can therefore be starved for
+    a whole Celery step. Byte ticks enforce the same budgets without refreshing
+    the semantic-progress clock.
+    """
+
+    def __init__(self, operation, attempt_seconds):
+        self.operation = operation
+        self.attempt_seconds = attempt_seconds
+        now = time.monotonic()
+        self.started = self.last_semantic = self.last_beat = now
+        self.events = self.empty_deltas = 0
+        self.reasoning_bytes = self.output_bytes = self.argument_bytes = 0
+        self.bytes_received = self.byte_ticks = 0
+
+    def received(self, count):
+        """Record transport bytes; they prove liveness, not semantic progress."""
+        self.bytes_received += count
+        self.byte_ticks += 1
+        self._check(time.monotonic(), triggered_by='bytes')
+
+    def record(self, event):
+        """Record one decoded event and refresh progress when it is semantic."""
+        now = time.monotonic()
+        self.events += 1
+        activity, category = _stream_activity(event)
+        if activity:
+            self.last_semantic = now
+            if category == 'reasoning':
+                self.reasoning_bytes += activity
+            elif category == 'output':
+                self.output_bytes += activity
+            elif category == 'arguments':
+                self.argument_bytes += activity
+        elif category == 'empty_delta':
+            self.empty_deltas += 1
+        self._check(now, triggered_by='event')
+
+    def _check(self, now, *, triggered_by):
+        if now - self.started > self.attempt_seconds:
+            raise StreamAttemptTimeout(
+                self.operation + ' exceeded its provider attempt budget',
+                diagnostics=self.diagnostics(now))
+        if now - self.last_semantic > STREAM_NO_PROGRESS_SECONDS:
+            message = (self.operation + ' received transport bytes without semantic events'
+                       if triggered_by == 'bytes'
+                       else self.operation + ' streamed events stopped advancing')
+            raise StreamNoProgress(message, diagnostics=self.diagnostics(now))
+        if now - self.last_beat >= STREAM_HEARTBEAT_SECONDS:
+            _stream_heartbeat()
+            self.last_beat = now
+
+    def diagnostics(self, now=None):
+        now = time.monotonic() if now is None else now
+        return {
+            'attempt_seconds': round(now - self.started, 3),
+            'events': self.events,
+            'empty_delta_events': self.empty_deltas,
+            'reasoning_bytes': self.reasoning_bytes,
+            'output_bytes': self.output_bytes,
+            'argument_bytes': self.argument_bytes,
+            'bytes_received': self.bytes_received,
+            'byte_ticks': self.byte_ticks,
+            'last_activity_seconds': round(now - self.last_semantic, 3),
+        }
+
+
+def _watch_stream_bytes(stream, watch):
+    """Tie the guard to transport bytes, not only to decoded events.
+
+    The SDK's SSE decoder drops comment-only keepalive frames, so the event
+    loop can be starved while the socket stays alive. The response body
+    iterator is the only layer that observes those bytes. A stream without a
+    patchable response keeps the existing event-level guard.
+    """
+    response = getattr(stream, '_response', None)
+    if response is None:
+        response = getattr(stream, 'response', None)
+    if response is None:
+        response = getattr(getattr(stream, '_raw_stream', None), 'response', None)
+    iterator = getattr(response, 'iter_bytes', None)
+    if not callable(iterator):
+        logger.warning('stream_watchdog_unavailable operation=%s', watch.operation)
+        return
+
+    def watched(*args, **kwargs):
+        for chunk in iterator(*args, **kwargs):
+            watch.received(len(chunk))
+            yield chunk
+
+    try:
+        response.iter_bytes = watched
+    except (AttributeError, TypeError):
+        logger.warning('stream_watchdog_unavailable operation=%s', watch.operation)
 
 
 def _stream_heartbeat():
@@ -362,10 +449,11 @@ def _stream_response(request_kwargs, *, client, text_format=None, operation='str
     """Run one streamed Responses attempt and return its final response.
 
     A stalled transport raises ``APITimeoutError``; a stream that only emits
-    non-semantic events raises ``StreamNoProgress``. An attempt that exceeds its
-    absolute budget raises ``StreamAttemptTimeout``. All three are retried by
-    ``_responses_with_retries`` inside the same worker step. ``WorkflowStopped``
-    from a lost lease or cancellation aborts the stream immediately.
+    non-semantic events or keepalive bytes raises ``StreamNoProgress``. An
+    attempt that exceeds its absolute budget raises ``StreamAttemptTimeout``.
+    All three are retried by ``_responses_with_retries`` inside the same worker
+    step. ``WorkflowStopped`` from a lost lease or cancellation aborts the
+    stream immediately.
     """
     attempt_seconds = PROVIDER_ATTEMPT_SECONDS if attempt_seconds is None else attempt_seconds
     kwargs = {key: value for key, value in request_kwargs.items() if key != 'text_format'}
@@ -376,47 +464,15 @@ def _stream_response(request_kwargs, *, client, text_format=None, operation='str
     if text_format is not None:
         kwargs['text_format'] = text_format
     terminal = None
-    started = time.monotonic()
-    instant = last_semantic = last_beat = started
-    events = empty_deltas = reasoning_bytes = output_bytes = argument_bytes = 0
+    watch = _StreamWatch(operation, attempt_seconds)
     with client.responses.stream(**kwargs) as stream:
+        _watch_stream_bytes(stream, watch)
         for event in stream:
-            instant = time.monotonic()
-            events += 1
             try:
                 _stream_progress(event, text_format)
             except Exception:
                 logger.debug('Live progress update failed', exc_info=True)
-            activity, category = _stream_activity(event)
-            if activity:
-                last_semantic = instant
-                if category == 'reasoning':
-                    reasoning_bytes += activity
-                elif category == 'output':
-                    output_bytes += activity
-                elif category == 'arguments':
-                    argument_bytes += activity
-            elif category == 'empty_delta':
-                empty_deltas += 1
-            if attempt_seconds is not None and instant - started > attempt_seconds:
-                raise StreamAttemptTimeout(
-                    operation + ' exceeded its provider attempt budget',
-                    diagnostics=_stream_diagnostics(
-                        started=started, instant=instant, events=events,
-                        empty_deltas=empty_deltas, reasoning_bytes=reasoning_bytes,
-                        output_bytes=output_bytes, argument_bytes=argument_bytes,
-                        last_semantic=last_semantic))
-            if instant - last_semantic > STREAM_NO_PROGRESS_SECONDS:
-                raise StreamNoProgress(
-                    operation + ' streamed events stopped advancing',
-                    diagnostics=_stream_diagnostics(
-                        started=started, instant=instant, events=events,
-                        empty_deltas=empty_deltas, reasoning_bytes=reasoning_bytes,
-                        output_bytes=output_bytes, argument_bytes=argument_bytes,
-                        last_semantic=last_semantic))
-            if instant - last_beat >= STREAM_HEARTBEAT_SECONDS:
-                _stream_heartbeat()
-                last_beat = instant
+            watch.record(event)
             if getattr(event, 'type', '') in _STREAM_TERMINAL_EVENTS:
                 terminal = event
         if terminal is not None and getattr(terminal, 'type', '') == 'response.completed':

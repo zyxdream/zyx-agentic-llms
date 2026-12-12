@@ -214,6 +214,121 @@ def _event(kind, **values):
     return SimpleNamespace(type=kind, **values)
 
 
+def test_stream_watch_byte_ticks_do_not_refresh_semantic_progress(monkeypatch):
+    monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', 50.0)
+    times = iter([0.0, 60.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    watch = base._StreamWatch('test', attempt_seconds=1000)
+    with pytest.raises(base.StreamNoProgress) as error:
+        watch.received(len(sse.KEEPALIVE))
+    assert error.value.diagnostics['bytes_received'] == len(sse.KEEPALIVE)
+    assert error.value.diagnostics['byte_ticks'] == 1
+    assert error.value.diagnostics['events'] == 0
+    assert 'without semantic events' in str(error.value)
+
+
+def test_stream_watch_semantic_events_refresh_the_byte_watchdog(monkeypatch):
+    monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', 50.0)
+    times = iter([0.0, 100.0, 120.0, 160.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    watch = base._StreamWatch('test', attempt_seconds=1000)
+    watch.record(_event('response.output_text.delta', delta='x'))
+    watch.received(len(sse.KEEPALIVE))
+    with pytest.raises(base.StreamNoProgress):
+        watch.received(len(sse.KEEPALIVE))
+
+
+def test_stream_watch_byte_ticks_enforce_the_attempt_budget(monkeypatch):
+    monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', 1000.0)
+    times = iter([0.0, 100.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    watch = base._StreamWatch('test', attempt_seconds=50)
+    with pytest.raises(base.StreamAttemptTimeout) as error:
+        watch.received(len(sse.KEEPALIVE))
+    assert error.value.diagnostics['attempt_seconds'] == 100.0
+
+
+def test_stream_watch_heartbeats_on_byte_ticks(monkeypatch):
+    beats = []
+    monkeypatch.setattr(base, '_stream_heartbeat', lambda: beats.append(1))
+    monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', 1000.0)
+    monkeypatch.setattr(base, 'STREAM_HEARTBEAT_SECONDS', 10.0)
+    times = iter([0.0, 11.0, 15.0, 22.0])
+    monkeypatch.setattr(base.time, 'monotonic', lambda: next(times))
+    watch = base._StreamWatch('test', attempt_seconds=1000)
+    watch.received(1)
+    watch.received(1)
+    watch.received(1)
+    assert len(beats) == 2
+
+
+def test_watch_stream_bytes_accepts_a_plain_stream_response():
+    class ResponseDouble:
+        def __init__(self):
+            self.closed = False
+
+        def iter_bytes(self):
+            yield sse.KEEPALIVE
+
+        def close(self):
+            self.closed = True
+
+    ticks = []
+    stream = SimpleNamespace(response=ResponseDouble())
+    watch = SimpleNamespace(operation='test', received=ticks.append)
+    base._watch_stream_bytes(stream, watch)
+    assert list(stream.response.iter_bytes()) == [sse.KEEPALIVE]
+    assert ticks == [len(sse.KEEPALIVE)]
+    assert stream.response.closed is False
+
+
+def test_keepalive_only_stream_trips_the_no_progress_guard(monkeypatch):
+    monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', -1.0)
+    bodies = []
+
+    def handler(_request):
+        body = sse.ChunkedBody([sse.KEEPALIVE] * 5)
+        bodies.append(body)
+        return sse.chunked([], body=body)
+
+    install(monkeypatch, handler)
+    with pytest.raises(base.StreamNoProgress) as error:
+        base._stream_response(request(), client=base.client, operation='test',
+                              attempt_seconds=100)
+    assert error.value.diagnostics['byte_ticks'] == 1
+    assert error.value.diagnostics['bytes_received'] == len(sse.KEEPALIVE)
+    assert error.value.diagnostics['events'] == 0
+    assert 'without semantic events' in str(error.value)
+    assert bodies[0].closed
+
+
+def test_keepalives_between_deltas_still_complete(monkeypatch):
+    chunks = [sse.frame(event) for event in sse.message_deltas(['a', 'b'])]
+    chunks.insert(2, sse.KEEPALIVE)
+    bodies = []
+
+    def handler(_request):
+        body = sse.ChunkedBody(chunks)
+        bodies.append(body)
+        return sse.chunked([], body=body)
+
+    install(monkeypatch, handler)
+    result = base._stream_response(request(), client=base.client, operation='test',
+                                   attempt_seconds=100)
+    assert result.output_text == 'ab'
+    assert bodies[0].closed
+
+
+def test_stream_without_a_patchable_response_keeps_the_event_guard(monkeypatch, caplog):
+    events = [_event('response.created'),
+              _event('response.output_text.delta', delta='x'),
+              _event('response.completed')]
+    with caplog.at_level('WARNING', logger=base.logger.name):
+        assert base._stream_response(request(), client=_FakeClient(events, final='done'),
+                                     operation='test', attempt_seconds=100) == 'done'
+    assert 'stream_watchdog_unavailable' in caplog.text
+
+
 def test_empty_text_deltas_do_not_reset_the_no_progress_watchdog(monkeypatch):
     monkeypatch.setattr(base, 'STREAM_NO_PROGRESS_SECONDS', 10.0)
     events = [_event('response.created'),

@@ -981,16 +981,19 @@ Worker provider calls stream by default. A silent connection therefore fails as
 an idle-read timeout within seconds and the attempt is retried inside the same
 step, instead of occupying the whole Celery execution budget. The stream also
 rechecks worker ownership and cancellation at a fixed heartbeat interval, so a
-cancelled request stops paying for a response it can no longer publish.
+cancelled request stops paying for a response it can no longer publish. The
+no-progress guard ticks on transport bytes as well as decoded events, so
+comment-only SSE keepalives cannot hold an attempt open past its budgets.
 `OPENAI_STREAMING=0` restores the unary request path. The streamed call still
 returns the complete response, so checkpoints, usage accounting, structured
 parsing and tool-call decoding are unchanged.
 
 Provider calls have per-attempt and per-operation wall-clock budgets below the
 Celery soft step limit (`PROVIDER_ATTEMPT_SECONDS`,
-`PROVIDER_OPERATION_SECONDS`, and tighter writer budgets). Empty stream deltas
-and idle events do not count as progress; structured-output bytes are counted
-for live activity without exposing raw JSON. Exhausting a budget raises a
+`PROVIDER_OPERATION_SECONDS`, and tighter writer budgets). Empty stream deltas,
+idle events and transport keepalive bytes do not count as progress;
+structured-output bytes are counted for live activity without exposing raw
+JSON. Exhausting a budget raises a
 recoverable provider error instead of letting the worker be killed.
 
 ## Extension points
