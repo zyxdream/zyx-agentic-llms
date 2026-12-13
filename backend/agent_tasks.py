@@ -585,6 +585,8 @@ def model_request(row):
     data = json.loads(row.data_json)
     # Controller role: chooses the next tool and decides when the run is complete.
     controller = model_settings.run_model_setting(data, 'controller')
+    capture = data.get('_comparison', {}).get('kind') == 'generator' and data['_comparison'].get('judge_input_version') == 3
+    capture_options = {'capture_completion_prompt': True} if capture else {}
     try:
         supplied = []
         def prepare(request):
@@ -594,7 +596,7 @@ def model_request(row):
         try:
             result = current_provider().decide(
                 model=controller['model'], effort=controller['effort'],
-                tools=agent_tools.definitions(row), prepare_input=prepare)
+                tools=agent_tools.definitions(row), prepare_input=prepare, **capture_options)
         except agent_context.ReadingNotesCheckpointNeeded:
             # prepare_input runs before provider dispatch: no unsuccessful paid call.
             tools = [t for t in agent_tools.definitions(row) if t['name'] in
@@ -605,10 +607,14 @@ def model_request(row):
                 return items
             result = current_provider().decide(
                 model=controller['model'], effort=controller['effort'],
-                tools=tools, prepare_input=checkpoint_input)
+                tools=tools, prepare_input=checkpoint_input, **capture_options)
     except (agent_context.CompactionError, ValueError) as exc:
         raise ControllerError(str(exc) + ' Click Retry to resume saved work.') from exc
     checkpoint = dict(result.checkpoint)
+    if capture and any(c['name'] == 'complete_task' for c in result.tool_calls):
+        if result.completion_prompt is None:
+            raise ControllerError('The completion decision has no captured prompt. Click Retry to resume.')
+        checkpoint['_completion_prompt'] = result.completion_prompt
     seen = document_reading.presented_calls(row, supplied)
     if seen:
         checkpoint['presented_source_calls'] = seen
@@ -812,6 +818,11 @@ def advance(self, workflow_id):
                     dispatch(row, task_id=next_task_id)
                     return {'compacting': True}
                 row = locked_workflow(row.id, token)
+                completion_prompt = result.pop('_completion_prompt', None)
+                if completion_prompt is not None:
+                    db.session.add(AgentArtifact(id=str(uuid.uuid4()), run_id=row.id,
+                        step_id=step.id, kind='completion_prompt',
+                        content_json=service.encode(completion_prompt), created_at=service.now()))
                 step.result_json, step.state = (service.encode(result), 'ready')
                 step.summary_json = None
                 receipt_summary = {k: result[k] for k in

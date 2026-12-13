@@ -201,6 +201,70 @@ def test_completed_judgment_freezes_input_and_does_not_publish(judged, monkeypat
     assert c.row.active_chat_thread_id is None
 
 
+def test_last_prompt_comparison_end_to_end_with_real_assembly_and_provider_boundary(judged, monkeypatch):
+    from backend.ai.providers import subq_decisions
+    from backend.workspace import comparison_judge_input
+    c = judged
+    requests = []
+    monkeypatch.setattr(comparison_judge_input, '_step_materials',
+                        lambda *a: pytest.fail('New comparison collected all step materials'))
+    def decide(state, questions, **kwargs):
+        requests.append(state)
+        return {'answers': {'choice': {'type': 'choice', 'choice': 'A'},
+                            'difference_tier': {'type': 'choice', 'choice': 'moderately_different'}}}
+    monkeypatch.setattr(subq_decisions, 'decide', decide)
+    generators = finish_generators(c, monkeypatch, with_output=True)
+    before = [row.result_json for row in generators]
+    judge = comparison_judges.judges(c.row)[0]
+    drain(judge)
+    assert judge.status == 'completed', judge.error_message
+    assert status(c)['successful']
+    assert judge_view(c, judge)['results'][0]['preferred_generator_run_id'] == generators[0].id
+    assert len(requests) == 1 and 'could affect your preference' in requests[0]
+    call = judge_view(c, judge)['calls'][0]
+    assert sum(call['input_token_breakdown'].values()) == call['tokens']
+    assert 'Answer 0' in requests[0] and 'Answer 1' in requests[0]
+    frozen = json.loads(AgentArtifact.query.filter_by(run_id=judge.id, kind='judge_input').one().content_json)
+    assert frozen['format_version'] == 3 and frozen['shared_materials']
+    assert all(item['last_prompt'] for item in frozen['results'])
+    assert AgentArtifact.query.filter_by(kind='completion_prompt').count() == 2
+    assert [row.result_json for row in generators] == before
+    assert ConversationTurn.query.count() == 0
+
+
+def test_legacy_failed_judge_retry_keeps_exact_request_and_input(judged, monkeypatch):
+    from backend.ai.providers import subq_decisions
+    from backend.workspace import comparison_judge_input
+    c = judged
+    data = json.loads(c.row.data_json)
+    data['_comparison'].pop('judge_input_version')
+    c.row.data_json = json.dumps(data)
+    db.session.commit()
+    requests = []
+    def decide(state, questions, **kwargs):
+        requests.append(state)
+        if len(requests) == 1:
+            raise ValueError('Offline transient failure')
+        return {'answers': {'choice': {'type': 'choice', 'choice': 'tie'},
+                            'difference_tier': {'type': 'choice', 'choice': 'very_similar'}}}
+    monkeypatch.setattr(subq_decisions, 'decide', decide)
+    generators = finish_generators(c, monkeypatch)
+    before = [row.result_json for row in generators]
+    judge = comparison_judges.judges(c.row)[0]
+    drain(judge)
+    assert judge.status == 'failed'
+    saved = AgentArtifact.query.filter_by(run_id=judge.id, kind='judge_input').one()
+    frozen = saved.content_json
+    assert 'format_version' not in json.loads(frozen)
+    monkeypatch.setattr(comparison_judge_input, 'build', lambda *a: pytest.fail('Rebuilt legacy input'))
+    response = c.client.post(f'/api/workspace/comparisons/{c.row.id}/judges/{judge.id}/retry')
+    assert response.status_code == 200, response.json
+    drain(judge)
+    assert judge.status == 'completed', judge.error_message
+    assert requests == [requests[0], requests[0]] and saved.content_json == frozen
+    assert [row.result_json for row in generators] == before
+
+
 def test_duplicate_refresh_and_task_delivery_do_not_duplicate_judging(judged, monkeypatch):
     c = judged
     provider = fake_provider(monkeypatch)

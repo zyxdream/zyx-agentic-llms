@@ -18,12 +18,14 @@ class ModelCapabilities:
 class ModelDecision:
     checkpoint: dict
     tool_calls: list[dict]
+    completion_prompt: dict | None = None
 
 
 class ModelProvider(Protocol):
     capabilities: ModelCapabilities
     def request(self, *, model: str, effort: str, tools: list) -> dict: ...
-    def decide(self, *, model: str, effort: str, tools: list, prepare_input: Callable) -> ModelDecision: ...
+    def decide(self, *, model: str, effort: str, tools: list, prepare_input: Callable,
+               capture_completion_prompt: bool = False) -> ModelDecision: ...
     def structured(self, prompt, schema, **options): ...
 
 

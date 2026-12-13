@@ -4,6 +4,7 @@ import RequestUserInputPanel from './RequestUserInputPanel';
 import {renderDocumentMarkdown} from './documentMarkdown';
 import {promptAttachments} from './promptAttachments';
 import GeneratedFiles from './GeneratedFiles';
+import ComparisonView from './ComparisonView';
 
 function Elapsed({startedAt, fallback}) {
   const [now, setNow] = useState(() => Date.now());
@@ -20,7 +21,7 @@ function Elapsed({startedAt, fallback}) {
   return seconds != null ? <span> · {seconds}s</span> : null;
 }
 
-export default function ConversationView({content, run, active, busy, controlBusy, runAction, onOpenDocument, onOpenAttachment, onOpenTurnOutput}) {
+export default function ConversationView({content, run, active, busy, controlBusy, runAction, onOpenDocument, onOpenAttachment, onOpenTurnOutput, models, onComparisonStop, onGeneratorAction, onJudgeRetry}) {
   const viewport = useRef(null), atBottom = useRef(true);
   const current = active ? run?.info?.agent?.current : null;
   const preview = current?.preview || {};
@@ -43,8 +44,9 @@ export default function ConversationView({content, run, active, busy, controlBus
         {turn.run_id && <><AgentProgress workflowId={turn.run_id} draftId={content.document_id}/>{['failed','cancelled'].includes(turn.status) && !active && <button className="subtle-button" disabled={busy} onClick={() => runAction('retry', undefined, turn.run_id)}>Retry request</button>}</>}
       </div>
     </article>)}</div>
-    {active && <section className="run-status" role="status"><div className="run-status-heading"><span className="working-dot"/><p>{run.info?.status || 'Working on your request…'}<Elapsed startedAt={current?.started_at} fallback={elapsed}/></p></div>{previewText && <p className="run-preview">{previewText}{previewTargets}</p>}{current?.live?.text && <p className="run-live">{current.live.text}</p>}<AgentProgress workflowId={run.run_id} draftId={content.document_id} value={run.info?.agent}/></section>}
-    {run?.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={run.run_id} request={run.value?.confirmation || run.value || {}} loading={controlBusy} onSubmit={decision => runAction('confirm', {decision})} onCancel={() => runAction('cancel')}/>}
+    {run?.comparison && <ComparisonView run={run} models={models} controlBusy={controlBusy} onStop={onComparisonStop} onGeneratorAction={onGeneratorAction} onJudgeRetry={onJudgeRetry}/>}
+    {active && !run?.comparison && <section className="run-status" role="status"><div className="run-status-heading"><span className="working-dot"/><p>{run.info?.status || 'Working on your request…'}<Elapsed startedAt={current?.started_at} fallback={elapsed}/></p></div>{previewText && <p className="run-preview">{previewText}{previewTargets}</p>}{current?.live?.text && <p className="run-live">{current.live.text}</p>}<AgentProgress workflowId={run.run_id} draftId={content.document_id} value={run.info?.agent}/></section>}
+    {run?.status === 'awaiting_user_confirmation' && !run?.comparison && <RequestUserInputPanel key={run.run_id} request={run.value?.confirmation || run.value || {}} loading={controlBusy} onSubmit={decision => runAction('confirm', {decision})} onCancel={() => runAction('cancel')}/>}
     {!!(content.document?.markdown || content.document?.sections?.length) && <button className="document-shortcut" onClick={onOpenDocument}>Open output <span aria-hidden="true">↗</span></button>}
   </section></div>;
 }

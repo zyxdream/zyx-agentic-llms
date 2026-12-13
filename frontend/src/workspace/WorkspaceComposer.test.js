@@ -8,6 +8,12 @@ const models = [
   { key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false }
 ];
 
+const judgeModels = [
+  { key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true },
+  { key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', available: true },
+  { key: 'subq-snap', label: 'SubQ Snap 1.3', provider: 'subq', available: false }
+];
+
 const preparation = {
   documents: [],
   excludedIds: new Set(),
@@ -33,6 +39,14 @@ function renderComposer(overrides = {}) {
     model: 'openai-sol',
     models,
     onModel: jest.fn(),
+    compare: false,
+    onCompare: jest.fn(),
+    judgeModels,
+    generatorA: '',
+    generatorB: '',
+    judges: [],
+    onGenerator: jest.fn(),
+    onJudges: jest.fn(),
     ...overrides
   };
   render(<WorkspaceComposer {...props} />);
@@ -68,4 +82,51 @@ test('closes the menu on Escape', () => {
 test('model selection is disabled while a request is active', () => {
   renderComposer({ active: true });
   expect(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' })).toBeDisabled();
+});
+
+test('offers comparison as an extra menu entry', () => {
+  const props = renderComposer();
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  fireEvent.click(screen.getByRole('option', { name: /Compare two models/ }));
+  expect(props.onCompare).toHaveBeenCalled();
+});
+
+test('starts comparison with two empty model slots and no selected judges', () => {
+  renderComposer({ compare: true });
+  expect(screen.getByRole('button', { name: 'Model: Compare models' })).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: 'Model: Select model' })).toHaveLength(2);
+  expect(screen.getByText('Choose two models to compare.')).toBeInTheDocument();
+  expect(screen.getByText('Choose at least one judge.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: /SubQ Snap 1.3/ })).toBeDisabled();
+});
+
+test('rejects identical comparison models', () => {
+  renderComposer({
+    compare: true,
+    generatorA: 'openai-sol',
+    generatorB: 'openai-sol'
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose two different models.');
+  expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+});
+
+test('allows sending a comparison with two distinct models and one judge', () => {
+  renderComposer({
+    compare: true,
+    generatorA: 'openai-sol',
+    generatorB: 'deepseek-flash',
+    judges: ['deepseek-flash']
+  });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+});
+
+test('reports result model and judge choices to the workspace', () => {
+  const props = renderComposer({ compare: true });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Model: Select model' })[0]);
+  fireEvent.click(screen.getByRole('option', { name: /DeepSeek V4.1 Flash/ }));
+  expect(props.onGenerator).toHaveBeenCalledWith('a', 'deepseek-flash');
+  fireEvent.click(screen.getByRole('checkbox', { name: /OpenAI GPT-6.1 Sol/ }));
+  expect(props.onJudges).toHaveBeenCalledWith('openai-sol');
 });

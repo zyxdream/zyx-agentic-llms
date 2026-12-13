@@ -268,6 +268,37 @@ def test_decide_retries_once_when_a_provider_answers_without_a_tool(monkeypatch)
     }
 
 
+@pytest.mark.parametrize('correction', [False, True])
+def test_completion_prompt_capture_uses_actual_successful_request(monkeypatch, correction):
+    import copy
+    seen = []
+    def completion(request):
+        seen.append(copy.deepcopy(request))
+        output = ([{'type': 'message', 'role': 'assistant', 'content': []}]
+                  if correction and len(seen) == 1 else
+                  [{'type': 'function_call', 'call_id': 'complete', 'name': 'complete_task', 'arguments': '{}'}])
+        return SimpleNamespace(model_dump=lambda **kwargs: {'output': output})
+    monkeypatch.setattr(base, 'responses_completion', completion)
+    decision = OpenAIProvider().decide(model='deepseek-flash', effort='medium', tools=[],
+        prepare_input=lambda _: [{'role': 'user', 'content': 'Final actual input'}],
+        capture_completion_prompt=True)
+    assert len(seen) == (2 if correction else 1)
+    assert decision.completion_prompt == seen[-1]
+    seen[-1]['input'][0]['content'] = 'Changed later'
+    assert decision.completion_prompt['input'][0]['content'] == 'Final actual input'
+
+
+@pytest.mark.parametrize('capture,tool', [(False, 'complete_task'), (True, 'list_documents')])
+def test_completion_capture_is_opt_in_and_not_saved_for_other_decisions(monkeypatch, capture, tool):
+    monkeypatch.setattr(base, 'responses_completion', lambda _: SimpleNamespace(
+        model_dump=lambda **kw: {'output': [{'type': 'function_call', 'name': tool,
+                                              'call_id': 'one', 'arguments': '{}'}]}))
+    decision = OpenAIProvider().decide(model='deepseek-flash', effort='medium', tools=[],
+        prepare_input=lambda _: [], capture_completion_prompt=capture)
+    assert decision.completion_prompt is None
+    assert set(decision.checkpoint) == {'output', 'decision_diagnostics'}
+
+
 def test_decide_fails_after_one_corrective_retry(monkeypatch):
     text = SimpleNamespace(model_dump=lambda **kwargs: {'output': [
         {'type': 'message', 'role': 'assistant',

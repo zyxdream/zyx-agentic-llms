@@ -47,6 +47,9 @@ def capture_uploads(row):
             **_pick(manifest, ('blocks', 'structure', 'source_format', 'extraction', 'serialization')),
             'coverage': 'Accepted canonical extracted text; recorded extraction gaps still apply.',
         })
+    if _mapping(row.data_json).get('_comparison', {}).get('judge_input_version') == 3:
+        from backend.workspace.comparison_last_prompt import compact_document
+        return [compact_document(item) for item in documents]
     return documents
 
 
@@ -278,6 +281,10 @@ def build(row):
     """Assemble completed generator evidence using only saved comparison state."""
     data = _mapping(row.data_json)
     details = data.get('_comparison') or {}
+    reduced = details.get('judge_input_version') == 3
+    if reduced:
+        from backend.workspace import comparison_last_prompt as last_prompt
+        materials = last_prompt.Materials()
     ids = details.get('run_ids')
     if (details.get('kind') != 'comparison' or not isinstance(ids, list) or len(ids) != 2
             or any(not isinstance(uid, str) for uid in ids) or len(set(ids)) != 2):
@@ -295,20 +302,21 @@ def build(row):
         if (item.get('prepared_artifact_id') != entry['artifact_id']
                 or item.get('source_hash') != entry['source_hash']):
             raise ValueError('Captured uploaded text has a different accepted source identity.')
-    starting = data.get('_comparison_start')
-    if not isinstance(starting, dict):
-        raise ValueError('The comparison has no saved starting context.')
-    context = _mapping(row.payload_json).get('agent_context', {})
-    state = starting.get('state') or {}
-    prior = {'conversation_turns': copy.deepcopy(starting.get('turns', [])),
-             'conversation_context': copy.deepcopy(context.get('conversation', {})),
-             'starting_output': copy.deepcopy(state.get('draft')),
-             'constraints': copy.deepcopy(state.get('constraints')),
-             'project_context': copy.deepcopy(starting.get('project')),
-             'previous_generated_files': copy.deepcopy(starting.get('generated', [])),
-             'previous_authority_research': copy.deepcopy(starting.get('authority', [])),
-             'date': starting.get('date'),
-             'coverage': 'Saved prior conversation and context; generated summaries are context, not independent source evidence.'}
+    if not reduced:
+        starting = data.get('_comparison_start')
+        if not isinstance(starting, dict):
+            raise ValueError('The comparison has no saved starting context.')
+        context = _mapping(row.payload_json).get('agent_context', {})
+        state = starting.get('state') or {}
+        prior = {'conversation_turns': copy.deepcopy(starting.get('turns', [])),
+                 'conversation_context': copy.deepcopy(context.get('conversation', {})),
+                 'starting_output': copy.deepcopy(state.get('draft')),
+                 'constraints': copy.deepcopy(state.get('constraints')),
+                 'project_context': copy.deepcopy(starting.get('project')),
+                 'previous_generated_files': copy.deepcopy(starting.get('generated', [])),
+                 'previous_authority_research': copy.deepcopy(starting.get('authority', [])),
+                 'date': starting.get('date'),
+                 'coverage': 'Saved prior conversation and context; generated summaries are context, not independent source evidence.'}
     results = []
     for uid in ids:
         generator = db.session.get(WorkspaceRun, uid)
@@ -327,6 +335,22 @@ def build(row):
             if artifact is None or _mapping(artifact.content_json).get('draft') != result.get('text'):
                 raise ValueError('The selected draft does not match the saved generator result.')
             output = {'candidate_id': candidate_id, **copy.deepcopy(result['text'])}
+        if reduced:
+            saved = AgentArtifact.query.filter_by(id=result.get('completion_prompt_id'),
+                run_id=uid, kind='completion_prompt').first() if result.get('completion_prompt_id') else None
+            if saved is None:
+                raise ValueError('The completed generator has no captured completion prompt; historical inputs are not reconstructed.')
+            captured = _mapping(saved.content_json)
+            if not isinstance(captured.get('input'), list):
+                raise ValueError('The captured completion input is invalid.')
+            files = _generated_files(generator, result)
+            results.append({'generator_run_id': uid,
+                'last_prompt': last_prompt.render(generator, captured, uploads, materials),
+                'final_response': result['response'], 'output': output,
+                'generated_files': [{**last_prompt.compact_document(item),
+                    **_pick(item, ('file_id', 'execution_id', 'filename', 'file_size', 'sha256', 'verification'))}
+                    for item in files]})
+            continue
         clarifications, excerpts, external, generated = _step_materials(generator, uploads, candidate_id)
         results.append({'generator_run_id': uid, 'clarifications': clarifications,
             'excerpts_from_user_uploaded_documents': excerpts,
@@ -334,5 +358,12 @@ def build(row):
             'material_generated_during_agent_steps': generated,
             'final_response': result['response'], 'output': output,
             'generated_files': _generated_files(generator, result)})
+    if reduced:
+        prompts, shared = materials.finish([item['last_prompt'] for item in results])
+        for item, prompt in zip(results, prompts):
+            item['last_prompt'] = prompt
+        return {'format_version': 3, 'user_request': data['query'],
+                'user_uploaded_documents': [last_prompt.compact_document(item) for item in uploads],
+                'shared_materials': shared, 'results': results}
     return {'user_request': data['query'], 'user_uploaded_documents': copy.deepcopy(uploads),
             'earlier_conversation_and_starting_output': prior, 'results': results}

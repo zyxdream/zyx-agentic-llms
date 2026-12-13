@@ -42,6 +42,8 @@ flowchart LR
   two independent generator runs, saved results without chat publication, and recovery.
 - `backend/workspace/comparison_judges.py`, `backend/workspace/comparison_judge_input.py`:
   saved judge calls, independent failures/retries, and input assembly preserving source origins.
+- `backend/workspace/comparison_last_prompt.py`: judge-facing copies of captured
+  completion inputs, exact-content references, source origins and compact document locations.
 - `backend/ai/comparison_judge.py`: complete-input budgeting, structured text judges
   and native Snap choices over saved comparison results.
 - `backend/ai/agent_tools.py`: validated tool arguments and execution against accepted source/artifact scope.

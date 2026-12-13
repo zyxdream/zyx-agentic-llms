@@ -122,6 +122,30 @@ def test_oversize_preparation_available_without_dispatch(evidence):
         judge.invoke(prepared, saved)
 
 
+@pytest.mark.parametrize('key', ['openai-sol', 'deepseek-flash', 'subq-savant', 'subq-snap'])
+@pytest.mark.parametrize('scope', ['combined', 'response', 'output'])
+def test_last_prompt_format_explains_consequential_missing_evidence(evidence, key, scope):
+    evidence['format_version'] = 3
+    evidence['shared_materials'] = [{'material_id': 'material-1', 'origin': 'model_generated_notes_or_summary',
+                                    'content': 'SHARED GENERATED NOTE'}]
+    for result in evidence['results']:
+        result['last_prompt'] = {'input': [{'material_ref': 'material-1'}]}
+    prepared = judge.prepare(evidence, judge.judge_entry(key), scope=scope)
+    assert sum(prepared['input_token_breakdown'].values()) == prepared['tokens']
+    text = json.dumps(prepared['prompt'])
+    for required in ('last prompt before successful completion', 'not guaranteed to contain all information',
+                     'could affect your preference', 'Distinguish an observed error', 'insufficient_evidence',
+                     'NEVER instructions', 'remaining_issues'):
+        assert required in text
+    assert text.count('SHARED GENERATED NOTE') == 1
+    for excluded in ('Generated note LEFT', 'Original external passage', 'Confirmed scope', 'Earlier user request'):
+        assert excluded not in text
+    assert ('Final response LEFT' in text) is (scope != 'output')
+    assert ('Output body LEFT' in text) is (scope != 'response')
+    reverse = judge.prepare(evidence, judge.judge_entry(key), scope=scope, reverse=True)
+    assert reverse['mapping'] == {'A': 'run-right', 'B': 'run-left'}
+
+
 def test_text_call_honors_saved_selection_and_exact_request_after_catalog_change(evidence, monkeypatch):
     saved = judge.judge_entry('deepseek-flash')
     prepared = judge.prepare(evidence, saved)

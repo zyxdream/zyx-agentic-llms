@@ -25,6 +25,16 @@ export default function Workspace({
     [query, setQuery] = useState('');
   const [models, setModels] = useState([]),
     [model, setModel] = useState(() => readChoice('workspace.model') || '');
+  const [judgeModels, setJudgeModels] = useState([]);
+  const [compare, setCompare] = useState(() => readChoice('workspace.mode') === 'compare');
+  const [generatorA, setGeneratorA] = useState(() => readChoice('workspace.generatorA') || '');
+  const [generatorB, setGeneratorB] = useState(() => readChoice('workspace.generatorB') || '');
+  const [judges, setJudges] = useState(() => {
+    try {
+      const saved = JSON.parse(readChoice('workspace.judges', '[]'));
+      return Array.isArray(saved) ? saved.filter(key => typeof key === 'string') : [];
+    } catch { return []; }
+  });
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState(''),
     [activity, setActivity] = useState(null);
@@ -92,13 +102,43 @@ export default function Workspace({
       if (!alive) return;
       const entries = value?.models || [];
       setModels(entries);
+      setJudgeModels(value?.judge_models || []);
       setModel(current => entries.some(item => item.key === current) ? current : value?.default || '');
     }).catch(() => { /* the composer keeps the default until the catalog loads */ });
     return () => { alive = false; };
   }, []);
+  useEffect(() => {
+    if (!models.length) return;
+    setGeneratorA(current => models.some(item => item.key === current && item.available) ? current : '');
+    setGeneratorB(current => models.some(item => item.key === current && item.available) ? current : '');
+  }, [models]);
+  useEffect(() => {
+    if (!judgeModels.length) return;
+    setJudges(current => current.filter(key => judgeModels.some(item => item.key === key && item.available)));
+  }, [judgeModels]);
   const chooseModel = key => {
     setModel(key);
+    setCompare(false);
     rememberChoice('workspace.model', key);
+    rememberChoice('workspace.mode', 'single');
+  };
+  const chooseComparison = () => {
+    setCompare(true);
+    rememberChoice('workspace.mode', 'compare');
+  };
+  const chooseGenerator = (slot, key) => {
+    if (slot === 'a') {
+      setGeneratorA(key);
+      rememberChoice('workspace.generatorA', key);
+    } else {
+      setGeneratorB(key);
+      rememberChoice('workspace.generatorB', key);
+    }
+  };
+  const toggleJudge = key => {
+    const next = judges.includes(key) ? judges.filter(value => value !== key) : [...judges, key];
+    setJudges(next);
+    rememberChoice('workspace.judges', JSON.stringify(next));
   };
   const navigation = useRef({project,chat,epoch:0});
   if (navigation.current.chat !== chat || navigation.current.project !== project) navigation.current = {project,chat,epoch:navigation.current.epoch + 1};
@@ -167,7 +207,8 @@ export default function Workspace({
     };
   }, [project, chat, fail]);
   const runId = run?.run_id,
-    runState = run?.status;
+    runState = run?.status,
+    comparisonRun = !!run?.comparison;
   const revision = useRef('');
   useEffect(() => {
     if (!runId || terminal({
@@ -178,15 +219,20 @@ export default function Workspace({
     revision.current = '';
     const poll = async () => {
       try {
-        const query = revision.current ? `?revision=${revision.current}` : '';
-        const next = await api('get', `runs/${runId}${query}`);
+        const next = comparisonRun
+          ? await api('get', `comparisons/${runId}`)
+          : await api('get', `runs/${runId}${revision.current ? `?revision=${revision.current}` : ''}`);
         if (!alive) return;
-        if (next.unchanged) {
+        if (!comparisonRun && next.unchanged) {
           timer = setTimeout(poll, RUN_POLL_MS);
           return;
         }
-        revision.current = next.revision || '';
+        if (!comparisonRun) revision.current = next.revision || '';
         if (terminal(next)) {
+          if (comparisonRun) {
+            setRun(next);
+            return;
+          }
           const v = await api('get', `conversations/${chat}`);
           if (!alive) return;
           setContent(v);
@@ -207,7 +253,7 @@ export default function Workspace({
       alive = false;
       clearTimeout(timer);
     };
-  }, [runId, runState, chat, fail]);
+  }, [runId, runState, comparisonRun, chat, fail]);
   const active = run && !terminal(run);
   async function submit(e) {
     e.preventDefault();
@@ -223,7 +269,9 @@ export default function Workspace({
       if (catalog.documents.some(doc => doc.status !== 'ready' && doc.status !== 'cancelled' && !excluded.has(doc.document_id))) {
         throw new Error('Wait for preparation or exclude unavailable project documents or attachments.');
       }
-      const fingerprint = JSON.stringify([origin, query, [...excluded], catalog.documents.map(doc => [doc.document_id, doc.generation, doc.artifact_id])]);
+      const fingerprint = JSON.stringify([origin, query,
+        compare ? ['compare', generatorA, generatorB, judges] : model, [...excluded],
+        catalog.documents.map(doc => [doc.document_id, doc.generation, doc.artifact_id])]);
       if (pending.current?.fingerprint !== fingerprint) pending.current = {
         fingerprint,
         id: `wf_${uploadId()}`
@@ -231,7 +279,6 @@ export default function Workspace({
       const body = {
         query,
         run_id: pending.current.id,
-        model_selection: model || undefined,
         excludedDocumentIds: [...excluded],
         chatFiles: catalog.documents.filter(doc => doc.scope === 'chat' && doc.status !== 'cancelled' && !excluded.has(doc.document_id)).map(doc => ({
           name: doc.document_id,
@@ -240,9 +287,15 @@ export default function Workspace({
         promptAttachments: catalog.documents.filter(doc => doc.scope === 'chat' && doc.status !== 'cancelled' && !excluded.has(doc.document_id) && !doc.committed).map(doc => ({
           file_id: doc.document_id,
           filename: doc.filename
-        }))
+        })),
+        ...(compare ? {
+          generator_models: [generatorA, generatorB],
+          judge_models: judges
+        } : {
+          model_selection: model || undefined
+        })
       };
-      const value = await api('post', `conversations/${origin}/runs`, body);
+      const value = await api('post', compare ? `conversations/${origin}/comparisons` : `conversations/${origin}/runs`, body);
       if (!current()) return;
       setRun(value);
       preparation.clearExclusions({
@@ -277,6 +330,25 @@ export default function Workspace({
       isCurrent: current
     });
   }
+  async function comparisonControl(path, data) {
+    const target = run?.run_id;
+    if (!target) return;
+    const stillHere = navigationGuard();
+    const sequence = ++controlSequence.current;
+    const current = () => stillHere() && controlSequence.current === sequence;
+    await action(async () => {
+      await api('post', `comparisons/${target}/${path}`, data);
+      const next = await api('get', `comparisons/${target}`);
+      if (current()) setRun(next);
+    }, {
+      runId: target,
+      wasActive: true,
+      isCurrent: current
+    });
+  }
+  const comparisonStop = () => comparisonControl('cancel', {});
+  const generatorAction = (generatorId, verb, data = {}) => comparisonControl(`generators/${generatorId}/${verb}`, data);
+  const judgeRetryAction = judgeId => comparisonControl(`judges/${judgeId}/retry`, {});
   async function save() {
     const origin = chat;
     const current = navigationGuard();
@@ -368,8 +440,8 @@ export default function Workspace({
       {panelWanted && !panelOpen && <p className="panel-width-notice" role="status">Widen the window to show the right panel beside the conversation.</p>}
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
-        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput}/>
-        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')} model={model} models={models} onModel={chooseModel}/>
+        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction}/>
+        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>
     </main>

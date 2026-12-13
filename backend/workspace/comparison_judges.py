@@ -341,6 +341,8 @@ def status(row):
             'state': step.state, 'mapping': prepared['mapping'], 'tokens': prepared['tokens'],
             'budget': prepared['budget'], 'result': result, 'error': error,
             'failure_type': summary.get('failure_type')})
+        if 'input_token_breakdown' in prepared:
+            views[-1]['input_token_breakdown'] = prepared['input_token_breakdown']
         if step.state == 'ready':
             results.append(result)
             by_scope.setdefault(args['scope'], []).append(result)

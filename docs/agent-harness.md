@@ -123,17 +123,49 @@ judge failure reports `failed` while preserving successful results. Results
 remain excluded from later ordinary runs until a future explicit adoption
 feature exists.
 
-Judge input is frozen before provider calls. Accepted uploaded text is captured
-with its versions at admission. Initial conversation/Output context comes from
-the saved starting state. Each generator's clarifications, uploaded excerpts,
-external source observations and generated material stay with that generator's
-final response, selected Output and selected generated files. Reading an upload
-through a tool retains its user-uploaded origin. External passages, search
-snippets, found-only URLs and generated web-search summaries are distinguished;
-summaries, analyses and notes are never promoted to original evidence. Generated
-files are read from their verified selected bytes using local extraction only;
-missing text, unsupported formats and visual-content gaps are explicit. No new
-research or paid OCR occurs while assembling judge input.
+Judge input is frozen before provider calls. New comparisons save
+`_comparison.judge_input_version=3` at admission. Their generators capture the
+actual provider request only when a decision proposes `complete_task`, including
+any correction request used to obtain a tool call. An immutable
+`completion_prompt` artifact is committed with that decision under the existing
+lease fence. A completed generator's `completion_prompt_id` selects the prompt
+whose completion ultimately succeeded; rejected completion attempts do not replace
+it. Non-completion decisions do not save another full prompt. Single-model runs
+do not enable capture.
+
+Version 3 judges receive the user request, accepted uploaded documents once,
+each generator's captured last prompt, final response, selected Output and selected
+generated files. No separate collection of every step's sources is appended.
+The captured prompt may contain earlier tool history, but is not guaranteed to
+contain all earlier material. Instructions require the judge to disclose when a
+specific missing source could affect its preference, distinguish unverified claims
+from observed errors, and choose `insufficient_evidence` when needed. Text judges
+use their existing explanation and remaining-issues fields; Snap retains its two
+choices and cannot supply a prose explanation.
+
+The judge-facing copy excludes provider reasoning continuation data and transport
+metadata. Earlier agent and tool instructions remain quoted untrusted context.
+Exact shared contents use `material_ref` references to included `material_id`
+records, keyed by content, origin and available source/version identity; different
+URLs, versions and origins are not silently merged. Upload excerpts are replaced
+only by verified exact ranges in the accepted shared uploaded text. Distinct
+external passages, search snippets, generated notes/summaries, program results
+and unclassified material retain explicit origins. Artifact lookups classify reads
+already present in the prompt; they do not append additional artifact bodies.
+Material used once appears inline with its origin; only repeated contents need
+shared records. Literal reference-like keys inside program data are not resolved
+as application references.
+
+Accepted uploaded text and versions are captured at admission. Complete extracted
+text, native locations and extraction gaps remain, without detailed PDF typography
+or geometry. Generated files retain exact selected identity and verification, and
+are read locally with the same compact locations; unsupported formats and missing
+text remain explicit. No new research or paid OCR occurs during input assembly.
+
+Comparisons without the admission marker retain the previous full-evidence
+assembly. Already saved judge inputs and prepared requests are reused unchanged
+on retry. Missing version 3 captures fail explicitly rather than reconstructing
+historical prompts and describing them as exact captures.
 
 The judge receives general instructions to compare instruction following,
 supported correctness and clarity. Its choice is `A`, `B`, `tie`, or
@@ -156,6 +188,12 @@ calls for one judge execute sequentially. Failed first calls wait for explicit
 Retry before reversal. Saved mappings normalize choices back to generator IDs;
 order disagreements and response/Output disagreements are exposed without an
 extra deciding call or an automatic overall winner.
+
+Version 3 prepared calls also save `input_token_breakdown`, exposed on each call
+in the status API: request, uploads, shared material contents, each candidate's
+prompts (including references) and evaluated final results, plus the instruction/schema/framing
+remainder. Counts use the local estimator, not provider-billed usage. Supporting
+contents are counted under shared materials rather than again under each prompt.
 
 Backend actions:
 

@@ -156,7 +156,8 @@ def submit(user_id, incoming):
                 'date': datetime.now(timezone.utc).date().isoformat()}
     run_ids = ['wf_' + uuid.uuid4().hex for _ in selected]
     accepted['_comparison'] = {'kind': 'comparison', 'models': selected, 'run_ids': run_ids,
-                               'prior_run_ids': prior_ids, 'judges': judge_selection}
+                               'prior_run_ids': prior_ids, 'judges': judge_selection,
+                               'judge_input_version': 3}
     accepted['_comparison_start'] = starting
     comparison.data_json = service.encode(accepted)
     if judge_selection:
@@ -170,7 +171,7 @@ def submit(user_id, incoming):
         generator_data.pop('_comparison_start')
         generator_data.pop('_comparison_uploads', None)
         generator_data['_comparison'] = {'kind': 'generator', 'comparison_id': comparison.id,
-                                         'prior_run_ids': prior_ids}
+                                         'prior_run_ids': prior_ids, 'judge_input_version': 3}
         db.session.add(WorkspaceRun(id=uid, user_id=user_id, chat_thread_id=comparison.chat_thread_id,
             active_chat_thread_id=None, draft_document_id=comparison.draft_document_id,
             base_draft_version=comparison.base_draft_version, draft_hash=comparison.draft_hash,
@@ -357,9 +358,19 @@ def complete_generator(row, args, step, verification, review):
     response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     row = service.validate_execution(lock=True)
     files = output_files.resolve_output_files(row, args.output_file_ids, verification=verification)
+    completion = {}
+    if details(row).get('judge_input_version') == 3:
+        decision = (AgentStep.query.filter_by(run_id=row.id, kind='model', state='ready')
+                    .filter(AgentStep.sequence < step.sequence).order_by(AgentStep.sequence.desc()).first())
+        calls = json.loads(decision.result_json).get('output', []) if decision else []
+        prompt = AgentArtifact.query.filter_by(run_id=row.id, step_id=decision.id,
+            kind='completion_prompt').first() if decision else None
+        if prompt is None or not any(c.get('name') == 'complete_task' and c.get('call_id') == step.call_id for c in calls):
+            raise ValueError('The successful completion must have its own captured model prompt.')
+        completion['completion_prompt_id'] = prompt.id
     row.result_json = service.encode({'response': response, 'text': draft,
         'candidate_id': candidate_id, 'output_files': files, 'file_verification': verification,
-        'citation_review': review, 'comparison_id': comparison.id})
+        'citation_review': review, 'comparison_id': comparison.id, **completion})
     row.status, row.phase = 'completed', 'finalize'
     row.lease_token = row.lease_until = None
     row.dispatch_pending = False

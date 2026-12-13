@@ -34,6 +34,7 @@ def save(row, sequence, tool, *, result=None, arguments=None, artifacts=()):
 
 def completed(c):
     data = json.loads(c.row.data_json)
+    data['_comparison'].pop('judge_input_version', None)  # Historical full-evidence fixtures.
     data['_comparison_uploads'] = []
     c.row.data_json = json.dumps(data)
     rows = comparisons.generators(c.row)

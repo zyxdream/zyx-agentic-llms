@@ -39,6 +39,33 @@ const state = {
   history: [],
   active_run: null
 };
+const catalog = [
+  {key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true},
+  {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', available: true},
+  {key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false}
+];
+const judges = [
+  ...catalog,
+  {key: 'subq-snap', label: 'SubQ Snap 1.3', provider: 'subq', available: false}
+];
+const snapshots = {
+  'openai-sol': {key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', model: 'gpt-6.1-sol', effort: 'high'},
+  'deepseek-flash': {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', model: 'deepseek-v4.1-flash', effort: 'high'}
+};
+function comparison(overrides = {}) {
+  return {
+    run_id: 'wf_compare', comparison: true, status: 'running', phase: 'preparing',
+    ready: false, successful: false, generators_completed: false,
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'running', ready: false, successful: false,
+        info: {status: 'Drafting'}, value: null},
+      {run_id: 'wf_gen_b', model: snapshots['deepseek-flash'], status: 'running', ready: false, successful: false,
+        info: {status: 'Drafting'}, value: null}
+    ],
+    judges: [],
+    ...overrides
+  };
+}
 beforeEach(() => {
   jest.clearAllMocks();
   localStorage.clear();
@@ -289,6 +316,134 @@ test('sends the selected model with the prompt', async () => {
   expect(sessionStorage.getItem('workspace.model')).toBe('deepseek-flash');
 });
 
+
+test('submits a comparison, renders both generators and stops through the comparison route', async () => {
+  const normal = axios.getMockImplementation();
+  let cancelled = false;
+  const running = comparison();
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/comparisons')) return {data: running};
+    if (request.url.endsWith('/comparisons/wf_compare/cancel')) {
+      cancelled = true;
+      return {data: {...running, status: 'cancelled', ready: true}};
+    }
+    if (request.url.endsWith('/comparisons/wf_compare')) {
+      return {data: cancelled ? {...running, status: 'cancelled', ready: true} : running};
+    }
+    return normal(request);
+  });
+  render(<Workspace />);
+  await screen.findByRole('heading', {name: 'Review'});
+  fireEvent.click(await screen.findByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'}));
+  fireEvent.click(screen.getByRole('option', {name: /Compare two models/}));
+  fireEvent.click(screen.getAllByRole('button', {name: 'Model: Select model'})[0]);
+  fireEvent.click(screen.getByRole('option', {name: /OpenAI GPT-6.1 Sol/}));
+  fireEvent.click(screen.getByRole('button', {name: 'Model: Select model'}));
+  fireEvent.click(screen.getByRole('option', {name: /DeepSeek V4.1 Flash/}));
+  fireEvent.click(screen.getByRole('checkbox', {name: /DeepSeek V4.1 Flash/}));
+  fireEvent.change(screen.getByLabelText('Message'), {target: {value: 'Draft a summary'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Send', exact: true}));
+  await screen.findByText('Comparing models');
+  const submitted = axios.mock.calls.map(call => call[0])
+    .find(call => call.method === 'post' && call.url.endsWith('/comparisons'));
+  expect(submitted.data.generator_models).toEqual(['openai-sol', 'deepseek-flash']);
+  expect(submitted.data.judge_models).toEqual(['deepseek-flash']);
+  expect(submitted.data).not.toHaveProperty('model_selection');
+  expect(submitted.data.query).toBe('Draft a summary');
+  expect(await screen.findAllByText('Running')).not.toHaveLength(0);
+  expect(screen.getAllByText('OpenAI GPT-6.1 Sol').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('DeepSeek V4.1 Flash').length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole('button', {name: 'Stop comparison'}));
+  await waitFor(() => expect(axios.mock.calls.map(call => call[0])
+    .some(call => call.method === 'post' && call.url.endsWith('/comparisons/wf_compare/cancel'))).toBe(true));
+  await screen.findByText(/Cancelled/);
+});
+
+test('sends a generator clarification to the nested comparison route', async () => {
+  const normal = axios.getMockImplementation();
+  const waiting = comparison({
+    status: 'awaiting_user_confirmation', phase: 'confirm',
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'awaiting_user_confirmation', ready: false,
+        successful: false, info: {status: 'Waiting'}, value: {confirmation: {kind: 'agent_question', message: 'Which period?', options: []}}},
+      {run_id: 'wf_gen_b', model: snapshots['deepseek-flash'], status: 'running', ready: false,
+        successful: false, info: {status: 'Drafting'}, value: null}
+    ]
+  });
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: waiting}};
+    if (request.url.endsWith('/comparisons/wf_compare/generators/wf_gen_a/confirm')) return {data: waiting.generators[0]};
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: comparison()};
+    return normal(request);
+  });
+  render(<Workspace />);
+  await screen.findByText('Which period?');
+  fireEvent.change(screen.getByLabelText('Your answer'), {target: {value: 'Last quarter'}});
+  fireEvent.click(screen.getByText('Continue'));
+  await waitFor(() => expect(axios.mock.calls.map(call => call[0])
+    .some(call => call.method === 'post' && call.url.endsWith('/comparisons/wf_compare/generators/wf_gen_a/confirm'))).toBe(true));
+  const confirmed = axios.mock.calls.map(call => call[0])
+    .find(call => call.method === 'post' && call.url.endsWith('/confirm'));
+  expect(confirmed.data).toEqual({decision: {answer: 'Last quarter'}});
+});
+
+test('polls the comparison endpoint instead of the single-run endpoint', async () => {
+  jest.useFakeTimers();
+  try {
+    const normal = axios.getMockImplementation();
+    axios.mockImplementation(async request => {
+      if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+      if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: comparison()}};
+      if (request.url.includes('/comparisons/wf_compare')) return {data: comparison()};
+      return normal(request);
+    });
+    render(<Workspace />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { jest.advanceTimersByTime(1200); });
+    await act(async () => { await Promise.resolve(); });
+    const urls = axios.mock.calls.map(call => call[0].url);
+    expect(urls.some(url => url.includes('/comparisons/wf_compare'))).toBe(true);
+    expect(urls.some(url => url.includes('/runs/wf_compare'))).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('renders completed comparison results and the combined judge verdict', async () => {
+  const normal = axios.getMockImplementation();
+  const finished = comparison({
+    status: 'completed', phase: 'finalize', ready: true, successful: true, generators_completed: true,
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'OpenAI summary.', output_files: []}},
+      {run_id: 'wf_gen_b', model: snapshots['deepseek-flash'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'DeepSeek summary.', output_files: []}}
+    ],
+    judges: [{
+      run_id: 'wf_judge', model: {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash'},
+      status: 'completed', ready: true, successful: true, partial: false,
+      calls: [{scope: 'combined', state: 'ready', mapping: {A: 'wf_gen_a', B: 'wf_gen_b'},
+        result: {choice: 'A', difference_tier: 'very_similar', explanation: 'OpenAI follows the request more closely.',
+          remaining_issues: ['Neither cites a source.']}}],
+      results: [], error: null, order_disagreement: [], response_output_disagreement: false
+    }]
+  });
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: finished}};
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByText('OpenAI GPT-6.1 Sol result')).toBeInTheDocument();
+  expect(screen.getByText('DeepSeek V4.1 Flash result')).toBeInTheDocument();
+  expect(screen.getByText('OpenAI summary.')).toBeInTheDocument();
+  expect(screen.getByText('DeepSeek summary.')).toBeInTheDocument();
+  expect(screen.getByText(/OpenAI follows the request more closely/)).toBeInTheDocument();
+  expect(screen.getByText('Neither cites a source.')).toBeInTheDocument();
+  expect(screen.getByText(/very similar/)).toBeInTheDocument();
+});
 
 test('opens a read-only Output snapshot from an earlier turn', async () => {
   const history = [{

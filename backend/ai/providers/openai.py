@@ -5,6 +5,8 @@ catalog/providers module, while each provider's accepted request fields are
 shaped below. Tool semantics, authorization, compaction and publication remain
 application-owned.
 """
+import copy
+
 from backend.ai import model_catalog
 
 from . import ModelCapabilities, ModelDecision
@@ -40,10 +42,11 @@ class OpenAIProvider:
             value['reasoning'] = {'effort': effort}
         return value
 
-    def decide(self, *, model, effort, tools, prepare_input):
+    def decide(self, *, model, effort, tools, prepare_input, capture_completion_prompt=False):
         from backend.ai.base import responses_completion
         request = self.request(model=model, effort=effort, tools=tools)
         request['input'] = prepare_input(request)
+        sent = copy.deepcopy(request) if capture_completion_prompt else None
         response = responses_completion(request)
         if response is None: raise ValueError('The controller provider returned no response.')
         output = _replayable_output(_raw_output(response))
@@ -66,6 +69,8 @@ class OpenAIProvider:
                 'content': ('Your previous reply contained no tool call. Call exactly one '
                             'available tool now and do not answer in text.'),
             }]}
+            if capture_completion_prompt:
+                sent = copy.deepcopy(corrected)
             response = responses_completion(corrected)
             if response is None: raise ValueError('The controller provider returned no response.')
             output = _replayable_output(_raw_output(response))
@@ -74,7 +79,8 @@ class OpenAIProvider:
         if not calls: raise ValueError('The controller returned no application action.')
         return ModelDecision(
             checkpoint={'output': output, 'decision_diagnostics': diagnostics},
-            tool_calls=calls)
+            tool_calls=calls,
+            completion_prompt=sent if any(c['name'] == 'complete_task' for c in calls) else None)
 
 
 def _raw_output(response):
