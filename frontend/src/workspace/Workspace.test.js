@@ -68,6 +68,7 @@ function comparison(overrides = {}) {
 }
 beforeEach(() => {
   jest.clearAllMocks();
+  window.history.replaceState({}, '', '/');
   localStorage.clear();
   sessionStorage.clear();
   axios.mockImplementation(async ({

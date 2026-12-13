@@ -55,7 +55,13 @@ const app = express();
 app.use(require('webpack-dev-middleware')(compiler, {
   stats: 'errors-warnings'
 }));
-app.get('/', (req, res) => res.type('html').send('<!doctype html><html><head><title>Workspace replay</title></head><body><div id="root"></div><script src="/replay.js"></script></body></html>'));
+const shell = '<!doctype html><html><head><title>Workspace replay</title></head><body><div id="root"></div><script src="/replay.js"></script></body></html>';
+// Serve the app shell for deep links and reloads. API calls are handled by the
+// Playwright route mock; static assets are served by webpack-dev-middleware.
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) return res.status(404).json({msg: 'Not found'});
+  return res.type('html').send(shell);
+});
 const server = app.listen(Number(process.env.WORKSPACE_REPLAY_PORT || 39240), '127.0.0.1', () => console.log('Workspace replay server listening'));
 function stop() {
   server.close();
