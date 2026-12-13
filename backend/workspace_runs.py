@@ -7,7 +7,7 @@ confirmation save their changes before dispatching an agent task.
 from functools import wraps
 import json
 import re
-from flask import Blueprint, request, send_file
+from flask import Blueprint, request, send_file, current_app
 from backend.auth import auth_required, current_user
 from sqlalchemy.exc import OperationalError, IntegrityError
 from backend.database import db
@@ -47,7 +47,9 @@ def guarded(fn):
             return ({'msg': 'Another request is active in this chat.'}, 409)
         except OperationalError:
             db.session.rollback()
-            return ({'msg': 'Request progress is unavailable. Check database migrations and retry.'}, 503)
+            current_app.logger.exception('Workspace request progress failed')
+            return ({'code': 'progress_unavailable',
+                     'msg': 'Request progress is temporarily unavailable. Retry in a moment.'}, 503)
     return call
 
 @bp.get('/active')

@@ -6,7 +6,7 @@ an OpenAI GPT-6.1 judge. Its 522,837 locally estimated input tokens fit the save
 comparison providers or browser recovery cases. Private live evidence remains
 under ignored `artifacts/comparison-s1-20261213-080915/`.
 
-## Completed recovery fix
+## Completed fixes
 
 1. **Restore completed comparisons when reopening a conversation.** Resolved in
    this change. `GET /api/workspace/conversations/<id>` now returns a
@@ -15,27 +15,20 @@ under ignored `artifacts/comparison-s1-20261213-080915/`.
    the newest completed comparison's detail and renders it again. Comparison
    results remain unpublished and unadopted; SQL stays the record.
 
-## Fix before broader browser testing
+2. **Show the selected Output and every judge call.** Resolved. Each completed
+   generator exposes its Output draft alongside the response and generated files.
+   Every saved judge call is listed with its scope, reversed ordering, token use,
+   verdict, failure type and error, instead of only one successful call. Existing
+   order and scope disagreement flags remain visible.
 
-1. **Show the selected Output and every judge call.**
-   Current: `frontend/src/workspace/ComparisonView.js` shows generator responses
-   and files, but not the selected final Output. `verdictFor` selects just one
-   successful judge call. Other successful scopes/reversed calls and individual
-   failure reasons/token limits are hidden behind generic status messages.
-   Expected: reviewers can inspect the actual selected deliverables and each
-   saved verdict/failure, including disagreements. Add those views before using
-   browser results to evaluate split comparisons, reversed comparisons or quality.
-
-2. **Report temporary progress failures accurately and clear recovered errors.**
-   Current: S1's comparison-status request returned 503 once while both
-   generators continued. `backend/workspace_runs.py:guarded` catches
-   `OperationalError`, suppresses the underlying exception and suggests database
-   migrations. The frontend poll retries, but a successful poll does not clear
-   the error banner. Reload recovered the display during S1. Expected: record the
-   underlying exception without sensitive request bodies, distinguish a temporary
-   status failure from a failed run, and clear only the recovered progress error.
-   Determine the SQL cause before choosing a database fix; SQLite locking is not
-   established by this run's suppressed exception.
+3. **Report temporary progress failures accurately and clear recovered errors.**
+   Resolved. `backend/workspace_runs.py:guarded` logs the underlying
+   `OperationalError` with a fixed message that contains no request data, and
+   returns `code: progress_unavailable` with HTTP 503 rather than suggesting a
+   migration. The frontend treats only 503 poll failures as temporary, keeps
+   retrying, and clears the banner when the same error message recovers. The SQL
+   cause still needs diagnosis before any database fix; SQLite locking is not
+   established by the S1 exception.
 
 ## Blocker for SubQ Snap on this S1 input
 
@@ -73,13 +66,13 @@ context. Do not silently truncate unique evidence or change the selected judge.
 
 ## Verification of the current implementation
 
-- Full offline backend: 1,500 passed, 20 skipped.
+- Full offline backend: 1,501 passed, 20 skipped.
 - Focused comparison/generator/judge checks: 125 passed.
-- Frontend: 163 passed across 16 suites; production build passed.
+- Frontend: 166 passed across 16 suites; production build passed.
 - Whitespace checks passed.
 - Paid S1: both generators and the OpenAI judge completed; selected responses and
   Outputs were unchanged, uploaded full text appeared once, all material
   references resolved, and the earlier completed DeepSeek result was preserved.
 
-The remaining fixes are proposed follow-up work. The comparison-reload fix above
-is implemented; the other limitations remain open.
+The three recovery and review fixes above are implemented. The quality follow-up
+and provider limitations below remain open.

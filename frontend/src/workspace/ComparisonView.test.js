@@ -114,3 +114,39 @@ test('renders completed generator results only when the generator completed', ()
   expect(screen.getByText('OpenAI summary.')).toBeInTheDocument();
   expect(screen.queryByText('DeepSeek V4.1 Flash result')).not.toBeInTheDocument();
 });
+
+test('shows each completed generator Output draft', () => {
+  renderView({
+    run: run({
+      generators: [generator({
+        value: {response: 'OpenAI summary.',
+          text: {format_version: 2, source_format: 'markdown', markdown: '# Draft body'},
+          output_files: []}
+      })]
+    })
+  });
+  expect(screen.getByText('OpenAI GPT-6.1 Sol Output')).toBeInTheDocument();
+  expect(screen.getByText('# Draft body')).toBeInTheDocument();
+});
+
+test('shows every judge call with its own verdict, tokens and failure', () => {
+  renderView({
+    run: run({judges: [judge({
+      partial: true,
+      calls: [
+        {call_id: 'call-a', scope: 'combined', reverse: false, state: 'ready',
+          mapping: {A: 'wf_gen_a', B: 'wf_gen_b'}, tokens: 4000, budget: 10000,
+          result: {choice: 'A', difference_tier: 'very_similar', explanation: 'A is closer.',
+            remaining_issues: []}},
+        {call_id: 'call-b', scope: 'output', reverse: true, state: 'failed',
+          mapping: {A: 'wf_gen_b', B: 'wf_gen_a'}, tokens: 9000, budget: 10000,
+          result: null, error: 'Input token budget exceeded.', failure_type: 'input_token_limit'}
+      ]
+    })]})
+  });
+  expect(screen.getByText('Combined')).toBeInTheDocument();
+  expect(screen.getByText('Output (reversed)')).toBeInTheDocument();
+  expect(screen.getByText('4,000 / 10,000 input tokens')).toBeInTheDocument();
+  expect(screen.getByText('Input token budget exceeded. (input token limit)')).toBeInTheDocument();
+  expect(screen.getByText(/A is closer\./)).toBeInTheDocument();
+});

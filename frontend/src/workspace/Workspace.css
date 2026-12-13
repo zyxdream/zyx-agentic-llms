@@ -195,6 +195,12 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .comparison-judges { margin-top:14px; }
 .comparison-judges > h4 { margin:0 0 8px; font-size:12px; }
 .comparison-judge { border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:8px; background:var(--surface); }
+.comparison-calls { margin-top:8px; }
+.comparison-calls > h5 { margin:0 0 6px; font-size:11px; color:var(--muted); }
+.comparison-call { padding-top:7px; margin-top:7px; border-top:1px solid var(--border); }
+.comparison-call > header { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11px; }
+.comparison-call > header strong { overflow-wrap:anywhere; }
+.comparison-call .comparison-detail { margin-top:3px; }
 .comparison-verdict { margin-top:6px; font-size:12px; }
 .comparison-verdict p { margin:4px 0; }
 .comparison-verdict ul { margin:4px 0 0 18px; font-size:12px; }

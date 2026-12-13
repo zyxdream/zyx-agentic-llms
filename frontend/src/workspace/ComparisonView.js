@@ -28,10 +28,7 @@ function judgeLabel(judge) {
   return typeof judge.model === 'string' ? judge.model : judge.run_id;
 }
 
-function verdictFor(judge, generators, models) {
-  const calls = judge.calls || [];
-  const call = calls.find(item => item.scope === 'combined' && item.state === 'ready')
-    || calls.find(item => item.state === 'ready');
+function verdictFor(call, generators, models) {
   const result = call?.result;
   if (!result) return null;
   const choice = result.choice;
@@ -42,7 +39,22 @@ function verdictFor(judge, generators, models) {
     : choice === 'tie' ? 'Tie'
       : choice === 'insufficient_evidence' ? 'Insufficient evidence'
         : choice;
-  return {call, result, preference};
+  return {result, preference};
+}
+
+function draftMarkdown(draft) {
+  if (!draft) return '';
+  return draft.markdown ?? (draft.sections || []).map(section =>
+    `## ${section.section_name || ''}\n\n${section.section_content || section.content || ''}`).join('\n\n');
+}
+
+function callDetail(call) {
+  const parts = [];
+  if (typeof call.tokens === 'number' && typeof call.budget === 'number') {
+    parts.push(`${call.tokens.toLocaleString()} / ${call.budget.toLocaleString()} input tokens`);
+  }
+  if (call.reverse) parts.push('reversed order');
+  return parts.join(' · ');
 }
 
 export default function ComparisonView({
@@ -67,20 +79,39 @@ export default function ComparisonView({
         <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(generator.value.response || '')}}/>
         <GeneratedFiles runId={generator.run_id} files={generator.value.output_files} scope={`${run.run_id}:${generator.run_id}`}/>
       </details>}
+      {generator.status === 'completed' && generator.value?.text && <details className="comparison-result comparison-output">
+        <summary>{modelLabel(models, generator.model)} Output</summary>
+        <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(draftMarkdown(generator.value.text))}}/>
+      </details>}
       <AgentProgress workflowId={generator.run_id}/>
     </article>)}</div>
     {judges.length > 0 && <div className="comparison-judges">
       <h4>Judges</h4>
       {judges.map(judge => {
-        const verdict = verdictFor(judge, generators, models);
+        const calls = judge.calls || [];
         return <article className="comparison-judge" key={judge.run_id}>
           <header><strong>{judgeLabel(judge)}</strong><span className={`comparison-status status-${judge.status}`}>{STATUS[judge.status] || judge.status}</span></header>
           {judge.error && <p className="comparison-error" role="alert">{judge.error}</p>}
           {judge.partial && <p className="comparison-detail">Some judge calls did not complete.</p>}
-          {verdict && <div className="comparison-verdict">
-            <p><strong>{verdict.preference}</strong>{verdict.result.difference_tier ? ` · ${String(verdict.result.difference_tier).replaceAll('_', ' ')}` : ''}{verdict.call.scope !== 'combined' ? ` · ${verdict.call.scope} scope` : ''}</p>
-            {verdict.result.explanation && <p>{verdict.result.explanation}</p>}
-            {!!(verdict.result.remaining_issues || []).length && <ul>{verdict.result.remaining_issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
+          {!!calls.length && <div className="comparison-calls" aria-label="Judge calls">
+            <h5>Judge calls</h5>
+            {calls.map((call, index) => {
+              const verdict = verdictFor(call, generators, models);
+              const detail = callDetail(call);
+              return <section className="comparison-call" key={call.call_id || `${call.scope}-${index}`}>
+                <header>
+                  <strong>{call.scope === 'combined' ? 'Combined' : call.scope === 'output' ? 'Output' : 'Response'}{call.reverse ? ' (reversed)' : ''}</strong>
+                  <span className={`comparison-status status-${call.state}`}>{STATUS[call.state] || call.state}</span>
+                </header>
+                {detail && <p className="comparison-detail">{detail}</p>}
+                {verdict && <div className="comparison-verdict">
+                  <p><strong>{verdict.preference}</strong>{verdict.result.difference_tier ? ` · ${String(verdict.result.difference_tier).replaceAll('_', ' ')}` : ''}{call.scope !== 'combined' ? ` · ${call.scope} scope` : ''}</p>
+                  {verdict.result.explanation && <p>{verdict.result.explanation}</p>}
+                  {!!(verdict.result.remaining_issues || []).length && <ul>{verdict.result.remaining_issues.map((issue, issueIndex) => <li key={issueIndex}>{issue}</li>)}</ul>}
+                </div>}
+                {call.error && <p className="comparison-error" role="alert">{call.error}{call.failure_type ? ` (${String(call.failure_type).replaceAll('_', ' ')})` : ''}</p>}
+              </section>;
+            })}
           </div>}
           {!!(judge.order_disagreement || []).length && <p className="comparison-error">Order disagreement: {judge.order_disagreement.join(', ')}</p>}
           {judge.response_output_disagreement && <p className="comparison-error">Response and output scopes disagree.</p>}

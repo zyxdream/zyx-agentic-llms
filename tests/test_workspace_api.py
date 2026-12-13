@@ -96,6 +96,20 @@ def test_original_source_ranges_are_bounded_and_owned(client,monkeypatch):
     assert client.get(url).status_code==404
 
 
+def test_temporary_progress_error_is_logged_and_identified(client, caplog):
+ from sqlalchemy.exc import OperationalError
+ @workspace_runs.guarded
+ def failing():
+  raise OperationalError('SELECT 1', {}, Exception('database is locked'))
+ with caplog.at_level('ERROR'):
+  payload, status = failing()
+ assert status == 503
+ assert payload['code'] == 'progress_unavailable'
+ assert 'temporarily unavailable' in payload['msg']
+ assert 'Workspace request progress failed' in caplog.text
+ assert 'database is locked' in caplog.text
+
+
 def test_removed_word_addin_routes_are_absent():
  from backend.app import create_app
  app=create_app({'TESTING':True,'SQLALCHEMY_DATABASE_URI':'sqlite:///:memory:'})

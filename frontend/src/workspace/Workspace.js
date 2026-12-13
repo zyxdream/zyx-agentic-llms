@@ -16,6 +16,7 @@ import {useProjectNavigation} from './useProjectNavigation';
 import {workspaceApi as api, readChoice, rememberChoice} from './workspaceApi';
 const terminal = v => ['completed', 'failed', 'cancelled'].includes(v?.status);
 const RUN_POLL_MS = 3000;
+const temporaryProgressError = e => e?.response?.status === 503;
 export default function Workspace({
   onSignOut
 }) {
@@ -57,6 +58,19 @@ export default function Workspace({
   const markdown = content?.document?.markdown ?? (content?.document?.sections || []).map(s => `## ${s.section_name}\n\n${s.section_content}`).join('\n\n');
   dirtyRef.current = editing && editor !== markdown;
   const fail = useCallback(e => setError(e?.response?.data?.msg || e.message || 'The request could not be completed.'), []);
+  const progressFailure = useRef('');
+  const noteProgressFailure = useCallback(e => {
+    if (!temporaryProgressError(e)) { fail(e); return; }
+    const message = e?.response?.data?.msg || 'Request progress is temporarily unavailable. Retry in a moment.';
+    progressFailure.current = message;
+    setError(message);
+  }, [fail]);
+  const clearRecoveredProgressError = useCallback(() => {
+    const message = progressFailure.current;
+    if (!message) return;
+    progressFailure.current = '';
+    setError(current => current === message ? '' : current);
+  }, []);
   const beforeNavigate = useCallback((proceed, cancel) => {
     if (!dirtyRef.current) { proceed(); return false; }
     setDiscard({proceed, cancel});
@@ -207,7 +221,7 @@ export default function Workspace({
           // Run polling owns active progress; do not start a second conversation poller.
         } catch (e) {
           if (alive) {
-            fail(e);
+            noteProgressFailure(e);
             timer = setTimeout(reload, 5000);
           }
         }
@@ -218,7 +232,7 @@ export default function Workspace({
       alive = false;
       clearTimeout(timer);
     };
-  }, [project, chat, fail]);
+  }, [project, chat, fail, noteProgressFailure]);
   const runId = run?.run_id,
     runState = run?.status,
     comparisonRun = !!run?.comparison;
@@ -236,6 +250,7 @@ export default function Workspace({
           ? await api('get', `comparisons/${runId}`)
           : await api('get', `runs/${runId}${revision.current ? `?revision=${revision.current}` : ''}`);
         if (!alive) return;
+        clearRecoveredProgressError();
         if (!comparisonRun && next.unchanged) {
           timer = setTimeout(poll, RUN_POLL_MS);
           return;
@@ -256,7 +271,7 @@ export default function Workspace({
         }
       } catch (e) {
         if (alive) {
-          fail(e);
+          noteProgressFailure(e);
           timer = setTimeout(poll, 5000);
         }
       }
@@ -266,7 +281,7 @@ export default function Workspace({
       alive = false;
       clearTimeout(timer);
     };
-  }, [runId, runState, comparisonRun, chat, fail]);
+  }, [runId, runState, comparisonRun, chat, fail, noteProgressFailure, clearRecoveredProgressError]);
   const active = run && !terminal(run);
   async function submit(e) {
     e.preventDefault();

@@ -412,6 +412,37 @@ test('polls the comparison endpoint instead of the single-run endpoint', async (
   }
 });
 
+test('clears a recovered temporary progress error after a successful poll', async () => {
+  jest.useFakeTimers();
+  try {
+    const normal = axios.getMockImplementation();
+    let polls = 0;
+    axios.mockImplementation(async request => {
+      if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+      if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: comparison()}};
+      if (request.url.includes('/comparisons/wf_compare')) {
+        polls += 1;
+        if (polls === 1) throw {response: {status: 503, data: {
+          code: 'progress_unavailable',
+          msg: 'Request progress is temporarily unavailable. Retry in a moment.'
+        }}};
+        return {data: comparison()};
+      }
+      return normal(request);
+    });
+    render(<Workspace />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { jest.advanceTimersByTime(1200); });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Request progress is temporarily unavailable. Retry in a moment.')).toBeInTheDocument();
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText('Request progress is temporarily unavailable. Retry in a moment.')).not.toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test('renders completed comparison results and the combined judge verdict', async () => {
   const normal = axios.getMockImplementation();
   const finished = comparison({
