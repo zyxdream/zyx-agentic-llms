@@ -180,6 +180,50 @@ test('a late conversation-list response cannot restore a deleted project',async(
   await expect(page.getByRole('button',{name:'Chat C',exact:true})).toHaveCount(0);
 });
 
+test('browser Back and Forward move between conversations and update the URL',async({page})=>{
+  await start(page);
+  await page.getByRole('button',{name:'Chat B',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Chat B',exact:true})).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/b');
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'Chat A',exact:true})).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/a');
+  await page.goForward();
+  await expect(page.getByRole('heading',{name:'Chat B',exact:true})).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/b');
+});
+
+test('browser Back with unsaved output restores the URL and keeps editing',async({page})=>{
+  await start(page);
+  await page.getByRole('button',{name:'Chat B',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Chat B',exact:true})).toBeVisible();
+  await showPanel(page,'output');
+  await page.getByRole('button',{name:'Edit Markdown',exact:true}).click();
+  await page.getByLabel('Output Markdown',{exact:true}).fill('# Unsaved in B');
+  await page.goBack();
+  await expect(page.getByRole('button',{name:'Keep editing',exact:true})).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/b');
+  await expect(page.getByRole('heading',{name:'Chat B',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Keep editing',exact:true}).click();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/b');
+  await expect(page.getByLabel('Output Markdown',{exact:true})).toHaveValue('# Unsaved in B');
+});
+
+test('browser Back with unsaved output applies the previous conversation on discard',async({page})=>{
+  await start(page);
+  await page.getByRole('button',{name:'Chat B',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Chat B',exact:true})).toBeVisible();
+  await showPanel(page,'output');
+  await page.getByRole('button',{name:'Edit Markdown',exact:true}).click();
+  await page.getByLabel('Output Markdown',{exact:true}).fill('# Discard this B draft');
+  await page.goBack();
+  await expect(page.getByRole('button',{name:'Discard changes',exact:true})).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/b');
+  await page.getByRole('button',{name:'Discard changes',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Chat A',exact:true})).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/projects/1/conversations/a');
+});
+
 test('document edits survive panel closing and tab changes; navigation requires confirmation',async({page})=>{
   await start(page);await showPanel(page,'output');
   await page.getByRole('button',{name:'Edit Markdown',exact:true}).click();

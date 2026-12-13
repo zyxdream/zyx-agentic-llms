@@ -57,8 +57,10 @@ export default function Workspace({
   const markdown = content?.document?.markdown ?? (content?.document?.sections || []).map(s => `## ${s.section_name}\n\n${s.section_content}`).join('\n\n');
   dirtyRef.current = editing && editor !== markdown;
   const fail = useCallback(e => setError(e?.response?.data?.msg || e.message || 'The request could not be completed.'), []);
-  const beforeNavigate = useCallback(proceed => {
-    if (dirtyRef.current) setDiscard(() => proceed); else proceed();
+  const beforeNavigate = useCallback((proceed, cancel) => {
+    if (!dirtyRef.current) { proceed(); return false; }
+    setDiscard({proceed, cancel});
+    return true;
   }, []);
   const nav = useProjectNavigation({beforeNavigate, onError:fail});
   const {project,chat} = nav;
@@ -433,6 +435,8 @@ export default function Workspace({
   const projectDocuments = preparation.documents.filter(doc => doc.scope === 'matter');
   const selectedProject = nav.projects.find(p => String(p.id) === project);
   const title = nav.lists[project]?.find(c => c.id === chat)?.name || content?.name || selectedProject?.name || 'Workspace';
+  const keepEditing = () => { const cancel = discard?.cancel; setDiscard(null); cancel?.(); };
+  const discardChanges = () => { const proceed = discard?.proceed; dirtyRef.current = false; setEditing(false); setDiscard(null); proceed?.(); };
   return <div style={{'--sidebar-width':`${layout.sidebar}px`,'--inspector-width':`${layout.right}px`}} className={`workspace-shell ${layout.expanded ? 'sidebar-expanded' : 'sidebar-collapsed'} ${panelOpen ? 'with-inspector' : ''}`}>
     <ProjectSidebar navigation={nav} beforeNavigate={beforeNavigate} onSignOut={() => beforeNavigate(onSignOut)} expanded={layout.expanded} onToggle={toggleSidebar}/>
     {layout.expanded && <PanelDivider side="left" value={layout.sidebar} onResize={value => layout.resize('left',value)}/>}
@@ -454,6 +458,6 @@ export default function Workspace({
       {!snapshot.markdown && <p className="muted">This prompt did not publish a document.</p>}
       <div className="dialog-actions"><button data-autofocus onClick={() => setSnapshot(null)}>Close</button><button onClick={() => {setSnapshot(null); showPanel('output');}}>Current output</button></div>
     </Modal>}
-    {discard && <Modal title="Unsaved document changes" onClose={() => setDiscard(null)}><p>Your document has unsaved changes. Discard them before leaving this conversation?</p><div className="dialog-actions"><button data-autofocus onClick={() => setDiscard(null)}>Keep editing</button><button className="danger-button" onClick={() => {const proceed=discard;dirtyRef.current=false;setEditing(false);setDiscard(null);proceed();}}>Discard changes</button></div></Modal>}
+    {discard && <Modal title="Unsaved document changes" onClose={keepEditing}><p>Your document has unsaved changes. Discard them before leaving this conversation?</p><div className="dialog-actions"><button data-autofocus onClick={keepEditing}>Keep editing</button><button className="danger-button" onClick={discardChanges}>Discard changes</button></div></Modal>}
   </div>;
 }

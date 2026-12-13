@@ -126,3 +126,79 @@ test('a successful selection clears the notice', async () => {
   act(() => result.current.clearNotice());
   expect(result.current.notice).toBe('');
 });
+
+test('selecting a conversation pushes exactly one history entry', async () => {
+  const {result} = mount();
+  await waitFor(() => expect(result.current.chat).toBe('a'));
+  const before = window.history.length;
+  act(() => result.current.selectChat('1', 'b'));
+  await waitFor(() => expect(result.current.chat).toBe('b'));
+  expect(window.location.pathname).toBe('/projects/1/conversations/b');
+  expect(window.history.length).toBe(before + 1);
+});
+
+test('selecting a project pushes only the final conversation path', async () => {
+  const {result} = mount();
+  await waitFor(() => expect(result.current.chat).toBe('a'));
+  const before = window.history.length;
+  await act(async () => { await result.current.selectProject('2'); });
+  await waitFor(() => expect(result.current.chat).toBe('c'));
+  expect(result.current.project).toBe('2');
+  expect(window.location.pathname).toBe('/projects/2/conversations/c');
+  expect(window.history.length).toBe(before + 1);
+});
+
+test('popstate applies the conversation in the URL', async () => {
+  const {result} = mount();
+  await waitFor(() => expect(result.current.chat).toBe('a'));
+  act(() => {
+    window.history.replaceState({}, '', '/projects/1/conversations/b');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitFor(() => expect(result.current.chat).toBe('b'));
+  expect(window.location.pathname).toBe('/projects/1/conversations/b');
+});
+
+test('popstate to a project-only URL selects its first conversation with replaceState', async () => {
+  const {result} = mount();
+  await waitFor(() => expect(result.current.chat).toBe('a'));
+  const before = window.history.length;
+  act(() => {
+    window.history.replaceState({}, '', '/projects/1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitFor(() => expect(window.location.pathname).toBe('/projects/1/conversations/a'));
+  expect(result.current.chat).toBe('a');
+  expect(window.history.length).toBe(before);
+});
+
+test('popstate to an invalid conversation falls back and shows a notice', async () => {
+  const {result} = mount();
+  await waitFor(() => expect(result.current.chat).toBe('a'));
+  act(() => {
+    window.history.replaceState({}, '', '/projects/1/conversations/missing');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitFor(() => expect(result.current.notice).toBe('That conversation is no longer available.'));
+  expect(result.current.chat).toBe('a');
+  expect(window.location.pathname).toBe('/projects/1/conversations/a');
+});
+
+test('a dirty guard blocks popstate, restores the URL, and applies the route on discard', async () => {
+  let pending = null;
+  const gate = (proceed, cancel) => { pending = {proceed, cancel}; return true; };
+  const {result} = renderHook(() => useProjectNavigation({beforeNavigate: gate, onError: jest.fn()}));
+  await waitFor(() => expect(result.current.chat).toBe('a'));
+  act(() => {
+    window.history.replaceState({}, '', '/projects/1/conversations/b');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitFor(() => expect(pending).not.toBeNull());
+  expect(window.location.pathname).toBe('/projects/1/conversations/a');
+  expect(result.current.chat).toBe('a');
+  act(() => pending.cancel());
+  expect(window.location.pathname).toBe('/projects/1/conversations/a');
+  await act(async () => { await pending.proceed(); });
+  await waitFor(() => expect(result.current.chat).toBe('b'));
+  expect(window.location.pathname).toBe('/projects/1/conversations/b');
+});
