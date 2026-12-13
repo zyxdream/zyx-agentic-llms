@@ -10,6 +10,7 @@ const {
   showPanel,
   selectProject,
   send,
+  workspacePath,
   expect
 } = require('./backend.cjs');
 let backend;
@@ -537,7 +538,7 @@ test('late conversation metadata cannot undo a project switch', async ({
   page
 }) => {
   const h = hold(q => q.path === 'conversations/a');
-  await page.goto('/');
+  await page.goto(workspacePath('/'));
   await h.entered;
   await selectProject(page,'Project Two');
   await expect(page.getByRole('heading', {
@@ -564,11 +565,13 @@ test('two tabs preserve independent project and conversation selections on reloa
     name: 'Chat C',
     exact: true
   })).toBeVisible();
+  expect(new URL(second.url()).pathname).toBe(workspacePath('/projects/2/conversations/c'));
   await page.reload();
   await expect(page.getByRole('heading', {
     name: 'Chat A',
     exact: true
   })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(workspacePath('/projects/1/conversations/a'));
   await expect(page.getByRole('button',{name:'Open project Project One',exact:true})).toHaveAttribute('aria-current','true');
 });
 test('13 staggered uploads retain all source cards and readiness after reload', async ({

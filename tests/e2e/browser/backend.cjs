@@ -2,6 +2,8 @@ const {
   expect
 } = require('../../../frontend/node_modules/@playwright/test');
 const clone = v => JSON.parse(JSON.stringify(v));
+const BASE_PATH = (process.env.WORKSPACE_BASE_PATH || '/').replace(/\/+$/, '');
+const workspacePath = path => `${BASE_PATH}${path}`;
 const terminal = r => ['completed', 'cancelled', 'failed'].includes(r.status);
 const policy = {
   max_files: 5,
@@ -474,22 +476,26 @@ class Backend {
     return this.requests.filter(r => r.path === path && (!method || r.method === method)).length;
   }
 }
-async function open(page, backend, chat = 'a', {panel = 'attachments'} = {}) {
+async function open(page, backend, chat = 'a', {panel = 'attachments', legacy = false} = {}) {
+  const project = chat === 'c' ? '2' : '1';
+  const route = `${BASE_PATH}/projects/${project}/conversations/${chat}`;
   await page.addInitScript(({
-    chat, panel
+    chat, panel, legacy, project
   }) => {
     if (!sessionStorage.getItem('replay-seeded')) {
-      sessionStorage.setItem('workspace.project', chat === 'c' ? '2' : '1');
-      sessionStorage.setItem('workspace.conversation', chat);
-      localStorage.setItem('workspace.project', chat === 'c' ? '2' : '1');
-      localStorage.setItem('workspace.conversation', chat);
+      if (legacy) {
+        sessionStorage.setItem('workspace.project', project);
+        sessionStorage.setItem('workspace.conversation', chat);
+        localStorage.setItem('workspace.project', project);
+        localStorage.setItem('workspace.conversation', chat);
+      }
       if (panel) sessionStorage.setItem(`workspace.panel:${chat}`, JSON.stringify({open:true,tab:panel}));
       sessionStorage.setItem('replay-seeded', '1');
     }
   }, {
-    chat, panel
+    chat, panel, legacy, project
   });
-  await page.goto('/');
+  await page.goto(legacy ? `${BASE_PATH}/` : route);
   await expect(page.getByRole('heading', {
     name: backend.chats[chat].name,
     exact: true
@@ -542,5 +548,6 @@ module.exports = {
   showPanel,
   selectProject,
   send,
+  workspacePath,
   expect
 };

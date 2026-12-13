@@ -1,6 +1,9 @@
 const {
   defineConfig
 } = require('@playwright/test');
+const configuredBase = process.env.WORKSPACE_BASE_PATH || '/';
+const basePath = configuredBase === '/' ? '/' : `/${configuredBase.replace(/^\/+|\/+$/g, '')}/`;
+const baseURL = `http://127.0.0.1:39240${basePath}`;
 module.exports = defineConfig({
   testDir: '../tests/e2e/browser',
   testMatch: '*.spec.cjs',
@@ -20,14 +23,14 @@ module.exports = defineConfig({
   }]],
   outputDir: '../artifacts/workspace-replay/browser-output',
   use: {
-    baseURL: 'http://127.0.0.1:39240',
+    baseURL,
     headless: true,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure'
   },
   webServer: {
     command: 'node scripts/workspace-replay-server.cjs',
-    url: 'http://127.0.0.1:39240',
+    url: baseURL,
     reuseExistingServer: false,
     timeout: 60000
   }
