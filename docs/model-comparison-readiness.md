@@ -6,20 +6,18 @@ an OpenAI GPT-6.1 judge. Its 522,837 locally estimated input tokens fit the save
 comparison providers or browser recovery cases. Private live evidence remains
 under ignored `artifacts/comparison-s1-20261213-080915/`.
 
+## Completed recovery fix
+
+1. **Restore completed comparisons when reopening a conversation.** Resolved in
+   this change. `GET /api/workspace/conversations/<id>` now returns a
+   `comparisons` list of saved comparison summaries, newest first, independently
+   of canonical chat history. When no run is active, the conversation view loads
+   the newest completed comparison's detail and renders it again. Comparison
+   results remain unpublished and unadopted; SQL stays the record.
+
 ## Fix before broader browser testing
 
-1. **Restore completed comparisons when reopening a conversation.**
-   Current: `backend/workspace/routes.py` excludes comparison runs from canonical
-   history, and the conversation response returns only `active_run`.
-   `frontend/src/workspace/Workspace.js` restores only that active run. After a
-   completed comparison releases its active slot, reloading or navigating away
-   loses the displayed comparison, while SQL retains its results. Expected:
-   completed comparisons remain discoverable independently of canonical chat
-   publication or adoption. Expose saved comparisons separately and restore them
-   in the UI. This finding follows the code paths and saved S1 terminal state;
-   the terminal reload case was not exercised in the paid S1 browser run.
-
-2. **Show the selected Output and every judge call.**
+1. **Show the selected Output and every judge call.**
    Current: `frontend/src/workspace/ComparisonView.js` shows generator responses
    and files, but not the selected final Output. `verdictFor` selects just one
    successful judge call. Other successful scopes/reversed calls and individual
@@ -28,7 +26,7 @@ under ignored `artifacts/comparison-s1-20261213-080915/`.
    saved verdict/failure, including disagreements. Add those views before using
    browser results to evaluate split comparisons, reversed comparisons or quality.
 
-3. **Report temporary progress failures accurately and clear recovered errors.**
+2. **Report temporary progress failures accurately and clear recovered errors.**
    Current: S1's comparison-status request returned 503 once while both
    generators continued. `backend/workspace_runs.py:guarded` catches
    `OperationalError`, suppresses the underlying exception and suggests database
@@ -75,13 +73,13 @@ context. Do not silently truncate unique evidence or change the selected judge.
 
 ## Verification of the current implementation
 
-- Full offline backend: 1,497 passed, 20 skipped.
-- Final focused comparison/provider checks: 143 passed.
-- Frontend: 138 passed across 14 suites; production build passed.
+- Full offline backend: 1,500 passed, 20 skipped.
+- Focused comparison/generator/judge checks: 125 passed.
+- Frontend: 163 passed across 16 suites; production build passed.
 - Whitespace checks passed.
 - Paid S1: both generators and the OpenAI judge completed; selected responses and
   Outputs were unchanged, uploaded full text appeared once, all material
   references resolved, and the earlier completed DeepSeek result was preserved.
 
-These fixes are proposed follow-up work. The current commit records the existing
-implementation and these limitations; it does not implement the fixes above.
+The remaining fixes are proposed follow-up work. The comparison-reload fix above
+is implemented; the other limitations remain open.

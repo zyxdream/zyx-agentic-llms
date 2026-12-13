@@ -39,6 +39,20 @@ def comparison_for(row):
     return db.session.get(WorkspaceRun, value.get('comparison_id')) if value.get('kind') in ('generator', 'judge') else row
 
 
+def summaries(rows, limit=20):
+    """Compact saved-comparison records, newest first, for conversation reload."""
+    values = []
+    for row in rows:
+        if not is_comparison(row):
+            continue
+        value = details(row)
+        values.append({'run_id': row.id, 'status': row.status, 'phase': row.phase,
+                       'models': value.get('models', []), 'created_at': row.created_at.isoformat()})
+        if len(values) == limit:
+            break
+    return values
+
+
 def lock_comparison(row):
     # A write lock also serializes completion/cancellation on SQLite, where
     # SELECT FOR UPDATE alone would not protect the aggregate state.

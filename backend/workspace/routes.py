@@ -132,8 +132,10 @@ def conversation(conversation_id):
             'created_at':run.created_at.isoformat(), 'metadata':{'prompt_attachments':original.get('promptAttachments',[]), 'output_files':result.get('output_files',[])}})
     history=sorted(history+overlays,key=lambda t:(t['created_at'],t['id']))
     active=next((r for r in saved_runs if r.active_chat_thread_id==value.id),None)
+    from backend.workspace import comparisons
     result={**conversation_view(value),'document_id':document.public_id,'document':state['draft'],
-        'document_version':document.draft_version,'history':history,'active_run':runs.status(active) if active else None}
+        'document_version':document.draft_version,'history':history,'active_run':runs.status(active) if active else None,
+        'comparisons':comparisons.summaries(list(reversed(saved_runs)))}
     db.session.commit()
     return result
 

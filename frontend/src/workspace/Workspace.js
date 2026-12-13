@@ -193,6 +193,17 @@ export default function Workspace({
           setContent(v);
           setRun(v.active_run);
           setError('');
+          // A completed comparison releases the active slot, so reload it from
+          // its saved record rather than from canonical chat history.
+          const saved = !v.active_run && (v.comparisons || []).find(item => item.status === 'completed');
+          if (saved) {
+            try {
+              const restored = await api('get', `comparisons/${saved.run_id}`);
+              if (alive && restored?.comparison) setRun(restored);
+            } catch (e) {
+              // Keep the conversation usable when saved comparison details are unavailable.
+            }
+          }
           // Run polling owns active progress; do not start a second conversation poller.
         } catch (e) {
           if (alive) {

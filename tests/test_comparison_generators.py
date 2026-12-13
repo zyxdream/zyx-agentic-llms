@@ -92,6 +92,23 @@ def test_atomic_admission_replay_and_single_model_exclusion(comparison):
     assert view['active_run']['comparison'] is True
 
 
+def test_completed_comparison_survives_conversation_reload(comparison, monkeypatch):
+    c = comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'A answer')
+    finish(b, monkeypatch, 'B answer')
+    view = c.client.get(c.url).json
+    assert view['active_run'] is None and view['history'] == []
+    db.session.expire_all()
+    row = db.session.get(WorkspaceRun, c.row.id)
+    assert view['comparisons'] == [{
+        'run_id': row.id, 'status': 'completed', 'phase': row.phase,
+        'models': ['openai-sol', 'deepseek-flash'],
+        'created_at': row.created_at.isoformat()}]
+    detail = c.client.get(f'/api/workspace/comparisons/{row.id}').json
+    assert detail['successful'] is True and len(detail['generators']) == 2
+
+
 def test_same_saved_start_and_independent_full_draft_loops(comparison, monkeypatch):
     c = comparison
     original = workspace_store.load(c.row.chat_thread_id)['draft']

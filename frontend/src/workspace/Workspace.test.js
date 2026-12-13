@@ -446,6 +446,33 @@ test('renders completed comparison results and the combined judge verdict', asyn
   expect(screen.getByText(/very similar/)).toBeInTheDocument();
 });
 
+test('restores a completed comparison after reopening the conversation', async () => {
+  const normal = axios.getMockImplementation();
+  const finished = comparison({
+    status: 'completed', phase: 'finalize', ready: true, successful: true, generators_completed: true,
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'Saved A summary.', output_files: []}},
+      {run_id: 'wf_gen_b', model: snapshots['deepseek-flash'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'Saved B summary.', output_files: []}}
+    ],
+    judges: []
+  });
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
+      comparisons: [{run_id: 'wf_compare', status: 'completed', phase: 'finalize',
+        models: ['openai-sol', 'deepseek-flash'], created_at: '2026-12-13T08:00:00'}]}};
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: finished};
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByText('Saved A summary.')).toBeInTheDocument();
+  expect(screen.getByText('Saved B summary.')).toBeInTheDocument();
+  expect(axios.mock.calls.map(call => call[0])
+    .some(call => call.method === 'get' && call.url.endsWith('/comparisons/wf_compare'))).toBe(true);
+});
+
 test('opens a read-only Output snapshot from an earlier turn', async () => {
   const history = [{
     id: 't1', run_id: 'wf_s1', query: 'Review the motion',
