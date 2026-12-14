@@ -227,6 +227,11 @@ def render(row, captured, uploads, materials):
             origin = 'tool_observation_not_independent_evidence'
             if tool == 'read_authority':
                 origin = 'external_original_passage'
+            elif tool == 'read_sources' and isinstance(value, dict) and value.get('error'):
+                # Preserve the actual failure without dereferencing denied material.
+                result.append({'tool': tool, 'call_id': item.get('call_id'),
+                               'origin': 'failed_tool_observation', 'observation': copy.deepcopy(value)})
+                continue
             elif tool == 'read_sources' and isinstance(value, dict):
                 origin = _read_origin(row, value, arguments, uploads)
             elif tool == 'python_run':

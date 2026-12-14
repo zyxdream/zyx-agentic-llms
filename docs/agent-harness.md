@@ -141,6 +141,14 @@ records a discarded decision without changing Output or history. Generated files
 on the adopted turn remain owned by the generator run, recorded as
 `output_run_id` in turn metadata.
 
+Later tasks can list and read saved research, sources and generated files from
+every earlier adopted generator in the same conversation, with existing ownership
+and accepted-document-version checks. Choosing S2 does not remove access to the
+chosen S1 work during S3. A new comparison freezes these allowed earlier runs in
+`prior_run_ids` at admission. Unchosen results, discarded comparisons and the
+other generator in the current comparison remain inaccessible; later adoption
+does not expand an already admitted comparison's access.
+
 Judge input is frozen before provider calls. New comparisons save
 `_comparison.judge_input_version=3` at admission. Their generators capture the
 actual provider request only when a decision proposes `complete_task`, including
@@ -154,6 +162,10 @@ do not enable capture.
 Version 3 judges receive the user request, accepted uploaded documents once,
 each generator's captured last prompt, final response, selected Output and selected
 generated files. No separate collection of every step's sources is appended.
+Failed source reads retain the captured request and original error as failed tool
+observations. Judge preparation does not retrieve their requested material or
+treat the error as source evidence. Successful reads still undergo ownership
+and access validation before their origin is classified.
 The captured prompt may contain earlier tool history, but is not guaranteed to
 contain all earlier material. Instructions require the judge to disclose when a
 specific missing source could affect its preference, distinguish unverified claims
@@ -201,8 +213,15 @@ comparison splits into response and Output comparisons without truncating the
 inputs. Each oversized pair fails independently with its reason and size/limit;
 successful pairs remain available. A provider-reported context overflow uses
 the same split path. With no new Output or generated files, only responses are
-compared. A call using at least 80% of its allowance receives a second call with
-the entire A/B sections reversed, only after its first verdict succeeds. All
+compared. Newly admitted judge runs save `_comparison.reverse_policy=close_results`.
+After a successful first verdict, `very_similar` or `tie` triggers one additional
+call with the entire A/B sections reversed. `insufficient_evidence` and
+`identical` take precedence and never trigger reversal. A preference with moderate
+or significant differences does not trigger reversal, regardless of input size.
+Saved judge runs without this policy retain their original 80%-of-allowance rule;
+completed comparisons are not reopened. The reversed call uses the same frozen
+evidence without the first verdict. This tests order sensitivity, not correctness
+or numerical confidence. All
 calls for one judge execute sequentially. Failed first calls wait for explicit
 Retry before reversal. Saved mappings normalize choices back to generator IDs;
 order disagreements and response/Output disagreements are exposed without an

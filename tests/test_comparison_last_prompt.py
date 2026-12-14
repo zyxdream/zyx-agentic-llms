@@ -108,6 +108,41 @@ def test_source_passages_summaries_program_results_and_unknown_reads_keep_origin
     assert 'unclassified_read_material_not_independent_evidence' in json.dumps(materials.records)
 
 
+@pytest.mark.parametrize('read_case', ['denied', 'missing', 'malformed'])
+def test_failed_reads_reach_judge_unchanged_without_material_lookup(comparison, monkeypatch, read_case):
+    arguments = ('[]' if read_case == 'malformed' else json.dumps({'artifact_id': read_case}))
+    failure = {'error': True, 'message': 'Research artifact is unavailable to this generator.'}
+    prompt = {'input': [
+        {'type': 'function_call', 'name': 'read_sources', 'call_id': 'failed-read', 'arguments': arguments},
+        {'type': 'function_call_output', 'call_id': 'failed-read', 'output': json.dumps(failure)}]}
+    captured_results(comparison, [prompt, prompt])
+    monkeypatch.setattr(last, '_read_origin', lambda *args: pytest.fail('Dereferenced a failed read'))
+    evidence = inputs.build(comparison.row)
+    materials = {item['material_id']: item for item in evidence['shared_materials']}
+    for result in evidence['results']:
+        expanded = expand(result['last_prompt'], materials)
+        serialized = json.dumps(expanded)
+        assert 'failed_tool_observation' in serialized
+        assert failure['message'] in serialized
+        request_value = expanded['input'][0]
+        assert request_value.get('content', request_value)['arguments'] == arguments
+        assert expanded['input'][1]['observation'] == failure
+
+
+def test_successful_read_of_competing_material_still_blocks_judge_preparation(comparison):
+    prompt = {'input': [
+        {'type': 'function_call', 'name': 'read_sources', 'call_id': 'read',
+         'arguments': json.dumps({'artifact_id': 'denied-success'})},
+        {'type': 'function_call_output', 'call_id': 'read',
+         'output': json.dumps({'artifact_id': 'denied-success', 'text': 'Must not leak'})}]}
+    rows = captured_results(comparison, [prompt, {'input': []}])
+    step, artifacts = save(rows[1], 1, 'read_sources', artifacts=[('authority_source', {'role': 'passage'})])
+    artifacts[0].id = 'denied-success'
+    db.session.commit()
+    with pytest.raises(ValueError, match='outside this generator context'):
+        inputs.build(comparison.row)
+
+
 def test_exact_reuse_preserves_origins_versions_and_different_passages():
     materials = last.Materials()
     text = 'The same text must retain its different origin and version. ' * 20

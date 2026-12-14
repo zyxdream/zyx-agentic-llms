@@ -78,7 +78,7 @@ def drain(judge, limit=20):
     pytest.fail('Judge did not reach a terminal status within its finite saved calls')
 
 
-def fake_provider(monkeypatch, *, size=None, result=None, failure=None):
+def fake_provider(monkeypatch, *, size=None, result=None, failure=None, close=False):
     prepared, invoked = [], []
 
     def prepare(evidence, selection, scope='combined', reverse=False):
@@ -100,7 +100,8 @@ def fake_provider(monkeypatch, *, size=None, result=None, failure=None):
         invoked.append(record)
         if failure:
             failure(record)
-        return result(record) if result else {'choice': 'tie', 'difference_tier': 'very_similar',
+        return result(record) if result else {'choice': 'tie' if close else 'A',
+            'difference_tier': 'very_similar' if close else 'moderately_different',
             'explanation': 'Both answers cover the request.', 'remaining_issues': []}
 
     monkeypatch.setattr(comparison_judge, 'prepare', prepare)
@@ -134,6 +135,7 @@ def test_judge_admission_is_idempotent_and_freezes_the_selection(judged):
     judges = comparison_judges.judges(c.row)
     assert len(judges) == 1 and judges[0].status == 'pending'
     assert judges[0].active_chat_thread_id is None
+    assert json.loads(judges[0].data_json)['_comparison']['reverse_policy'] == 'close_results'
     assert len(status(c)['judges']) == 1
     before = WorkspaceRun.query.count()
     assert c.client.post(c.url + '/comparisons', json=c.data).status_code == 202
@@ -224,7 +226,8 @@ def test_completed_judgment_freezes_input_and_does_not_publish(judged, monkeypat
     assert c.row.active_chat_thread_id is None
 
 
-def test_last_prompt_comparison_end_to_end_with_real_assembly_and_provider_boundary(judged, monkeypatch):
+@pytest.mark.parametrize('difference,call_count', [('moderately_different', 1), ('very_similar', 2)])
+def test_last_prompt_comparison_end_to_end_with_real_assembly_and_provider_boundary(judged, monkeypatch, difference, call_count):
     from backend.ai.providers import subq_decisions
     from backend.workspace import comparison_judge_input
     c = judged
@@ -234,7 +237,7 @@ def test_last_prompt_comparison_end_to_end_with_real_assembly_and_provider_bound
     def decide(state, questions, **kwargs):
         requests.append(state)
         return {'answers': {'choice': {'type': 'choice', 'choice': 'A'},
-                            'difference_tier': {'type': 'choice', 'choice': 'moderately_different'}}}
+                            'difference_tier': {'type': 'choice', 'choice': difference}}}
     monkeypatch.setattr(subq_decisions, 'decide', decide)
     generators = finish_generators(c, monkeypatch, with_output=True)
     before = [row.result_json for row in generators]
@@ -243,11 +246,18 @@ def test_last_prompt_comparison_end_to_end_with_real_assembly_and_provider_bound
     assert judge.status == 'completed', judge.error_message
     assert status(c)['successful']
     assert judge_view(c, judge)['results'][0]['preferred_generator_run_id'] == generators[0].id
-    assert len(requests) == 1 and 'could affect your preference' in requests[0]
+    assert len(requests) == call_count and 'could affect your preference' in requests[0]
     call = judge_view(c, judge)['calls'][0]
     assert sum(call['input_token_breakdown'].values()) == call['tokens']
     assert 'Answer 0' in requests[0] and 'Answer 1' in requests[0]
     frozen = json.loads(AgentArtifact.query.filter_by(run_id=judge.id, kind='judge_input').one().content_json)
+    for reverse, request in zip((False, True), requests):
+        state, mapping = comparison_judge._state(frozen, 'combined', reverse)
+        assert request == comparison_judge.LAST_PROMPT_INSTRUCTIONS + '\n\n' + state
+        expected = list(reversed(generators)) if reverse else generators
+        assert mapping == {'A': expected[0].id, 'B': expected[1].id}
+    if call_count == 2:
+        assert judge_view(c, judge)['order_disagreement'] == ['combined']
     assert frozen['format_version'] == 3 and frozen['shared_materials']
     assert all(item['last_prompt'] for item in frozen['results'])
     assert AgentArtifact.query.filter_by(kind='completion_prompt').count() == 2
@@ -262,6 +272,10 @@ def test_legacy_failed_judge_retry_keeps_exact_request_and_input(judged, monkeyp
     data = json.loads(c.row.data_json)
     data['_comparison'].pop('judge_input_version')
     c.row.data_json = json.dumps(data)
+    judge = comparison_judges.judges(c.row)[0]
+    data = json.loads(judge.data_json)
+    data['_comparison'].pop('reverse_policy')
+    judge.data_json = json.dumps(data)
     db.session.commit()
     requests = []
     def decide(state, questions, **kwargs):
@@ -290,7 +304,7 @@ def test_legacy_failed_judge_retry_keeps_exact_request_and_input(judged, monkeyp
 
 def test_duplicate_refresh_and_task_delivery_do_not_duplicate_judging(judged, monkeypatch):
     c = judged
-    provider = fake_provider(monkeypatch)
+    provider = fake_provider(monkeypatch, close=True)
     finish_generators(c, monkeypatch)
     judge = comparison_judges.judges(c.row)[0]
     task_id = judge.expected_task_id
@@ -303,7 +317,10 @@ def test_duplicate_refresh_and_task_delivery_do_not_duplicate_judging(judged, mo
     assert advance(judge, task_id=task_id) == {'stale': True}
     assert len(provider.invoked) == invoked
     drain(judge)
-    assert len(provider.invoked) == 1
+    assert len(provider.invoked) == 2
+    assert len(comparison_judges.calls(judge)) == 2
+    assert advance(judge, task_id=task_id) == {'stale': True}
+    assert len(provider.invoked) == 2
 
 
 def test_concurrent_duplicate_judge_delivery_calls_provider_once(judged, monkeypatch):
@@ -367,7 +384,7 @@ def test_reconciliation_dispatches_judge_work_to_the_judge_task(judged, monkeypa
 
 
 def test_old_failure_callback_cannot_fail_the_next_or_retried_judge_call(judged, monkeypatch):
-    provider = fake_provider(monkeypatch, size=lambda scope, reverse: 800)
+    provider = fake_provider(monkeypatch, close=True)
     finish_generators(judged, monkeypatch)
     judge = comparison_judges.judges(judged.row)[0]
     original_task = judge.expected_task_id
@@ -388,7 +405,7 @@ def test_old_failure_callback_cannot_fail_the_next_or_retried_judge_call(judged,
 def test_lost_judge_lease_preserves_earlier_verdict_and_retries_only_unfinished_work(judged, monkeypatch):
     from datetime import timedelta
     from backend.workspace.execution import claim_workflow, stop_owned_workflow
-    provider = fake_provider(monkeypatch, size=lambda scope, reverse: 800)
+    provider = fake_provider(monkeypatch, close=True)
     finish_generators(judged, monkeypatch)
     judge = comparison_judges.judges(judged.row)[0]
     advance(judge)
@@ -414,14 +431,63 @@ def test_lost_judge_lease_preserves_earlier_verdict_and_retries_only_unfinished_
     assert (saved.id, saved.result_json, saved.arguments_json) == saved_identity
 
 
-def test_near_budget_call_reverses_order_and_normalizes_the_winner(judged, monkeypatch):
+@pytest.mark.parametrize('choice,difference,expected', [
+    ('A', 'identical', False), ('B', 'identical', False), ('tie', 'identical', False),
+    ('insufficient_evidence', 'identical', False),
+    ('A', 'very_similar', True), ('B', 'very_similar', True), ('tie', 'very_similar', True),
+    ('insufficient_evidence', 'very_similar', False),
+    ('A', 'moderately_different', False), ('B', 'moderately_different', False),
+    ('tie', 'moderately_different', True), ('insufficient_evidence', 'moderately_different', False),
+    ('A', 'significantly_different', False), ('B', 'significantly_different', False),
+    ('tie', 'significantly_different', True), ('insufficient_evidence', 'significantly_different', False),
+])
+@pytest.mark.parametrize('tokens', [100, 950])
+def test_close_result_trigger_ignores_input_size_and_never_repeats_reversal(choice, difference, expected, tokens):
+    row = SimpleNamespace(data_json=json.dumps({'_comparison': {'reverse_policy': 'close_results'}}))
+    args = {'reverse': False, 'prepared': {'tokens': tokens, 'budget': 1000}}
+    result = {'choice': choice, 'difference_tier': difference}
+    assert comparison_judges._should_reverse(row, args, result) is expected
+    assert not comparison_judges._should_reverse(row, {**args, 'reverse': True}, result)
+
+
+@pytest.mark.parametrize('tokens,expected_calls', [(100, 1), (800, 2)])
+def test_saved_judge_without_policy_keeps_original_threshold(judged, monkeypatch, tokens, expected_calls):
+    provider = fake_provider(monkeypatch, size=lambda scope, reverse: tokens)
+    judge = comparison_judges.judges(judged.row)[0]
+    data = json.loads(judge.data_json)
+    data['_comparison'].pop('reverse_policy')
+    judge.data_json = json.dumps(data)
+    db.session.commit()
+    finish_generators(judged, monkeypatch)
+    drain(judge)
+    assert judge.status == 'completed' and len(provider.invoked) == expected_calls
+    assert 'reverse_policy' not in json.loads(judge.data_json)['_comparison']
+
+
+def test_large_clear_preference_finishes_without_reversal_or_reopening(judged, monkeypatch):
+    provider = fake_provider(monkeypatch, size=lambda scope, reverse: 950)
+    finish_generators(judged, monkeypatch)
+    judge = comparison_judges.judges(judged.row)[0]
+    drain(judge)
+    saved = [(step.id, step.arguments_json, step.result_json) for step in comparison_judges.calls(judge)]
+    assert judge.status == 'completed' and len(provider.invoked) == 1
+    chosen = comparisons.generators(judged.row)[0]
+    assert judged.client.post(f'/api/workspace/comparisons/{judged.row.id}/select',
+                              json={'generator_run_id': chosen.id}).status_code == 200
+    assert judged.client.post(judged.url + '/comparisons', json=judged.data).status_code == 202
+    comparisons.refresh(judged.row)
+    assert [(step.id, step.arguments_json, step.result_json) for step in comparison_judges.calls(judge)] == saved
+    assert len(provider.invoked) == 1
+
+
+def test_close_call_reverses_order_and_normalizes_the_winner(judged, monkeypatch):
     c = judged
     ids = [row.id for row in comparisons.generators(c.row)]
     def result(record):
         choice = next(key for key, uid in record['prepared']['mapping'].items() if uid == ids[0])
-        return {'choice': choice, 'difference_tier': 'moderately_different',
+        return {'choice': choice, 'difference_tier': 'very_similar',
                 'explanation': 'The first generator is more complete.', 'remaining_issues': []}
-    provider = fake_provider(monkeypatch, size=lambda scope, reverse: 800, result=result)
+    provider = fake_provider(monkeypatch, result=result)
     finish_generators(c, monkeypatch)
     judge = comparison_judges.judges(c.row)[0]
     drain(judge)
@@ -435,7 +501,7 @@ def test_near_budget_call_reverses_order_and_normalizes_the_winner(judged, monke
 
 def test_reversed_winners_are_reported_as_order_disagreement(judged, monkeypatch):
     provider = fake_provider(monkeypatch, size=lambda scope, reverse: 900, result=lambda record: {
-        'choice': 'A', 'difference_tier': 'moderately_different', 'explanation': 'Prefer the first presentation.',
+        'choice': 'A', 'difference_tier': 'very_similar', 'explanation': 'Prefer the first presentation.',
         'remaining_issues': []})
     finish_generators(judged, monkeypatch)
     judge = comparison_judges.judges(judged.row)[0]
@@ -452,6 +518,62 @@ def test_combined_preflight_overflow_splits_without_sending_oversized_input(judg
     assert judge.status == 'completed'
     assert {(x['scope'], x['reverse']) for x in provider.invoked} == {('response', False), ('output', False)}
     assert all(x['prepared']['tokens'] <= x['prepared']['budget'] for x in provider.invoked)
+
+
+def test_split_scopes_reverse_independently_and_execute_sequentially(judged, monkeypatch):
+    provider = fake_provider(monkeypatch,
+        size=lambda scope, reverse: 1200 if scope == 'combined' else 100,
+        result=lambda record: {'choice': 'A',
+            'difference_tier': 'very_similar' if record['scope'] == 'response' else 'moderately_different',
+            'explanation': 'Scope-specific comparison.', 'remaining_issues': []})
+    finish_generators(judged, monkeypatch, with_output=True)
+    judge = comparison_judges.judges(judged.row)[0]
+    advance(judge)
+    assert [(item['scope'], item['reverse']) for item in provider.invoked] == [('response', False)]
+    assert judge.status == 'running'
+    drain(judge)
+    assert [(item['scope'], item['reverse']) for item in provider.invoked] == [
+        ('response', False), ('output', False), ('response', True)]
+    assert judge.status == 'completed'
+
+
+def test_reversed_failure_retry_preserves_first_verdict_and_frozen_request(judged, monkeypatch):
+    fail = [True]
+    def failure(record):
+        if record['reverse'] and fail[0]:
+            raise ValueError('Offline reversed-call failure')
+    provider = fake_provider(monkeypatch, close=True, failure=failure)
+    generators = finish_generators(judged, monkeypatch)
+    results = [row.result_json for row in generators]
+    judge = comparison_judges.judges(judged.row)[0]
+    drain(judge)
+    first, reverse = comparison_judges.calls(judge)
+    saved = (first.id, first.arguments_json, first.result_json)
+    reverse_request = reverse.arguments_json
+    assert judge.status == 'failed' and judge_view(judged, judge)['partial']
+    fail[0] = False
+    response = judged.client.post(f'/api/workspace/comparisons/{judged.row.id}/judges/{judge.id}/retry')
+    assert response.status_code == 200, response.json
+    drain(judge)
+    assert judge.status == 'completed' and len(comparison_judges.calls(judge)) == 2
+    assert [item['reverse'] for item in provider.invoked] == [False, True, True]
+    assert (first.id, first.arguments_json, first.result_json) == saved
+    assert reverse.arguments_json == reverse_request
+    assert [row.result_json for row in generators] == results
+
+
+def test_cancellation_before_reversal_preserves_first_verdict(judged, monkeypatch):
+    provider = fake_provider(monkeypatch, close=True)
+    finish_generators(judged, monkeypatch)
+    judge = comparison_judges.judges(judged.row)[0]
+    advance(judge)
+    first = comparison_judges.calls(judge)[0]
+    saved = first.result_json
+    task_id = judge.expected_task_id
+    response = judged.client.post(f'/api/workspace/comparisons/{judged.row.id}/cancel')
+    assert response.status_code == 200, response.json
+    assert advance(judge, task_id=task_id) == {'stale': True}
+    assert first.result_json == saved and len(provider.invoked) == 1
 
 
 def test_provider_reported_combined_overflow_also_splits(judged, monkeypatch):
@@ -569,7 +691,7 @@ def test_failed_first_order_does_not_launch_reverse_and_retry_keeps_successful_j
     def failure(record):
         if record['selection']['key'] == 'subq-snap' and fail_snap[0]:
             raise ValueError('Offline judge failure')
-    provider = fake_provider(monkeypatch, size=lambda scope, reverse: 900, failure=failure)
+    provider = fake_provider(monkeypatch, close=True, failure=failure)
     finish_generators(c, monkeypatch)
     snap, other = comparison_judges.judges(c.row)
     drain(snap)
@@ -620,7 +742,7 @@ def test_partial_retry_preserves_successful_scope_and_generator_outputs(judged, 
 def test_authorization_changes_stop_pending_judge_calls(judged, monkeypatch, changed):
     from backend.models import User
     from backend.util import document_preparation
-    provider = fake_provider(monkeypatch, size=lambda scope, reverse: 800)
+    provider = fake_provider(monkeypatch, close=True)
     finish_generators(judged, monkeypatch)
     judge = comparison_judges.judges(judged.row)[0]
     advance(judge)

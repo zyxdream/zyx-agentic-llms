@@ -43,7 +43,8 @@ def add_runs(comparison):
                 ('query', 'document_snapshot', 'conversation_id', 'chat_thread_id', 'draft_document_id')
                 if key in accepted}
         data.update(user_id=comparison.user_id, judge_selection=selection,
-                    _comparison={'kind': 'judge', 'comparison_id': comparison.id})
+                    _comparison={'kind': 'judge', 'comparison_id': comparison.id,
+                                 'reverse_policy': 'close_results'})
         db.session.add(WorkspaceRun(id=uid, user_id=comparison.user_id,
             chat_thread_id=comparison.chat_thread_id, active_chat_thread_id=None,
             draft_document_id=comparison.draft_document_id,
@@ -190,6 +191,19 @@ def _continue(row):
     return {'continued': True} if pending else {row.status: True}
 
 
+def _should_reverse(row, args, result):
+    if args['reverse']:
+        return False
+    policy = json.loads(row.data_json)['_comparison'].get('reverse_policy')
+    if policy == 'close_results':
+        if result['choice'] == 'insufficient_evidence' or result['difference_tier'] == 'identical':
+            return False
+        return result['choice'] == 'tie' or result['difference_tier'] == 'very_similar'
+    # Preserve the admitted behavior of saved judge runs without the new policy.
+    prepared = args['prepared']
+    return prepared['tokens'] >= .8 * prepared['budget']
+
+
 @shared_task(**TASK_OPTIONS)
 def advance(self, judge_id):
     token = claim_workflow(judge_id, task_id=self.request.id)
@@ -238,8 +252,7 @@ def advance(self, judge_id):
                 except (KeyError, TypeError, ValueError):
                     _error(step, 'The judge returned an invalid answer. Retry this comparison.')
                 else:
-                    prepared = args['prepared']
-                    if not args['reverse'] and prepared['tokens'] >= .8 * prepared['budget']:
+                    if _should_reverse(row, args, result):
                         _add_call(row, evidence, args['scope'], reverse=True)
             return _continue(row)
     except service.WorkflowStopped:

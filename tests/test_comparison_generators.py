@@ -309,6 +309,67 @@ def test_completed_generator_files_and_research_are_not_readable_by_peer(compari
     assert a.id in comparisons.visible_run_ids(a)
 
 
+def test_chosen_s1_and_s2_research_are_readable_in_s3_and_normal_tasks(comparison, monkeypatch):
+    from backend.domains.legal import authority_research
+    c = comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'S1 A')
+    finish(b, monkeypatch, 'S1 B')
+    step = tasks.steps(a).first()
+    records = [AgentArtifact(id='chosen-s1-' + kind, run_id=a.id, step_id=step.id,
+        kind=kind, content_json=json.dumps({'sources': [], 'authorities': []}),
+        created_at=service.now()) for kind in ('authority_research', 'authority_source')]
+    db.session.add_all(records); db.session.commit()
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                         json={'generator_run_id': a.id}).status_code == 200
+
+    def next_comparison(uid):
+        response = c.client.post(c.url + '/comparisons', json={**c.data, 'run_id': uid})
+        assert response.status_code == 202, response.json
+        row = db.session.get(WorkspaceRun, response.json['run_id'])
+        return row, start(SimpleNamespace(row=row))
+
+    second, (d, e) = next_comparison('wf_second')
+    finish(d, monkeypatch, 'S2 A')
+    finish(e, monkeypatch, 'S2 B')
+    assert c.client.post(f'/api/workspace/comparisons/{second.id}/select',
+                         json={'generator_run_id': e.id}).status_code == 200
+    third, (f, g) = next_comparison('wf_third')
+    for reader in (f, g):
+        assert {a.id, e.id} <= set(comparisons.details(reader)['prior_run_ids'])
+        assert {a.id, e.id} <= set(comparisons.visible_run_ids(reader))
+        assert all(comparisons.can_read_run(reader, chosen) for chosen in (a, e))
+        assert all(not comparisons.can_read_run(reader, blocked) for blocked in (b, d, second, c.row))
+        ops = SimpleNamespace(row=reader)
+        for record in records:
+            assert authority_research.resolve_artifact(ops, record.id) == json.loads(record.content_json)
+        assert 'chosen-s1-authority_research' in json.dumps(authority_research.catalogue(reader))
+        with monkeypatch.context() as patch:
+            patch.setattr(authority_research, 'validate_snapshot',
+                          lambda *args: (_ for _ in ()).throw(ValueError('Changed document version')))
+            with pytest.raises(ValueError, match='Changed document version'):
+                authority_research.resolve_artifact(ops, records[0].id)
+    assert not comparisons.can_read_run(f, g)
+    # A later adoption cannot expand an earlier generator's saved context.
+    assert not comparisons.can_read_run(b, a)
+    assert e.id not in comparisons.visible_run_ids(d)
+    finish(f, monkeypatch)
+    finish(g, monkeypatch)
+    assert c.client.post(f'/api/workspace/comparisons/{third.id}/discard').status_code == 200
+    normal = c.client.post(c.url + '/runs', json={'run_id': 'wf_normal_chosen', 'query': 'Continue normally'})
+    assert normal.status_code == 202, normal.json
+    reader = db.session.get(WorkspaceRun, normal.json['run_id'])
+    assert {a.id, e.id} <= set(comparisons.visible_run_ids(reader))
+    assert all(not comparisons.can_read_run(reader, blocked) for blocked in (b, d, f, g))
+    assert not comparisons.can_read_run(SimpleNamespace(
+        user_id=reader.user_id, chat_thread_id=reader.chat_thread_id + 1), a)
+    assert not comparisons.can_read_run(SimpleNamespace(
+        user_id=reader.user_id + 1, chat_thread_id=reader.chat_thread_id), a)
+    monkeypatch.setattr(workspace_state, '_enqueue_brief_update', lambda *args, **kwargs: None)
+    finish(reader, monkeypatch, 'Normal continuation')
+    assert ConversationTurn.query.filter_by(chat_thread_id=reader.chat_thread_id).count() == 3
+
+
 def test_independent_questions_reload_and_resume(comparison, monkeypatch):
     c = comparison
     a, b = start(c)

@@ -230,14 +230,38 @@ def generators(row):
     return [db.session.get(WorkspaceRun, uid) for uid in value['run_ids']]
 
 
+def _adopted_run_ids(row, rows):
+    """Results chosen before this request, never its competing generators."""
+    by_id = {other.id: other for other in rows}
+    adopted = set()
+    for parent in rows:
+        value = details(parent)
+        chosen = value.get('selection') or {}
+        if value.get('kind') != 'comparison' or chosen.get('kind') != 'adopted':
+            continue
+        try:
+            selected_at = datetime.fromisoformat(chosen['selected_at'])
+            if selected_at.tzinfo is not None:
+                selected_at = selected_at.astimezone(timezone.utc).replace(tzinfo=None)
+        except (KeyError, TypeError, ValueError):
+            continue
+        other = by_id.get(chosen.get('generator_run_id'))
+        if (selected_at <= row.created_at and other is not None and other.status == 'completed'
+                and other.id in value.get('run_ids', []) and is_generator(other)
+                and details(other).get('comparison_id') == parent.id):
+            adopted.add(other.id)
+    return adopted
+
+
 def visible_run_ids(row):
-    """Keep unadopted comparison work out of every other run's source lists."""
+    """Include chosen earlier work; exclude unchosen and competing results."""
     value = details(row)
     allowed = set(value.get('prior_run_ids', [])) if value else None
-    rows = WorkspaceRun.query.with_entities(WorkspaceRun.id, WorkspaceRun.data_json).filter_by(
+    rows = WorkspaceRun.query.with_entities(WorkspaceRun.id, WorkspaceRun.data_json, WorkspaceRun.status).filter_by(
         user_id=row.user_id, chat_thread_id=row.chat_thread_id).all()
+    adopted = _adopted_run_ids(row, rows)
     return [other.id for other in rows if other.id == row.id or
-            (not details(other) and (allowed is None or other.id in allowed))]
+            ((not details(other) or other.id in adopted) and (allowed is None or other.id in allowed))]
 
 
 def can_read_run(row, other):
@@ -245,10 +269,14 @@ def can_read_run(row, other):
         return False
     if other.id == row.id:
         return True
-    if details(other):
-        return False
     value = details(row)
-    return not value or other.id in value.get('prior_run_ids', [])
+    if value and other.id not in value.get('prior_run_ids', []):
+        return False
+    if not details(other):
+        return True
+    rows = WorkspaceRun.query.with_entities(WorkspaceRun.id, WorkspaceRun.data_json, WorkspaceRun.status).filter_by(
+        user_id=row.user_id, chat_thread_id=row.chat_thread_id).all()
+    return other.id in _adopted_run_ids(row, rows)
 
 
 def validate_generator(row):
