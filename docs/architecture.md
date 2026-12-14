@@ -82,9 +82,11 @@ from other runs' document/research lists. Single-model requests retain their
 existing admission, agent loop and publication behavior. Optional judge runs
 start only after both generators complete and keep source origins explicit.
 Their saved calls support size-driven splitting and sequential A/B reversal,
-without publishing or choosing an overall winner automatically. User adoption
-and comparison frontend controls are not implemented yet. See the backend API
-and recovery behavior in [the agent harness](agent-harness.md#independent-generator-runs-and-judges-backend-only).
+without publishing or choosing an overall winner automatically. Each model's
+Output opens read-only in the right panel. A finished comparison blocks new
+prompts and Output edits until the user adopts one result (immutable, with
+response-only adoption when no draft exists) or discards it. See the backend API
+and recovery behavior in [the agent harness](agent-harness.md#independent-generator-runs-and-judges).
 
 Source preparations have their own independent checkpointed workers and queue. Those continuations are ingestion infrastructure, not the removed version-0 agent pipeline.
 

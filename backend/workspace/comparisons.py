@@ -41,16 +41,179 @@ def comparison_for(row):
 
 def summaries(rows, limit=20):
     """Compact saved-comparison records, newest first, for conversation reload."""
+    by_id = {row.id: row for row in rows}
     values = []
     for row in rows:
         if not is_comparison(row):
             continue
         value = details(row)
-        values.append({'run_id': row.id, 'status': row.status, 'phase': row.phase,
-                       'models': value.get('models', []), 'created_at': row.created_at.isoformat()})
+        run_ids = value.get('run_ids', [])
+        decision_required = (row.status in ('completed', 'failed') and len(run_ids) == 2
+            and all(by_id.get(uid) is not None and by_id[uid].status == 'completed' for uid in run_ids)
+            and not value.get('selection'))
+        entry = {'run_id': row.id, 'status': row.status, 'phase': row.phase,
+                 'models': value.get('models', []), 'created_at': row.created_at.isoformat(),
+                 'selection': value.get('selection'), 'decision_required': decision_required}
+        values.append(entry)
         if len(values) == limit:
             break
     return values
+
+
+def pending_from_rows(rows):
+    by_id = {row.id: row for row in rows}
+    for row in reversed(rows):
+        if not is_comparison(row) or row.status not in ('completed', 'failed'):
+            continue
+        value = details(row)
+        run_ids = value.get('run_ids', [])
+        if (len(run_ids) == 2 and all(by_id.get(uid) is not None and by_id[uid].status == 'completed'
+                                      for uid in run_ids) and not value.get('selection')):
+            return row
+    return None
+
+
+def pending_for_chat(chat_thread_id):
+    """Return the newest finished comparison still waiting for a user decision."""
+    rows = WorkspaceRun.query.filter_by(chat_thread_id=chat_thread_id).order_by(
+        WorkspaceRun.created_at, WorkspaceRun.id).all()
+    return pending_from_rows(rows)
+
+
+def decision_required(row):
+    return ({'code': 'comparison_decision_required', 'comparison_id': row.id,
+             'msg': 'Choose a final Output or discard this comparison first.'}, 409)
+
+
+class DecisionConflict(RuntimeError):
+    def __init__(self, message, *, code='comparison_decision_conflict', **extra):
+        super().__init__(message)
+        self.payload = {'code': code, 'msg': message, **extra}
+        self.status = 409
+
+
+def generators_completed(row):
+    runs = generators(row)
+    return len(runs) == 2 and all(run is not None and run.status == 'completed' for run in runs)
+
+
+def select(row, generator_id, user_id):
+    """Adopt one completed generator result as the conversation's final Output."""
+    from backend.util import workspace_store
+    from backend.models import AgentArtifact
+
+    def conflict(message, **kwargs):
+        raise DecisionConflict(message, **kwargs)
+
+    lock_comparison(row)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.user_id != user_id:
+        raise service.WorkflowNotFound('Comparison not found')
+    value = details(row)
+    generator_id = str(generator_id or '')
+    chosen = value.get('selection')
+    if chosen:
+        if chosen.get('kind') == 'adopted' and chosen.get('generator_run_id') == generator_id:
+            return row
+        conflict('This comparison already has a final decision.')
+    if row.status not in ('completed', 'failed'):
+        conflict('Wait for the comparison and judges to finish.')
+    if not generators_completed(row):
+        conflict('Both models must finish before you choose a final Output.')
+    if generator_id not in value.get('run_ids', []):
+        conflict('Choose one of this comparison’s models.')
+    generator = db.session.get(WorkspaceRun, generator_id)
+    if (generator is None or generator.user_id != user_id
+            or generator.chat_thread_id != row.chat_thread_id or generator.status != 'completed'):
+        conflict('The selected model result is not available.')
+    if WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first() is not None:
+        conflict('Wait for the active request to finish.')
+    result = json.loads(generator.result_json or '{}')
+    response = result.get('response')
+    if not isinstance(response, str) or not response.strip():
+        conflict('The selected model has no saved response.')
+    candidate_id = result.get('candidate_id')
+    draft = result.get('text')
+    if candidate_id:
+        saved = AgentArtifact.query.filter_by(id=candidate_id, run_id=generator.id, kind='draft').first()
+        if saved is None:
+            conflict('The selected model draft is not available.')
+        candidate = json.loads(saved.content_json or '{}')
+        draft = candidate.get('draft') or draft
+        from backend.util.document_drafts import is_markdown_draft
+        if isinstance(draft, dict) and is_markdown_draft(draft) and draft.get('revision_id') != saved.id:
+            conflict('The selected model draft is no longer valid.')
+        if not isinstance(draft, dict) or not draft:
+            conflict('The selected model draft is empty.')
+    else:
+        draft = None
+
+    service.lock_publication_chat(row.chat_thread_id)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    value = details(row)
+    chosen = value.get('selection')
+    if chosen:
+        if chosen.get('kind') == 'adopted' and chosen.get('generator_run_id') == generator_id:
+            return row
+        conflict('This comparison already has a final decision.')
+    try:
+        document = service.validate_document_target(row)
+    except service.WorkflowStopped as exc:
+        conflict(str(exc))
+    if row.base_draft_version is not None and document.draft_version != row.base_draft_version:
+        conflict('Output changed while the comparison was running. Discard this comparison and rerun.',
+                 code='comparison_output_changed', document_version=document.draft_version)
+    data = json.loads(row.data_json)
+    query = data.get('query') if isinstance(data.get('query'), str) else ''
+    meta = {'run_id': row.id, 'adopted_comparison_id': row.id,
+            'adopted_generator_run_id': generator.id, 'output_run_id': generator.id,
+            'candidate_id': candidate_id, 'output_files': result.get('output_files', []),
+            'comparison_models': value.get('models', []),
+            'document_scope': json.loads(generator.data_json).get('document_snapshot')}
+    draft_version = document.draft_version
+    if candidate_id:
+        state = workspace_store.load(row.chat_thread_id)
+        prior = copy.deepcopy(state.get('draft', {}))
+        try:
+            draft_version = workspace_store.update_document(
+                row.chat_thread_id, document.id, draft, expected_version=document.draft_version,
+                draft_before=prior, source='comparison', candidate_id=candidate_id)
+        except workspace_store.WorkspaceConflict as exc:
+            conflict('Output changed while the comparison was running. Discard this comparison and rerun.',
+                     code='comparison_output_changed', document_version=exc.current_version)
+        meta['draft_version'] = draft_version
+    turn = workspace_store.append_turn(row.chat_thread_id, query, response, meta=meta, workflow_id=row.id)
+    data = json.loads(row.data_json)
+    data['_comparison']['selection'] = {
+        'kind': 'adopted', 'generator_run_id': generator.id,
+        'selected_at': service.now().isoformat(), 'draft_version': draft_version,
+        'turn_id': turn.id, 'output_run_id': generator.id}
+    row.data_json = service.encode(data)
+    db.session.commit()
+    return row
+
+
+def discard(row, user_id):
+    """Dismiss a finished comparison without changing Output or canonical history."""
+    lock_comparison(row)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.user_id != user_id:
+        raise service.WorkflowNotFound('Comparison not found')
+    value = details(row)
+    chosen = value.get('selection')
+    if chosen:
+        if chosen.get('kind') == 'discarded':
+            return row
+        raise DecisionConflict('This comparison already has a final Output.')
+    if row.status not in ('completed', 'failed'):
+        raise DecisionConflict('Wait for the comparison and judges to finish.')
+    if not generators_completed(row):
+        raise DecisionConflict('Only a finished comparison can be discarded.')
+    data = json.loads(row.data_json)
+    data['_comparison']['selection'] = {'kind': 'discarded', 'selected_at': service.now().isoformat()}
+    row.data_json = service.encode(data)
+    db.session.commit()
+    return row
 
 
 def lock_comparison(row):
@@ -333,6 +496,7 @@ def status(row):
     return {'run_id': row.id, 'comparison': True, 'status': row.status, 'phase': row.phase,
             'ready': row.status not in service.ACTIVE,
             'successful': row.status == 'completed',
+            'selection': details(row).get('selection'),
             'generators_completed': all(g.status == 'completed' for g in generators(row)),
             'generators': [service.status(g) for g in generators(row)],
             'judges': [comparison_judges.status(j) for j in comparison_judges.judges(row)]}

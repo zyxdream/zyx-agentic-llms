@@ -99,14 +99,143 @@ def test_completed_comparison_survives_conversation_reload(comparison, monkeypat
     finish(b, monkeypatch, 'B answer')
     view = c.client.get(c.url).json
     assert view['active_run'] is None and view['history'] == []
+    assert view['pending_comparison_id'] == c.row.id
     db.session.expire_all()
     row = db.session.get(WorkspaceRun, c.row.id)
     assert view['comparisons'] == [{
         'run_id': row.id, 'status': 'completed', 'phase': row.phase,
         'models': ['openai-sol', 'deepseek-flash'],
-        'created_at': row.created_at.isoformat()}]
+        'created_at': row.created_at.isoformat(),
+        'selection': None, 'decision_required': True}]
     detail = c.client.get(f'/api/workspace/comparisons/{row.id}').json
     assert detail['successful'] is True and len(detail['generators']) == 2
+    assert detail['selection'] is None
+
+
+def give_draft(row, markdown='# Chosen draft'):
+    step = AgentStep.query.filter_by(run_id=row.id).first()
+    artifact = AgentArtifact(
+        id='cand-' + row.id, run_id=row.id, step_id=step.id, kind='draft',
+        content_json=service.encode({'draft': {
+            'title': 'Chosen', 'format_version': 2, 'source_format': 'markdown',
+            'markdown': markdown, 'revision_id': 'cand-' + row.id}}),
+        created_at=service.now())
+    db.session.add(artifact)
+    result = json.loads(row.result_json)
+    result['candidate_id'] = artifact.id
+    result['text'] = json.loads(artifact.content_json)['draft']
+    row.result_json = service.encode(result)
+    db.session.commit()
+
+
+def test_select_adopts_draft_blocks_submissions_and_is_immutable(comparison, monkeypatch):
+    c = comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'A answer')
+    finish(b, monkeypatch, 'B answer')
+    give_draft(a)
+    blocked = c.client.post(c.url + '/runs', json={'query': 'Next', 'run_id': 'wf_blocked'})
+    assert blocked.status_code == 409
+    assert blocked.json == {'code': 'comparison_decision_required', 'comparison_id': c.row.id,
+                            'msg': 'Choose a final Output or discard this comparison first.'}
+    assert c.client.post(c.url + '/comparisons', json={**c.data, 'run_id': 'wf_blocked_cmp'}).status_code == 409
+    view = c.client.get(c.url).json
+    document_url = '/api/workspace/documents/' + view['document_id']
+    assert c.client.patch(document_url, json={
+        'draft': view['document'], 'expected_version': view['document_version']}).status_code == 409
+    selected = c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                             json={'generator_run_id': a.id})
+    assert selected.status_code == 200, selected.json
+    assert selected.json['selection']['kind'] == 'adopted'
+    assert selected.json['selection']['generator_run_id'] == a.id
+    assert selected.json['selection']['draft_version'] == view['document_version'] + 1
+    restored = c.client.get(c.url).json
+    assert restored['pending_comparison_id'] is None
+    assert restored['document']['markdown'] == '# Chosen draft'
+    assert restored['document_version'] == view['document_version'] + 1
+    assert len(restored['history']) == 1 and restored['history'][0]['response'] == 'A answer'
+    meta = restored['history'][0]['metadata']
+    assert meta['adopted_generator_run_id'] == a.id and meta['output_run_id'] == a.id
+    assert meta['draft_version'] == restored['document_version']
+    again = c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                          json={'generator_run_id': a.id})
+    assert again.status_code == 200
+    assert len(c.client.get(c.url).json['history']) == 1
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                         json={'generator_run_id': b.id}).status_code == 409
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/discard').status_code == 409
+    assert c.client.post(c.url + '/runs', json={'query': 'Next', 'run_id': 'wf_after'}).status_code == 202
+
+
+def test_select_response_only_and_discard_leave_output_unchanged(comparison, monkeypatch):
+    c = comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'Only response')
+    finish(b, monkeypatch, 'B response')
+    before = c.client.get(c.url).json
+    selected = c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                             json={'generator_run_id': a.id})
+    assert selected.status_code == 200, selected.json
+    assert selected.json['selection']['draft_version'] == before['document_version']
+    restored = c.client.get(c.url).json
+    assert restored['document_version'] == before['document_version']
+    assert restored['document'] == before['document']
+    assert len(restored['history']) == 1 and restored['history'][0]['response'] == 'Only response'
+    assert restored['history'][0]['metadata']['candidate_id'] is None
+
+
+def test_discard_finishes_comparison_without_adoption(comparison, monkeypatch):
+    c = comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'A answer')
+    finish(b, monkeypatch, 'B answer')
+    before = c.client.get(c.url).json
+    discarded = c.client.post(f'/api/workspace/comparisons/{c.row.id}/discard')
+    assert discarded.status_code == 200
+    assert discarded.json['selection']['kind'] == 'discarded'
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/discard').status_code == 200
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                         json={'generator_run_id': a.id}).status_code == 409
+    restored = c.client.get(c.url).json
+    assert restored['pending_comparison_id'] is None
+    assert restored['history'] == []
+    assert restored['document_version'] == before['document_version']
+    assert restored['comparisons'][0]['selection']['kind'] == 'discarded'
+
+
+def test_output_changed_during_comparison_requires_discard(comparison, monkeypatch):
+    c = comparison
+    a, b = start(c)
+    view = c.client.get(c.url).json
+    document_url = '/api/workspace/documents/' + view['document_id']
+    changed = c.client.patch(document_url, json={
+        'draft': {**view['document'], 'markdown': '# Edited while running'},
+        'expected_version': view['document_version']})
+    assert changed.status_code == 200
+    finish(a, monkeypatch, 'A answer')
+    finish(b, monkeypatch, 'B answer')
+    give_draft(a)
+    conflict = c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                             json={'generator_run_id': a.id})
+    assert conflict.status_code == 409
+    assert conflict.json['code'] == 'comparison_output_changed'
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/discard').status_code == 200
+    assert c.client.get(c.url).json['document']['markdown'] == '# Edited while running'
+
+
+def test_failed_judge_comparison_with_both_generators_can_select(comparison, monkeypatch):
+    c = comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'A answer')
+    finish(b, monkeypatch, 'B answer')
+    row = db.session.get(WorkspaceRun, c.row.id)
+    row.status = 'failed'
+    db.session.commit()
+    assert c.client.get(c.url).json['pending_comparison_id'] == row.id
+    selected = c.client.post(f'/api/workspace/comparisons/{row.id}/select',
+                             json={'generator_run_id': b.id})
+    assert selected.status_code == 200, selected.json
+    assert selected.json['selection']['generator_run_id'] == b.id
 
 
 def test_same_saved_start_and_independent_full_draft_loops(comparison, monkeypatch):
@@ -365,6 +494,7 @@ def test_normal_model_runs_still_work_and_cannot_see_comparison_files(comparison
     a, b = start(c)
     finish(a, monkeypatch)
     finish(b, monkeypatch)
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/discard').status_code == 200
     response = c.client.post(c.url + '/runs', json={'run_id': 'wf_normal_after', 'query': 'Answer normally.',
         '_comparison': {'kind': 'generator', 'comparison_id': c.row.id},
         '_comparison_start': {'state': 'not a server snapshot'}})

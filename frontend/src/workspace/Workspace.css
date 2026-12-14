@@ -189,6 +189,17 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .comparison-status.status-failed, .comparison-status.status-cancelled { color:#8a3333; background:#fbecec; }
 .comparison-status.status-running, .comparison-status.status-awaiting_user_confirmation { color:var(--accent); background:var(--accent-light); }
 .comparison-detail { margin:6px 0 0; font-size:11px; color:var(--muted); }
+.comparison-decision { margin:0 0 12px; padding:11px 12px; border:1px solid var(--border); border-radius:11px; background:var(--canvas); }
+.comparison-decision h4 { margin:0; font-size:12px; }
+.comparison-choices { display:grid; gap:6px; margin:9px 0; }
+.comparison-choice { display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; }
+.comparison-choice span { font-weight:600; }
+.comparison-choice small { color:var(--muted); }
+.comparison-decision .dialog-actions { display:flex; gap:8px; margin-top:8px; }
+.comparison-final { margin:6px 0; font-size:11px; color:var(--accent); font-weight:600; }
+.comparison-card.comparison-selected { border-color:var(--accent); }
+.comparison-open-output { margin-top:8px; }
+.comparison-call .comparison-verdict { margin-top:6px; }
 .comparison-card .subtle-button { margin-top:8px; }
 .comparison-result { margin-top:8px; }
 .comparison-result summary { cursor:pointer; font-size:12px; }

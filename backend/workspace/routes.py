@@ -133,9 +133,11 @@ def conversation(conversation_id):
     history=sorted(history+overlays,key=lambda t:(t['created_at'],t['id']))
     active=next((r for r in saved_runs if r.active_chat_thread_id==value.id),None)
     from backend.workspace import comparisons
+    pending=comparisons.pending_from_rows(saved_runs)
     result={**conversation_view(value),'document_id':document.public_id,'document':state['draft'],
         'document_version':document.draft_version,'history':history,'active_run':runs.status(active) if active else None,
-        'comparisons':comparisons.summaries(list(reversed(saved_runs)))}
+        'comparisons':comparisons.summaries(list(reversed(saved_runs))),
+        'pending_comparison_id':pending.id if pending else None}
     db.session.commit()
     return result
 
@@ -144,6 +146,9 @@ def conversation(conversation_id):
 @guarded
 def submit(conversation_id):
     chat=owned_chat(conversation_id)
+    from backend.workspace import comparisons
+    pending=comparisons.pending_for_chat(chat.id)
+    if pending:return comparisons.decision_required(pending)
     data=dict(request.get_json(silent=True) or {})
     data['conversation_id']=data['chat_thread_id']=chat.public_id
     data['user_id']=current_user.id
@@ -166,6 +171,9 @@ def submit(conversation_id):
 def submit_comparison(conversation_id):
     from backend.workspace import comparisons
     chat = owned_chat(conversation_id)
+    pending = comparisons.pending_for_chat(chat.id)
+    if pending:
+        return comparisons.decision_required(pending)
     data = dict(request.get_json(silent=True) or {})
     data['conversation_id'] = data['chat_thread_id'] = chat.public_id
     data['document_snapshot'] = preparation.build_snapshot(current_user.id, chat.public_id, data)
@@ -246,6 +254,35 @@ def comparison_confirm(comparison_id, generator_id):
     else:
         answer_question(generator, decision)
     return runs.status(generator)
+
+
+@bp.post('/comparisons/<comparison_id>/select')
+@auth_required
+@guarded
+def comparison_select(comparison_id):
+    from backend.workspace import comparisons
+    row = owned_comparison(comparison_id)
+    data = request.get_json(silent=True) or {}
+    try:
+        row = comparisons.select(row, data.get('generator_run_id'), current_user.id)
+    except comparisons.DecisionConflict as exc:
+        db.session.rollback()
+        return exc.payload, exc.status
+    return comparisons.status(row)
+
+
+@bp.post('/comparisons/<comparison_id>/discard')
+@auth_required
+@guarded
+def comparison_discard(comparison_id):
+    from backend.workspace import comparisons
+    row = owned_comparison(comparison_id)
+    try:
+        row = comparisons.discard(row, current_user.id)
+    except comparisons.DecisionConflict as exc:
+        db.session.rollback()
+        return exc.payload, exc.status
+    return comparisons.status(row)
 
 
 @bp.get('/comparisons/<comparison_id>/generators/<generator_id>/output')
@@ -334,6 +371,9 @@ def turn_output(conversation_id, turn_id):
 def document(document_id):
     chat,value=owned_authored(document_id)
     if request.method=='PATCH':
+        from backend.workspace import comparisons
+        pending=comparisons.pending_for_chat(chat.id)
+        if pending:return comparisons.decision_required(pending)
         data=request.get_json(silent=True) or {}
         if type(data.get('expected_version')) is not int or not isinstance(data.get('draft'),dict):raise ValueError('Supply a document and its expected version')
         try:

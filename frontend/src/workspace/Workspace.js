@@ -14,6 +14,7 @@ import {Icon, Modal} from './WorkspaceUI';
 import {renderDocumentMarkdown} from './documentMarkdown';
 import {useProjectNavigation} from './useProjectNavigation';
 import {workspaceApi as api, readChoice, rememberChoice} from './workspaceApi';
+import {comparisonOutputTab, modelLabel} from './comparisonOutput';
 const terminal = v => ['completed', 'failed', 'cancelled'].includes(v?.status);
 const RUN_POLL_MS = 3000;
 const temporaryProgressError = e => e?.response?.status === 503;
@@ -44,6 +45,7 @@ export default function Workspace({
     [baseVersion, setBaseVersion] = useState(null),
     [format, setFormat] = useState('docx');
   const [discard, setDiscard] = useState(null);
+  const [selectionBusy, setSelectionBusy] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
     const saved = readChoice('workspace.sidebar');
     return saved ? saved === 'expanded' : !window.matchMedia?.('(max-width: 767px)').matches;
@@ -79,6 +81,16 @@ export default function Workspace({
   const nav = useProjectNavigation({beforeNavigate, onError:fail});
   const {project,chat} = nav;
   const panelKey = chat || `project:${project}`;
+  const comparisonOutputs = {}, comparisonLabels = {};
+  if (run?.comparison) {
+    for (const generator of run.generators || []) {
+      if (generator.status !== 'completed' || !generator.value) continue;
+      const id = comparisonOutputTab(run.run_id, generator.run_id);
+      comparisonOutputs[id] = {comparisonId: run.run_id, generator};
+      comparisonLabels[id] = `${modelLabel(models, generator.model)} Output`;
+    }
+  }
+  const panelLabel = tab => comparisonLabels[tab] || (tab === 'output' ? 'Output' : tab === 'attachments' ? 'Attachments' : 'Project documents');
   const panelWanted = panel.key === panelKey && panel.open;
   const layout = usePanelLayout(sidebarExpanded, panelWanted);
   const panelOpen = layout.visible;
@@ -87,12 +99,12 @@ export default function Workspace({
     const next = {key:panelKey,open:true,tab,tabs:[...new Set([...(panel.key === panelKey ? panel.tabs || [] : []),tab])]}; setPanel(next);
     rememberChoice(`workspace.panel:${panelKey}`,JSON.stringify(next));
     // The shared hook owns reconnect notices and guards them by upload scope.
-    if (tab !== 'output') preparation.refresh().catch(() => {});
+    if (!['output', ...Object.keys(comparisonOutputs)].includes(tab)) preparation.refresh().catch(() => {});
   };
   const closePanel = () => {
     const next = {...panel,key:panelKey,open:false};setPanel(next);
     rememberChoice(`workspace.panel:${panelKey}`,JSON.stringify(next));
-    requestAnimationFrame(() => document.querySelector(`.workspace-main [aria-label="${panel.tab === 'output' ? 'Output' : panel.tab === 'attachments' ? 'Attachments' : 'Project documents'}"]`)?.focus());
+    requestAnimationFrame(() => document.querySelector(`.workspace-main [aria-label="${panelLabel(panel.tab)}"]`)?.focus());
   };
   const closeTab = tab => {
     const tabs = (panel.tabs || []).filter(value => value !== tab);
@@ -103,7 +115,8 @@ export default function Workspace({
     let saved; try { saved = JSON.parse(readChoice(`workspace.panel:${panelKey}`,'null')); } catch { /* optional */ }
     const tabs = {sources:'project-documents', document:'output'};
     const tab = tabs[saved?.tab] || saved?.tab;
-    const valid = value => ['project-documents','attachments','output'].includes(value);
+    const valid = value => ['project-documents','attachments','output'].includes(value)
+      || (typeof value === 'string' && value.startsWith('comparison-output:'));
     const opened = Array.isArray(saved?.tabs) ? [...new Set(saved.tabs.filter(valid))] : saved ? [valid(tab) ? tab : 'output'] : [];
     setPanel({key:panelKey,open:!!saved?.open && opened.length > 0,tabs:opened,tab:opened.includes(tab) ? tab : opened[0] || 'output'});
   },[panelKey]);
@@ -209,7 +222,9 @@ export default function Workspace({
           setError('');
           // A completed comparison releases the active slot, so reload it from
           // its saved record rather than from canonical chat history.
-          const saved = !v.active_run && (v.comparisons || []).find(item => item.status === 'completed');
+          const saved = !v.active_run && (v.pending_comparison_id
+            ? (v.comparisons || []).find(item => item.run_id === v.pending_comparison_id)
+            : (v.comparisons || []).find(item => item.status === 'completed'));
           if (saved) {
             try {
               const restored = await api('get', `comparisons/${saved.run_id}`);
@@ -283,8 +298,12 @@ export default function Workspace({
     };
   }, [runId, runState, comparisonRun, chat, fail, noteProgressFailure, clearRecoveredProgressError]);
   const active = run && !terminal(run);
+  const pendingDecision = !!(run?.comparison && run.ready && ['completed', 'failed'].includes(run.status)
+    && run.generators_completed && !run.selection);
+  const selectionBlocked = editing && editor !== markdown;
   async function submit(e) {
     e.preventDefault();
+    if (pendingDecision) return;
     const origin = chat;
     const stillHere = navigationGuard();
     const sequence = ++controlSequence.current;
@@ -377,7 +396,41 @@ export default function Workspace({
   const comparisonStop = () => comparisonControl('cancel', {});
   const generatorAction = (generatorId, verb, data = {}) => comparisonControl(`generators/${generatorId}/${verb}`, data);
   const judgeRetryAction = judgeId => comparisonControl(`judges/${judgeId}/retry`, {});
+  async function resolveComparison(path, body) {
+    if (!run?.comparison) return;
+    const target = run.run_id, origin = chat;
+    const stillHere = navigationGuard();
+    const sequence = ++controlSequence.current;
+    const current = () => stillHere() && controlSequence.current === sequence;
+    setSelectionBusy(true);
+    try {
+      await action(async () => {
+        await api('post', `comparisons/${target}/${path}`, body);
+        if (!current()) return;
+        const saved = await api('get', `conversations/${origin}`);
+        if (!current()) return;
+        setContent(saved);
+        const detail = await api('get', `comparisons/${target}`);
+        if (current()) setRun(detail);
+      }, {isCurrent: current});
+    } finally {
+      setSelectionBusy(false);
+    }
+  }
+  const selectComparison = generatorId => {
+    if (selectionBlocked) {
+      setError('Finish or discard your Output edits before choosing the final Output.');
+      return;
+    }
+    return resolveComparison('select', {generator_run_id: generatorId});
+  };
+  const discardComparison = () => resolveComparison('discard', {});
+  const openComparisonOutput = generator => {
+    if (!run?.comparison || !generator) return;
+    showPanel(comparisonOutputTab(run.run_id, generator.run_id));
+  };
   async function save() {
+    if (pendingDecision) return;
     const origin = chat;
     const current = navigationGuard();
     const documentId = content.document_id;
@@ -463,21 +516,24 @@ export default function Workspace({
   const title = nav.lists[project]?.find(c => c.id === chat)?.name || content?.name || selectedProject?.name || 'Workspace';
   const keepEditing = () => { const cancel = discard?.cancel; setDiscard(null); cancel?.(); };
   const discardChanges = () => { const proceed = discard?.proceed; dirtyRef.current = false; setEditing(false); setDiscard(null); proceed?.(); };
+  const visibleTabs = (panel.tabs || []).filter(tab => !tab.startsWith('comparison-output:') || comparisonOutputs[tab]);
+  const inspectorTabs = visibleTabs.length ? visibleTabs : (panel.open && content ? ['output'] : []);
+  const activeTab = inspectorTabs.includes(panel.tab) ? panel.tab : (inspectorTabs[0] || 'output');
   return <div style={{'--sidebar-width':`${layout.sidebar}px`,'--inspector-width':`${layout.right}px`}} className={`workspace-shell ${layout.expanded ? 'sidebar-expanded' : 'sidebar-collapsed'} ${panelOpen ? 'with-inspector' : ''}`}>
     <ProjectSidebar navigation={nav} beforeNavigate={beforeNavigate} onSignOut={() => beforeNavigate(onSignOut)} expanded={layout.expanded} onToggle={toggleSidebar}/>
     {layout.expanded && <PanelDivider side="left" value={layout.sidebar} onResize={value => layout.resize('left',value)}/>}
-    <main className="workspace-main"><header className="workspace-toolbar"><div className="conversation-heading">{selectedProject && chat && <span>{selectedProject.name}</span>}<h1 tabIndex={-1}>{title}</h1></div><div className="toolbar-actions"><button aria-label="Project documents" title="Project documents" aria-pressed={panelOpen && panel.tab === 'project-documents'} disabled={!project} onClick={() => showPanel('project-documents')}><Icon name="folder"/><span>Project documents</span>{projectDocuments.length > 0 && <span className="count-badge">{projectDocuments.length}</span>}</button><button aria-label="Output" title="Output" aria-pressed={panelOpen && panel.tab === 'output'} disabled={!content} onClick={() => showPanel('output')}><Icon name="document"/><span>Output</span></button></div></header>
+    <main className="workspace-main"><header className="workspace-toolbar"><div className="conversation-heading">{selectedProject && chat && <span>{selectedProject.name}</span>}<h1 tabIndex={-1}>{title}</h1></div><div className="toolbar-actions"><button aria-label="Project documents" title="Project documents" aria-pressed={panelOpen && activeTab === 'project-documents'} disabled={!project} onClick={() => showPanel('project-documents')}><Icon name="folder"/><span>Project documents</span>{projectDocuments.length > 0 && <span className="count-badge">{projectDocuments.length}</span>}</button><button aria-label="Output" title="Output" aria-pressed={panelOpen && activeTab === 'output'} disabled={!content} onClick={() => showPanel('output')}><Icon name="document"/><span>Output</span></button></div></header>
       {panelWanted && !panelOpen && <p className="panel-width-notice" role="status">Widen the window to show the right panel beside the conversation.</p>}
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {nav.notice && <p className="workspace-notice" role="status">{nav.notice}<button type="button" onClick={nav.clearNotice}>Dismiss</button></p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
-        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction}/>
-        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
+        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction} onOpenOutput={openComparisonOutput} onSelect={selectComparison} onDiscard={discardComparison} selectionBusy={selectionBusy} selectionBlocked={selectionBlocked}/>
+        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} blocked={pendingDecision} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && activeTab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>
     </main>
     {panelOpen && <PanelDivider side="right" value={layout.right} onResize={value => layout.resize('right',value)}/> }
-    <WorkspaceInspector key={panelKey} open={panelOpen} tabs={panel.tabs || []} tab={panel.tab} onTab={showPanel} onCloseTab={closeTab} onClose={closePanel} content={content} markdown={markdown} editing={editing} editor={editor} setEditor={setEditor} busy={busy} active={active} onSave={save} onEdit={() => {setEditor(markdown);setBaseVersion(content.document_version);setEditing(true);}} onDiscard={() => setEditing(false)} format={format} setFormat={setFormat} onDownload={download} preparation={preparation} onAttach={attachFiles} onFolder={() => uploads.current?.folder()} sources={source} onRead={(document,view) => readSource(`sources/${document.document_id}/content`,view)} onCloseSource={view => setSource(values => ({...values,[view]:null}))} onNextSource={value => readSource(`sources/${value.id}/content?start=${value.end}`, value.view)} onRetry={document => action(() => preparation.retry(document))} onRemove={removeDocument}/>
+    <WorkspaceInspector key={panelKey} open={panelOpen} tabs={inspectorTabs} tab={activeTab} onTab={showPanel} onCloseTab={closeTab} onClose={closePanel} labels={comparisonLabels} comparisonOutputs={comparisonOutputs} models={models} editLocked={pendingDecision} content={content} markdown={markdown} editing={editing} editor={editor} setEditor={setEditor} busy={busy} active={active} onSave={save} onEdit={() => {if (pendingDecision) return; setEditor(markdown);setBaseVersion(content.document_version);setEditing(true);}} onDiscard={() => setEditing(false)} format={format} setFormat={setFormat} onDownload={download} preparation={preparation} onAttach={attachFiles} onFolder={() => uploads.current?.folder()} sources={source} onRead={(document,view) => readSource(`sources/${document.document_id}/content`,view)} onCloseSource={view => setSource(values => ({...values,[view]:null}))} onNextSource={value => readSource(`sources/${value.id}/content?start=${value.end}`, value.view)} onRetry={document => action(() => preparation.retry(document))} onRemove={removeDocument}/>
     {snapshot && <Modal title={`Output at this prompt${snapshot.draft_version ? ` · v${snapshot.draft_version}` : ''}`} onClose={() => setSnapshot(null)}>
       <p className="field-help">Read-only snapshot saved when this prompt completed{snapshot.created_at ? ` · ${new Date(snapshot.created_at).toLocaleString()}` : ''}.</p>
       <div className="snapshot-output markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(snapshot.markdown || '')}}/>

@@ -83,11 +83,12 @@ application record.
 
 ## Lifecycle
 
-### Independent generator runs and judges (backend only)
+### Independent generator runs and judges
 
 Comparison execution is opt-in through a separate API; ordinary single-model
-submission and publication keep their existing behavior. Frontend comparison
-controls and adopting a result remain future work.
+submission and publication keep their existing behavior. The frontend compares
+results, opens each model's Output read-only in the right panel, and asks the
+user to adopt or discard a finished comparison.
 
 `POST /api/workspace/conversations/<conversation_id>/comparisons` accepts the
 normal prompt/document selection fields plus `generator_models`, an ordered
@@ -121,9 +122,24 @@ reports `completed` only when both generators and all requested judge work have
 completed successfully. With judges selected, generation transitions to
 `judging` and retains the active conversation slot until judge work finishes or
 fails. `generators_completed` remains separate from judge completion. A partial
-judge failure reports `failed` while preserving successful results. Results
-remain excluded from later ordinary runs until a future explicit adoption
-feature exists.
+judge failure reports `failed` while preserving successful results. A finished
+comparison whose generators both completed remains pending until the user adopts
+one result or discards it; new prompts, new comparisons and Output saves in that
+conversation are rejected with `comparison_decision_required` (409). Results
+stay excluded from later ordinary runs until adoption.
+
+User selection is immutable. `POST /api/workspace/comparisons/<id>/select` with
+`{ "generator_run_id": "..." }` validates that the generator belongs to the
+comparison and completed, that Output has not changed since admission, and that
+no other run is active. It then atomically copies the selected draft into Output
+with a new document version (when the generator saved one), appends one canonical
+turn for the selected response, and records `_comparison.selection` with the
+generator, turn, draft version and output run. A generator without a draft adopts
+only its response. Repeating the same selection is idempotent; selecting another
+result after a decision is rejected. `POST /api/workspace/comparisons/<id>/discard`
+records a discarded decision without changing Output or history. Generated files
+on the adopted turn remain owned by the generator run, recorded as
+`output_run_id` in turn metadata.
 
 Judge input is frozen before provider calls. New comparisons save
 `_comparison.judge_input_version=3` at admission. Their generators capture the
@@ -175,7 +191,8 @@ supported correctness and clarity. Its choice is `A`, `B`, `tie`, or
 `moderately_different`, or `significantly_different`. Text-generating judges also
 return a brief explanation and remaining issues. Snap answers two native choice
 questions; its optional probabilities are provider metadata, not quality scores.
-No judge can publish Output or automatically adopt a candidate.
+No judge can publish Output or automatically adopt a candidate; only the user's
+explicit selection adopts one.
 
 The complete serialized request is measured, including instructions, shared
 documents, evidence and answer schema/questions. The allowance reserves the
@@ -221,6 +238,12 @@ Backend actions:
 - `POST /api/workspace/comparisons/<id>/judges/<run_id>/retry`: resume only failed
   judge work, preserving successful calls and frozen inputs. Other active
   conversation requests and changed accepted source versions reject retry.
+- `POST /api/workspace/comparisons/<id>/select`: adopt one completed generator's
+  saved draft and response as the final Output and canonical turn. The choice is
+  immutable and rejected with `comparison_output_changed` (409) if Output moved
+  since comparison admission.
+- `POST /api/workspace/comparisons/<id>/discard`: close a finished comparison
+  without adopting anything and unblock the conversation.
 
 Pending delivery is recovered through the existing SQL reconciliation task.
 Late delivery or failure callbacks from an earlier preparation task cannot stop

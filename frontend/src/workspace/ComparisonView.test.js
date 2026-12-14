@@ -115,8 +115,10 @@ test('renders completed generator results only when the generator completed', ()
   expect(screen.queryByText('DeepSeek V4.1 Flash result')).not.toBeInTheDocument();
 });
 
-test('shows each completed generator Output draft', () => {
+test('opens a completed generator Output in the right panel', () => {
+  const open = jest.fn();
   renderView({
+    onOpenOutput: open,
     run: run({
       generators: [generator({
         value: {response: 'OpenAI summary.',
@@ -125,8 +127,44 @@ test('shows each completed generator Output draft', () => {
       })]
     })
   });
-  expect(screen.getByText('OpenAI GPT-6.1 Sol Output')).toBeInTheDocument();
-  expect(screen.getByText('# Draft body')).toBeInTheDocument();
+  const button = screen.getByRole('button', {name: 'OpenAI GPT-6.1 Sol Output'});
+  fireEvent.click(button);
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({run_id: 'wf_gen_a'}));
+  expect(screen.queryByText('# Draft body')).not.toBeInTheDocument();
+});
+
+test('requires a final Output choice and marks the selected result', () => {
+  const select = jest.fn(), discard = jest.fn();
+  const props = renderView({
+    onSelect: select, onDiscard: discard,
+    run: run({status: 'completed', ready: true})
+  });
+  expect(screen.getByText('This comparison is unfinished until you choose one result.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Use this Output'}));
+  expect(select).toHaveBeenCalledWith('wf_gen_a');
+  fireEvent.click(screen.getByRole('button', {name: 'Discard comparison'}));
+  expect(discard).toHaveBeenCalled();
+  expect(props.onSelect).toBe(select);
+});
+
+test('shows an immutable final Output after selection', () => {
+  renderView({
+    run: run({
+      status: 'completed', ready: true,
+      selection: {kind: 'adopted', generator_run_id: 'wf_gen_b'}
+    })
+  });
+  expect(screen.getByText('Final Output: DeepSeek V4.1 Flash')).toBeInTheDocument();
+  expect(screen.getByText('Final Output chosen')).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
+});
+
+test('shows a discarded comparison without changing Output', () => {
+  renderView({
+    run: run({status: 'completed', ready: true, selection: {kind: 'discarded'}})
+  });
+  expect(screen.getByText('Comparison discarded. Output is unchanged.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: 'Discard comparison'})).not.toBeInTheDocument();
 });
 
 test('shows every judge call with its own verdict, tokens and failure', () => {

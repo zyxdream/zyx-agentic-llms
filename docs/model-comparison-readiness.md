@@ -30,6 +30,15 @@ under ignored `artifacts/comparison-s1-20261213-080915/`.
    cause still needs diagnosis before any database fix; SQLite locking is not
    established by the S1 exception.
 
+4. **Adopt or discard a finished comparison.** Resolved. Each model's Output
+   opens read-only in its own right-panel tab. A comparison whose generators both
+   completed blocks new prompts, comparisons and Output saves until the user
+   selects one result or discards it. Selection is immutable: the selected draft
+   becomes Output and the response becomes one canonical turn; response-only
+   results adopt the turn without changing Output. A changed Output since
+   admission returns `comparison_output_changed` (409) and requires discarding and
+   rerunning the comparison.
+
 ## Blocker for SubQ Snap on this S1 input
 
 Snap has now been removed from the public judge choices and is rejected for new
@@ -70,13 +79,13 @@ context. Do not silently truncate unique evidence or change the selected judge.
 
 ## Verification of the current implementation
 
-- Full offline backend: 1,501 passed, 20 skipped.
-- Focused comparison/generator/judge checks: 125 passed.
-- Frontend: 166 passed across 16 suites; production build passed.
+- Full offline backend: 1,512 passed, 20 skipped.
+- Focused comparison/generator/judge checks: 132 passed.
+- Frontend: 171 passed across 16 suites; production build passed.
 - Whitespace checks passed.
 - Paid S1: both generators and the OpenAI judge completed; selected responses and
   Outputs were unchanged, uploaded full text appeared once, all material
   references resolved, and the earlier completed DeepSeek result was preserved.
 
-The three recovery and review fixes above are implemented. The quality follow-up
-and provider limitations below remain open.
+The four recovery, review and decision fixes above are implemented. The quality
+follow-up and provider limitations below remain open.

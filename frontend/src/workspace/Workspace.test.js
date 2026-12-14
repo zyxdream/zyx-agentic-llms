@@ -501,6 +501,82 @@ test('restores a completed comparison after reopening the conversation', async (
     .some(call => call.method === 'get' && call.url.endsWith('/comparisons/wf_compare'))).toBe(true);
 });
 
+test('requires a final Output choice before sending in a completed comparison', async () => {
+  const normal = axios.getMockImplementation();
+  const finished = comparison({
+    status: 'completed', phase: 'finalize', ready: true, successful: true, generators_completed: true,
+    selection: null,
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'OpenAI summary.', output_files: []}},
+      {run_id: 'wf_gen_b', model: snapshots['deepseek-flash'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'DeepSeek summary.', output_files: []}}
+    ],
+    judges: []
+  });
+  let selected = null;
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
+      pending_comparison_id: selected ? null : 'wf_compare',
+      comparisons: [{run_id: 'wf_compare', status: 'completed', decision_required: !selected, selection: selected}]}};
+    if (request.url.endsWith('/comparisons/wf_compare/select')) {
+      selected = {kind: 'adopted', generator_run_id: request.data.generator_run_id};
+      return {data: {...finished, selection: selected}};
+    }
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: {...finished, selection: selected}};
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByText('This comparison is unfinished until you choose one result.')).toBeInTheDocument();
+  expect(screen.getByText('Choose the final Output or discard this comparison before sending another message.')).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Send'})).toBeDisabled();
+  await waitFor(() => expect(screen.getByRole('button', {name: 'Use this Output'})).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', {name: 'Use this Output'}));
+  expect(await screen.findByText('Final Output: OpenAI GPT-6.1 Sol')).toBeInTheDocument();
+  const call = axios.mock.calls.map(entry => entry[0])
+    .find(entry => entry.method === 'post' && entry.url.endsWith('/comparisons/wf_compare/select'));
+  expect(call.data).toEqual({generator_run_id: 'wf_gen_a'});
+  expect(screen.queryByText(/Choose the final Output or discard this comparison/)).not.toBeInTheDocument();
+});
+
+test('opens each comparison Output in its own read-only right-panel tab', async () => {
+  const normal = axios.getMockImplementation();
+  const finished = comparison({
+    status: 'completed', phase: 'finalize', ready: true, successful: true, generators_completed: true,
+    selection: {kind: 'adopted', generator_run_id: 'wf_gen_a'},
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'OpenAI summary.',
+          text: {format_version: 2, source_format: 'markdown', markdown: '# OpenAI draft'}, output_files: []}},
+      {run_id: 'wf_gen_b', model: snapshots['deepseek-flash'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'DeepSeek summary.',
+          text: {format_version: 2, source_format: 'markdown', markdown: '# DeepSeek draft'}, output_files: []}}
+    ],
+    judges: []
+  });
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
+      pending_comparison_id: null,
+      comparisons: [{run_id: 'wf_compare', status: 'completed', decision_required: false, selection: finished.selection}]}};
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: finished};
+    return normal(request);
+  });
+  render(<Workspace />);
+  await screen.findByText('OpenAI summary.');
+  fireEvent.click(screen.getByRole('button', {name: 'OpenAI GPT-6.1 Sol Output'}));
+  expect(await screen.findByRole('tab', {name: 'OpenAI GPT-6.1 Sol Output'})).toBeInTheDocument();
+  expect(screen.getByText('Saved comparison result. Read-only until you adopt it.')).toBeInTheDocument();
+  expect(screen.getByText('# OpenAI draft')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'DeepSeek V4.1 Flash Output'}));
+  expect(await screen.findByRole('tab', {name: 'DeepSeek V4.1 Flash Output'})).toBeInTheDocument();
+  expect(screen.getAllByRole('tab')).toHaveLength(2);
+  expect(screen.getByText('# DeepSeek draft')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'OpenAI GPT-6.1 Sol Output'}));
+  expect(screen.getAllByRole('tab')).toHaveLength(2);
+});
+
 test('opens a read-only Output snapshot from an earlier turn', async () => {
   const history = [{
     id: 't1', run_id: 'wf_s1', query: 'Review the motion',

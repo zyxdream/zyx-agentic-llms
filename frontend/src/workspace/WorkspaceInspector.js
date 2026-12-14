@@ -2,11 +2,17 @@ import React, {useRef} from 'react';
 import {IconButton} from './WorkspaceUI';
 import PreparedDocumentSummary from '../upload/PreparedDocumentSummary';
 import {renderDocumentMarkdown} from './documentMarkdown';
+import ComparisonOutputView from './ComparisonOutputView';
 
-function InspectorView({open, tab, onClose, content, markdown, editing, editor, setEditor, busy, active, onSave, onEdit, onDiscard, format, setFormat, onDownload, preparation, onAttach, onFolder, source, onRead, onCloseSource, onNextSource, onRetry, onRemove}) {
+const defaultLabels = {'project-documents':'Project documents',output:'Output',attachments:'Attachments'};
+
+function InspectorView({open, tab, onClose, content, markdown, editing, editor, setEditor, busy, active, onSave, onEdit, onDiscard, format, setFormat, onDownload, preparation, onAttach, onFolder, source, onRead, onCloseSource, onNextSource, onRetry, onRemove, labels = defaultLabels, comparisonOutput, models, editLocked = false}) {
   if (!open) return null;
   const project = tab === 'project-documents';
-  const title = tab === 'output' ? 'Output' : project ? 'Project documents' : 'Attachments';
+  const title = labels[tab] || tab;
+  if (comparisonOutput) return <div className="inspector-view"><div className="inspector-scroll">
+    <ComparisonOutputView output={comparisonOutput} models={models}/>
+  </div></div>;
   const documents = preparation.documents.filter(document => document.scope === (project ? 'matter' : 'chat'));
   // Folders are presentation groups; document IDs remain the retrieval identity.
   const groups = new Map();
@@ -19,7 +25,8 @@ function InspectorView({open, tab, onClose, content, markdown, editing, editor, 
     <div className="inspector-scroll">
       {tab === 'output' && content && <section aria-label="Output">
         <div className="document-heading"><h2>{content.document?.title || 'Output'}</h2></div>
-        {editing ? <><label className="sr-only" htmlFor="document-markdown">Output Markdown</label><textarea id="document-markdown" className="document-editor" aria-label="Output Markdown" value={editor} disabled={busy} onChange={event => setEditor(event.target.value)}/><div className="document-actions"><button className="primary-button" disabled={busy || active} onClick={onSave}>Save output</button><button onClick={onDiscard}>Discard edits</button></div><p className="field-help">Changes stay here until you save them.</p></> : <><div className="document-preview markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(markdown)}}/>{!markdown && <p className="muted">Your output will appear here.</p>}<button disabled={busy || active} onClick={onEdit}>Edit Markdown</button></>}
+        {editLocked && <p className="field-help" role="status">Finish or discard the comparison decision before editing Output.</p>}
+        {editing ? <><label className="sr-only" htmlFor="document-markdown">Output Markdown</label><textarea id="document-markdown" className="document-editor" aria-label="Output Markdown" value={editor} disabled={busy || editLocked} onChange={event => setEditor(event.target.value)}/><div className="document-actions"><button className="primary-button" disabled={busy || active || editLocked} onClick={onSave}>Save output</button><button onClick={onDiscard}>Discard edits</button></div><p className="field-help">Changes stay here until you save them.</p></> : <><div className="document-preview markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(markdown)}}/>{!markdown && <p className="muted">Your output will appear here.</p>}<button disabled={busy || active || editLocked} onClick={onEdit}>Edit Markdown</button></>}
         <div className="export-controls"><label>Download format<select value={format} onChange={event => setFormat(event.target.value)}>{['docx','pdf','markdown','html'].map(value => <option key={value}>{value}</option>)}</select></label><button disabled={busy || !markdown || editing} onClick={onDownload}>Download output</button></div>
       </section>}
       {tab !== 'output' && <section aria-label={title}>
@@ -43,16 +50,16 @@ function InspectorView({open, tab, onClose, content, markdown, editing, editor, 
   </div>;
 }
 
-const labels = {'project-documents':'Project documents',output:'Output',attachments:'Attachments'};
-export default function WorkspaceInspector({open,tabs,tab,onTab,onCloseTab,onClose,sources,...props}) {
+export default function WorkspaceInspector({open,tabs,tab,onTab,onCloseTab,onClose,sources,labels={},comparisonOutputs={},...props}) {
   const host=useRef(null);
+  const allLabels={...defaultLabels,...labels};
   return <aside hidden={!open} className="workspace-inspector" aria-label="Workspace inspector" ref={host}>
-    <div className="inspector-heading"><h2 className="sr-only">{labels[tab]}</h2><div className="dock-tabs" role="tablist" aria-label="Right panels" onKeyDown={event => {
+    <div className="inspector-heading"><h2 className="sr-only">{allLabels[tab] || tab}</h2><div className="dock-tabs" role="tablist" aria-label="Right panels" onKeyDown={event => {
       if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
       event.preventDefault();
       const index=tabs.indexOf(tab), next=event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : tabs[(index+(event.key === 'ArrowRight' ? 1 : tabs.length-1))%tabs.length];
-      onTab(next);host.current.querySelector(`#dock-tab-${next}`)?.focus();
-    }}>{tabs.map(value => <div className="dock-tab" key={value}><button type="button" id={`dock-tab-${value}`} role="tab" tabIndex={tab === value ? 0 : -1} aria-selected={tab === value} aria-controls={`dock-view-${value}`} onClick={() => onTab(value)}>{labels[value]}</button><IconButton icon="close" label={`Close ${labels[value]} tab`} onClick={() => {onCloseTab(value);requestAnimationFrame(() => (host.current?.querySelector('[role=tab][aria-selected=true]') || document.querySelector(`.workspace-main [aria-label="${labels[value]}"]`))?.focus());}}/></div>)}</div><IconButton icon="sidebar" label="Hide right panel" onClick={onClose}/></div>
-    {tabs.map(value => <div key={value} id={`dock-view-${value}`} role="tabpanel" aria-labelledby={`dock-tab-${value}`} hidden={value !== tab} className="dock-view"><InspectorView {...props} open tab={value} source={sources[value]}/></div>)}
+      onTab(next);document.getElementById(`dock-tab-${next}`)?.focus();
+    }}>{tabs.map(value => <div className="dock-tab" key={value}><button type="button" id={`dock-tab-${value}`} role="tab" tabIndex={tab === value ? 0 : -1} aria-selected={tab === value} aria-controls={`dock-view-${value}`} onClick={() => onTab(value)}>{allLabels[value] || value}</button><IconButton icon="close" label={`Close ${allLabels[value] || value} tab`} onClick={() => {onCloseTab(value);requestAnimationFrame(() => (host.current?.querySelector('[role=tab][aria-selected=true]') || document.querySelector(`.workspace-main [aria-label="${allLabels[value] || value}"]`))?.focus());}}/></div>)}</div><IconButton icon="sidebar" label="Hide right panel" onClick={onClose}/></div>
+    {tabs.map(value => <div key={value} id={`dock-view-${value}`} role="tabpanel" aria-labelledby={`dock-tab-${value}`} hidden={value !== tab} className="dock-view"><InspectorView {...props} open tab={value} source={sources[value]} labels={allLabels} comparisonOutput={comparisonOutputs[value]}/></div>)}
   </aside>;
 }

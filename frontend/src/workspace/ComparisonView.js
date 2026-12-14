@@ -1,8 +1,8 @@
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import AgentProgress from './AgentProgress';
 import RequestUserInputPanel from './RequestUserInputPanel';
-import GeneratedFiles from './GeneratedFiles';
 import {renderDocumentMarkdown} from './documentMarkdown';
+import {modelLabel} from './comparisonOutput';
 
 const STATUS = {
   pending: 'Queued',
@@ -13,15 +13,6 @@ const STATUS = {
   failed: 'Failed',
   cancelled: 'Cancelled'
 };
-
-function modelLabel(models, value) {
-  const key = value && typeof value === 'object' ? value.key : value;
-  return (value && typeof value === 'object' ? value.label : null)
-    || models.find(item => item.key === key)?.label
-    || key
-    || (value && typeof value === 'object' ? value.model : null)
-    || 'Model';
-}
 
 function judgeLabel(judge) {
   if (judge.model && typeof judge.model === 'object') return judge.model.label || judge.model.key || judge.run_id;
@@ -42,12 +33,6 @@ function verdictFor(call, generators, models) {
   return {result, preference};
 }
 
-function draftMarkdown(draft) {
-  if (!draft) return '';
-  return draft.markdown ?? (draft.sections || []).map(section =>
-    `## ${section.section_name || ''}\n\n${section.section_content || section.content || ''}`).join('\n\n');
-}
-
 function callDetail(call) {
   const parts = [];
   if (typeof call.tokens === 'number' && typeof call.budget === 'number') {
@@ -58,31 +43,50 @@ function callDetail(call) {
 }
 
 export default function ComparisonView({
-  run, models = [], controlBusy, onStop, onGeneratorAction, onJudgeRetry
+  run, models = [], controlBusy, onStop, onGeneratorAction, onJudgeRetry,
+  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false
 }) {
   const generators = run.generators || [];
   const judges = run.judges || [];
+  const completed = generators.filter(generator => generator.status === 'completed');
+  const completedIds = completed.map(generator => generator.run_id).join(',');
+  const firstCompleted = completed[0]?.run_id || '';
+  const [choice, setChoice] = useState('');
+  useEffect(() => {
+    setChoice(run.selection?.generator_run_id || firstCompleted);
+  }, [run.run_id, run.selection, completedIds, firstCompleted]);
+  const selected = run.selection?.kind === 'adopted' ? run.selection.generator_run_id : '';
   return <section className="comparison-view" aria-label="Model comparison">
     <div className="comparison-heading">
       <div><h3>Comparing models</h3><p className="comparison-overall">{STATUS[run.status] || run.status}</p></div>
       {!run.ready && <button type="button" className="subtle-button" disabled={controlBusy} onClick={onStop}>Stop comparison</button>}
     </div>
-    <div className="comparison-generators">{generators.map(generator => <article className="comparison-card" key={generator.run_id}>
+    {run.generators_completed && completed.length === 2 && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection && <section className="comparison-decision" aria-label="Final Output choice">
+      <h4>Choose the final Output</h4>
+      <p className="comparison-detail">This comparison is unfinished until you choose one result.</p>
+      <div className="comparison-choices">{completed.map(generator => <label key={generator.run_id} className="comparison-choice">
+        <input type="radio" name={`comparison-choice-${run.run_id}`} checked={choice === generator.run_id} disabled={selectionBusy} onChange={() => setChoice(generator.run_id)}/>
+        <span>{modelLabel(models, generator.model)}</span>
+        <small>{generator.value?.text ? 'Output and response' : 'Response only'}</small>
+      </label>)}</div>
+      {selectionBlocked && <p className="comparison-error" role="status">Finish or discard your Output edits before choosing the final Output.</p>}
+      <div className="dialog-actions"><button type="button" className="primary-button" disabled={selectionBusy || selectionBlocked || !choice} onClick={() => onSelect?.(choice)}>Use this Output</button><button type="button" className="subtle-button" disabled={selectionBusy} onClick={() => onDiscard?.()}>Discard comparison</button></div>
+    </section>}
+    {run.selection?.kind === 'adopted' && <p className="comparison-final" role="status">Final Output: {modelLabel(models, completed.find(generator => generator.run_id === selected)?.model || selected)}</p>}
+    {run.selection?.kind === 'discarded' && <p className="comparison-final" role="status">Comparison discarded. Output is unchanged.</p>}
+    <div className="comparison-generators">{generators.map(generator => <article className={`comparison-card${selected === generator.run_id ? ' comparison-selected' : ''}`} key={generator.run_id}>
       <header>
         <h4>{modelLabel(models, generator.model)}</h4>
         <span className={`comparison-status status-${generator.status}`}>{STATUS[generator.status] || generator.status}</span>
       </header>
+      {selected === generator.run_id && <p className="comparison-final" role="status">Final Output chosen</p>}
       {generator.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>Retry {modelLabel(models, generator.model)}</button>}
       {generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
       {generator.status === 'completed' && generator.value && <details className="comparison-result">
         <summary>{modelLabel(models, generator.model)} result</summary>
         <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(generator.value.response || '')}}/>
-        <GeneratedFiles runId={generator.run_id} files={generator.value.output_files} scope={`${run.run_id}:${generator.run_id}`}/>
       </details>}
-      {generator.status === 'completed' && generator.value?.text && <details className="comparison-result comparison-output">
-        <summary>{modelLabel(models, generator.model)} Output</summary>
-        <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(draftMarkdown(generator.value.text))}}/>
-      </details>}
+      {generator.status === 'completed' && generator.value && <button type="button" className="subtle-button comparison-open-output" onClick={() => onOpenOutput?.(generator)}>{modelLabel(models, generator.model)} Output</button>}
       <AgentProgress workflowId={generator.run_id}/>
     </article>)}</div>
     {judges.length > 0 && <div className="comparison-judges">
