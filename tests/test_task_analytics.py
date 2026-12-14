@@ -86,6 +86,55 @@ def test_task_analytics_survives_task_deletion(task_analytics_app):
         assert row.userId == user_id
 
 
+def test_title_sync_creates_usage_for_conversation_owner(task_analytics_app):
+    app, user_id, draft_id = task_analytics_app
+    with app.app_context():
+        other_user = User(email="other-analytics@example.com")
+        db.session.add(other_user)
+        db.session.flush()
+        other_project = Project(name="Other matter", userId=other_user.id)
+        db.session.add(other_project)
+        db.session.flush()
+        other_chat = Drafts(display_name="Other task", projectId=other_project.id)
+        db.session.add(other_chat)
+        db.session.commit()
+
+        assert task_analytics.sync_task_analytics_draft_title(draft_id, "Risk register")
+        row = WorkspaceUsage.query.one()
+        assert row.chat_thread_id == draft_id
+        assert row.userId == user_id
+        assert row.draftTitle == "Risk register"
+        assert WorkspaceUsage.query.filter_by(chat_thread_id=other_chat.id).count() == 0
+
+
+@pytest.mark.parametrize("title", ["Updated risk register", None])
+def test_title_sync_updates_existing_usage_without_changing_counters(task_analytics_app, title):
+    app, user_id, draft_id = task_analytics_app
+    with app.app_context():
+        assert task_analytics.increment_task_analytics(
+            draft_id, {"promptsSent": 2, "answersReturned": 1, "llmCallCount": 3, "totalTokens": 125}
+        )
+        row = WorkspaceUsage.query.one()
+        row.draftTitle = "Previous title"
+        db.session.commit()
+        row_id = row.id
+
+        assert task_analytics.sync_task_analytics_draft_title(draft_id, title)
+        assert task_analytics.sync_task_analytics_draft_title(draft_id, title)
+        db.session.expire_all()
+        row = WorkspaceUsage.query.one()
+        assert (row.id, row.userId, row.chat_thread_id) == (row_id, user_id, draft_id)
+        assert row.draftTitle == title
+        assert (row.promptsSent, row.answersReturned, row.llmCallCount, row.totalTokens) == (2, 1, 3, 125)
+
+
+def test_title_sync_missing_conversation_does_not_create_usage(task_analytics_app):
+    app, _, draft_id = task_analytics_app
+    with app.app_context():
+        assert not task_analytics.sync_task_analytics_draft_title(draft_id + 1000, "Missing task")
+        assert WorkspaceUsage.query.count() == 0
+
+
 
 
 
@@ -130,6 +179,9 @@ def test_llm_wrapper_records_provider_usage_before_output_validation(monkeypatch
         responses=SimpleNamespace(create=lambda **kwargs: response)
     )
     monkeypatch.setattr(base, "get_openai_client", lambda: client)
+    # This wrapper case exercises the unary escape hatch; the streamed usage path
+    # is covered by tests/test_streaming_transport.py.
+    monkeypatch.setattr(base, "OPENAI_STREAMING", False)
     monkeypatch.setattr(
         task_analytics,
         "increment_task_analytics",

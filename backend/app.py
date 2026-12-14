@@ -1,9 +1,7 @@
 """Flask factory for the local Workspace API and Celery workers."""
 from collections.abc import Mapping
-from datetime import timedelta
 from flask import Flask
 from flask_cors import CORS
-from flask_jwt_extended import JWTManager
 from flask_migrate import Migrate
 from celery import Celery, Task
 from backend.config import ROOT, app_settings
@@ -15,11 +13,9 @@ def create_app(config_overrides: Mapping[str, object] | None = None):
     app.config.update(app_settings())
     if config_overrides: app.config.update(config_overrides)
     if not app.config.get('SECRET_KEY'):
-        if app.config.get('TESTING'): app.config['SECRET_KEY'] = app.config['JWT_SECRET_KEY'] = 'isolated-test-secret'
+        if app.config.get('TESTING'): app.config['SECRET_KEY'] = 'isolated-test-secret'
         else: raise ValueError('Set ZYX_FLASK_SECRET_KEY in the local .env')
-    app.config.setdefault('JWT_ACCESS_TOKEN_EXPIRES', timedelta(weeks=2))
     CORS(app, resources={r'/api/*': {'origins': app.config['CORS_ALLOWED_ORIGINS']}},supports_credentials=True)
-    JWTManager(app)
     db.init_app(app)
     from backend import models
     migrate.init_app(app, db)

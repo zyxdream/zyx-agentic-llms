@@ -1,4 +1,5 @@
 import React, {useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {ActionMenu, Icon, IconButton, Modal} from './WorkspaceUI';
 
 const message = error => error?.response?.data?.msg || error.message || 'The change could not be saved.';
@@ -74,16 +75,29 @@ function DeleteDialog({project, onDelete, onClose}) {
 
 export default function ProjectSidebar({navigation: nav, onSignOut, beforeNavigate, expanded, onToggle}) {
   const [dialog, setDialog] = useState(null);
+  const [projectTooltip, setProjectTooltip] = useState(null);
+  function showProjectName(event, project) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const width = Math.min(360, window.innerWidth - 24);
+    setProjectTooltip({id: String(project.id), name: project.name,
+      left: Math.max(12, Math.min(bounds.right + 8, window.innerWidth - width - 12)),
+      top: Math.max(12, Math.min(bounds.top, window.innerHeight - 120))});
+  }
   return <>
     <aside className="project-sidebar" aria-label="Project navigation">
       <div className="sidebar-brand"><button type="button" className="sidebar-toggle" aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'} title={expanded ? 'Collapse sidebar' : 'Expand sidebar'} aria-expanded={expanded} aria-controls="workspace-project-navigation" onClick={onToggle}><Icon name="sidebar"/><strong hidden={!expanded}>Workspace</strong></button></div>
       <div className="sidebar-section-heading"><h2 hidden={!expanded}>Projects</h2><IconButton icon="plus" label="New project" onClick={() => beforeNavigate(() => setDialog({kind: 'create'}))}/></div>
       <div className="sidebar-shortcuts" hidden={expanded}><IconButton icon="edit" label="New conversation in current project" disabled={!nav.project || nav.creating[nav.project]} onClick={() => nav.createChat(nav.project)}/></div>
-      <nav id="workspace-project-navigation" aria-label="Projects" className="project-tree" hidden={!expanded}><ul>{nav.projects.map(project => {
+      <nav id="workspace-project-navigation" aria-label="Projects" className="project-tree" hidden={!expanded} onScroll={() => setProjectTooltip(null)}><ul>{nav.projects.map(project => {
         const id = String(project.id), expanded = nav.expanded.includes(id), selected = nav.project === id;
-        return <li key={id} className="project-group"><div className={`project-row ${selected ? 'selected-project' : ''}`}>
+        return <li key={id} className="project-group"><div className={`project-row ${selected ? 'selected-project' : ''}`}
+          onMouseEnter={event => showProjectName(event, project)}
+          onMouseLeave={event => { if (!event.currentTarget.contains(document.activeElement)) setProjectTooltip(null); }}
+          onFocus={event => showProjectName(event, project)}
+          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setProjectTooltip(null); }}
+          onKeyDown={event => { if (event.key === 'Escape') setProjectTooltip(null); }}>
           <IconButton className={`expand-button ${expanded ? 'expanded' : ''}`} icon="chevron" label={`${expanded ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={expanded} onClick={() => nav.toggle(id)}/>
-          <button className="project-name" title={project.name} aria-label={`Open project ${project.name}`} aria-current={selected ? 'true' : undefined} onClick={() => nav.selectProject(id)}><Icon name="folder"/><span>{project.name}</span></button>
+          <button className="project-name" aria-label={`Open project ${project.name}`} aria-describedby={projectTooltip?.id === id ? 'workspace-project-tooltip' : undefined} aria-current={selected ? 'true' : undefined} onClick={() => nav.selectProject(id)}><Icon name="folder"/><span>{project.name}</span></button>
           <IconButton icon="plus" label={`New conversation in ${project.name}`} disabled={nav.creating[id]} onClick={() => nav.createChat(id)}/>
           <ActionMenu label={`Project actions for ${project.name}`} items={[
             {label: 'Rename', icon: 'edit', onClick: () => setDialog({kind: 'project', project})},
@@ -101,6 +115,7 @@ export default function ProjectSidebar({navigation: nav, onSignOut, beforeNaviga
       })}</ul>{nav.projects.length === 0 && <p className="sidebar-empty">Create a project to get started.</p>}</nav>
       <div className="sidebar-footer"><button className="sign-out" aria-label="Sign out" title="Sign out" onClick={onSignOut}><Icon name="logout"/><span hidden={!expanded}>Sign out</span></button></div>
     </aside>
+    {expanded && projectTooltip && createPortal(<div id="workspace-project-tooltip" role="tooltip" className="project-name-tooltip" style={{left: projectTooltip.left, top: projectTooltip.top}}>{projectTooltip.name}</div>, document.body)}
     {dialog?.kind === 'create' && <ProjectDialog onSave={nav.createProject} onClose={() => setDialog(null)}/>}
     {dialog?.kind === 'project' && <RenameDialog kind="project" name={dialog.project.name} onSave={name => nav.renameProject(dialog.project.id, name)} onClose={() => setDialog(null)}/>}
     {dialog?.kind === 'conversation' && <RenameDialog kind="conversation" name={dialog.conversation.name} onSave={name => nav.renameChat(dialog.project.id, dialog.conversation.id, name)} onClose={() => setDialog(null)}/>}

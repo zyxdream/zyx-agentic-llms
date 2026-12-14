@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from pprint import pprint
 import requests
 from dotenv import load_dotenv
@@ -35,7 +36,9 @@ MISMATCH_FILE = os.path.join(os.path.dirname(__file__), "mismatch_citation_pairs
 All functions related to citations (including parsing US Code, state statutes, and inserting tags) are now in free_law_tools.py.'''
 
 
-load_dotenv()
+# The ignored root .env is the only local environment source. Point at it
+# explicitly so a bare find_dotenv() can never pick up a stale nested file.
+load_dotenv(Path(__file__).resolve().parents[3] / '.env', override=False)
 TOKEN = os.getenv("FREE_LAW_API_TOKEN")
 
 BASE_URL = "https://www.courtlistener.com/api/rest/v4/"

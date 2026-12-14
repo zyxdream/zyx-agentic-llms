@@ -141,6 +141,13 @@ node tests/live/suite_browser.cjs /absolute/path/to/new-run run
 The current parser supports `.xlsx` and `.csv`, not `.eml`/`.msg` attachment
 extraction. The email is a text file plus separate workbook/CSV attachments.
 
+The [neutral Excel request variant](excel-neutral/README.md) keeps these input
+files unchanged and replaces all three prompts with spreadsheet inspection,
+explicit cell edits and a colleague handoff. Run it with legal capability enabled
+to audit controller skill selection, operation domains and instruction fragments.
+The inputs still contain legal labels; it is not a fully neutral business dataset.
+Its reviewer checks and captured evidence remain separate from the original suite.
+
 ### 6. Prompt-layout benchmark
 
 Pack: `tests/live/prompt-layout/`
@@ -321,3 +328,98 @@ Use a descriptive label and timestamp, for example
 - [Live legal acceptance pack](legal/README.md)
 - [Runbook](../../docs/runbook.md)
 - [Agent harness](../../docs/agent-harness.md)
+
+## Provider transport and agent-flow checks
+
+Two opt-in scripts verify a selectable model outside the deterministic suite.
+Neither loads `tests/offline_guard.py`, and both require an explicit flag.
+
+```bash
+ZYX_LIVE_PROVIDER_SMOKE=1 .venv/bin/python tests/live/provider-smoke.py \
+    --live --providers subq-savant,subq-snap
+ZYX_LIVE_AGENT_FLOW=1 .venv/bin/python tests/live/agent-flow.py \
+    --live --model subq-savant
+```
+
+`provider-smoke.py` checks plain text, `text.format` structured output, one
+required function tool, the `function_call`/`function_call_output` replay the
+harness stores, and streaming, plus the SubQ Snap Decisions contract. It prints
+pass/fail and provider error codes only, never keys or response bodies.
+
+`agent-flow.py` creates an independent SQLite database under `instance/`,
+submits a real `WorkspaceRun`, and advances the saved steps in-process. Only
+Celery delivery and the optional brief maintenance task are stubbed, because
+they need Redis. It reports run status, saved steps, publication and usage.
+
+| Check | Model | Configuration | Result |
+| --- | --- | --- | --- |
+| Provider smoke | `subq-savant-1.4` | provider defaults; no reasoning or temperature sent | text, structured, required tool, replay and streaming passed |
+| Provider smoke | `subq-snap-1.3` | Decisions `/v1/systemone` | noul, choice and score passed; key identifies the model |
+| Provider smoke | `deepseek-flash` | provider defaults; no reasoning or temperature sent | text, structured, required tool, replay and streaming passed |
+| Provider smoke | `gpt-6.1-sol` | medium effort, unchanged OpenAI path | text, structured, required tool, replay and streaming passed |
+| Agent flow | `subq-savant` | analysis prompt, no attachments | completed; `list_documents` then `complete_task`; 2 LLM calls; 30,152 tokens |
+| Agent flow | `subq-savant` | drafting prompt | completed; `revise_draft` artifact published through `complete_task`; 83,893 tokens |
+| Agent flow | `gpt-6.1-sol` | analysis prompt, no attachments | completed; 2 LLM calls; 22,667 tokens |
+| Agent flow | `deepseek-flash` | analysis prompt, no attachments | completed; `list_documents` then `complete_task`; 2 LLM calls; 30,300 tokens |
+| Agent flow | `deepseek-flash` | drafting prompt | completed; draft artifact published through `complete_task`; 48,684 tokens |
+
+The OpenAI run also exposed a transport regression the offline doubles did not
+cover: the current SDK adds `parsed_arguments` to `function_call` output items,
+and replaying it returns `unknown_parameter`. Saved checkpoints now drop
+SDK-only `parsed_*` fields before storage; see `_replayable_output` in
+`backend/ai/providers/openai.py` and its regression test.
+
+## Selecting a model for a live suite
+
+The Excel and Sullivan suite runners accept `--model=<catalog-key>` on both the
+prepare and browser steps. Preparation records the resolved role table and writes
+`model-selection.json`; the browser step seeds the composer selection, sets a
+desktop viewport and asserts the pill before each turn.
+
+```bash
+.venv/bin/python tests/live/suite_prepare.py tests/live/excel-neutral \
+    --label deepseek --model deepseek-flash --cdp-port 64955
+node tests/live/suite_browser.cjs /absolute/path/to/new-run run --model=deepseek-flash
+
+.venv/bin/python tests/live/model-benchmark/prepare.py \
+    --label deepseek --model deepseek-flash --cdp-port 64955
+node tests/live/model-benchmark/browser.cjs /absolute/path/to/new-run run sullivan --model=deepseek-flash
+```
+
+Use a dedicated local CDP port when the normal evaluation browser is also open.
+
+Per-workflow benchmark arms record `scope` and report `completed` when every
+selected turn completes; `partial` means a selected turn is missing or failed.
+Both browser runners accept `--observe-minutes=NN` (default 60) for the per-turn
+driver watchdog; the application's own six-hour request deadline is unchanged.
+The Excel audit can run SQL-only without the raw proxy: `calls` is then 0 and
+prompt-component token estimates are omitted, while turn, tool, skill, domain
+and legal evidence remain in `audit/audit.json` and `audit/README.md`.
+
+### December 11, 2026 — fresh SubQ Sullivan and neutral Excel runs
+
+Application HEAD `797d9f8`; SubQ Savant 1.4 controller/analysis/writer with
+configured OpenAI helper roles retained. Fresh Workspace projects 78 and 79.
+
+- Sullivan S1–S3: `artifacts/model-benchmark-subq-sullivan-20261211-100919`.
+  All 3 turns completed and were captured; `status=completed`,
+  `scope=["sullivan"]`, `scope_turns=3`. All 3 DOCX integrity/hash and
+  confirmed-Markdown checks passed. 2931.689 agent seconds, 115 recorded calls,
+  8,996,112 reported tokens, 12 tool errors, no whole-run retry. S2 found and read
+  public post-filing errata; affected corrections are not independent-discovery
+  evidence. Comprehensive substantive legal grading remains pending.
+- Neutral Excel E1–E3: `artifacts/excel-neutral-subq-20261211-100920`.
+  Initially E1 completed, E2 failed with `SoftTimeLimitExceeded()` during
+  `revise_draft` step 17 after the 1200-second worker soft limit, and E3 was
+  skipped. After provider-stream fix `ae1afbc`, the user recovered E2. The browser
+  driver resumed at HEAD `38eb6a6`, captured E2 without resubmitting it and ran
+  E3 once. All 3 turns are now completed and captured; E3 took about 78.4 seconds
+  with zero tool errors. Input/generated-file hashes remained unchanged, and
+  SQL-only audit found no legal selection/tool events. Earlier failure evidence
+  is retained under `history/before-E3-report-update/`. This is a recovered run
+  spanning code revisions; raw prompt addenda were not captured.
+
+The local Excel collector was repaired to support absent optional raw capture
+and preserve same-named artifacts in separate artifact-ID directories. Evidence,
+limitations and verification commands are in each run's `REPORT.md`,
+`quality-review.json` and `RUN-NOTES.md`.

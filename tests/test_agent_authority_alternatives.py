@@ -70,13 +70,14 @@ def test_alternative_queries_reject_invalid_types_and_blank_phrases(invalid):
     assert raw == original
 
 
-def test_alternatives_require_a_primary_query_without_mutating_arguments():
-    raw = arguments(query=None, alternative_queries=['Alternative phrase'])
+def test_alternatives_are_cleared_without_a_primary_query():
+    raw = arguments(query=None, alternative_queries=['Alternative phrase'],
+                    search_remaining_opinions=False)
     original = copy.deepcopy(raw)
-    with pytest.raises(ValueError):
-        agent_tools.ReadAuthority.model_validate(raw)
-    with pytest.raises(ValueError):
-        agent_tools.arguments('read_authority', raw)
+    parsed = agent_tools.ReadAuthority.model_validate(raw)
+    assert parsed.alternative_queries == []
+    parsed = agent_tools.arguments('read_authority', raw)
+    assert parsed.alternative_queries == []
     assert raw == original
 
 

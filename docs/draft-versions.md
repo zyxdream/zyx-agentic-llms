@@ -25,6 +25,18 @@ Its exact ID is also accepted; an older ID is rejected. Null leaves Output uncha
 Only final publication writes Output. Existing editor permission, ownership, version
 conflict checks and atomic draft/turn/publication recovery remain in place.
 
+## Per-turn Output snapshots
+
+Each agent publication already creates a confirmed `PublishedDraftVersion` and
+stores the published candidate ID on the conversation turn. New turns also store
+the version number; historical turns resolve it from the candidate. The
+conversation UI exposes **Output at this prompt** for turns that published a
+draft. `GET /api/workspace/conversations/<id>/turns/<turn>/output` returns the
+confirmed version (or the saved candidate artifact for older publications) as
+read-only Markdown. The current Output, editor and working draft are unchanged.
+A turn with several revisions publishes only its final candidate; intermediate
+candidates remain saved artifacts but are not turn outputs.
+
 ## Confirmed history and rollback
 
 `published_draft_versions` retains complete confirmed editor snapshots, separate

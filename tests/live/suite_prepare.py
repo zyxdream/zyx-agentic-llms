@@ -22,6 +22,8 @@ def main():
     parser.add_argument('suite', help='Suite directory, e.g. tests/live/excel-damages')
     parser.add_argument('--label', default='openai')
     parser.add_argument('--cdp-port', type=int, default=64954)
+    parser.add_argument('--model', default='',
+                        help='Optional catalog key for controller/analysis/writer, e.g. deepseek-flash.')
     args = parser.parse_args()
     pack = (ROOT / args.suite).resolve()
     cfg = json.loads((pack / 'scenarios.json').read_text())
@@ -55,12 +57,29 @@ def main():
     from scripts import dev
     os.environ.update(dev.environment())
     from backend.ai import model_settings
+    selection = None
+    if args.model:
+        settings, selection = model_settings.selected_model_settings(args.model)
+        (out / 'model-selection.json').write_text(json.dumps(selection, indent=2) + '\n')
+    else:
+        settings = model_settings.load_model_settings()
     runtime = {
         'suite': cfg['suite'],
-        'provider': os.getenv('MODEL_PROVIDER', 'openai'),
-        'model_settings': model_settings.load_model_settings(),
+        'provider': selection['provider'] if selection else os.getenv('MODEL_PROVIDER', 'openai'),
+        'model_settings': settings,
         'service_records': dev.read_state(),
     }
+    if selection:
+        controller = settings['roles']['controller']
+        preparation = settings['roles']['preparation']
+        runtime.update({
+            'model_selection': selection,
+            'controller_model': controller['model'],
+            'controller_effort': controller['effort'],
+            'effective_effort': None,
+            'preparation_model': preparation['model'],
+            'preparation_effort': preparation['effort'],
+        })
     (out / 'runtime-configuration.json').write_text(json.dumps(runtime, indent=2) + '\n')
     print(out)
 

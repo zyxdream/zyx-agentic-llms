@@ -6,6 +6,8 @@ const path = require('path'),
 const frontend = path.resolve(__dirname, '..'),
   root = path.resolve(frontend, '..');
 process.env.NODE_ENV = 'test';
+const configuredBase = process.env.WORKSPACE_BASE_PATH || '/';
+const basePath = configuredBase === '/' ? '/' : `/${configuredBase.replace(/^\/+|\/+$/g, '')}/`;
 const compiler = webpack({
   mode: 'development',
   devtool: false,
@@ -14,7 +16,7 @@ const compiler = webpack({
   output: {
     path: path.join(root, 'artifacts/workspace-replay/bundle'),
     filename: 'replay.js',
-    publicPath: '/'
+    publicPath: basePath
   },
   resolve: {
     extensions: ['.js', '.jsx', '.json'],
@@ -43,7 +45,8 @@ const compiler = webpack({
     }]
   },
   plugins: [new webpack.DefinePlugin({
-    'process.env.NODE_ENV': JSON.stringify('test')
+    'process.env.NODE_ENV': JSON.stringify('test'),
+    'process.env.WORKSPACE_BASE_PATH': JSON.stringify(basePath)
   }), new webpack.NormalModuleReplacementPlugin(/[/\\]auth[/\\]useSetHeaders(?:\.js)?$/, r => {
     r.request = path.join(root, 'tests/e2e/browser/auth-boundary.js');
   }), new webpack.NormalModuleReplacementPlugin(/[/\\]Constants(?:\.js)?$/, r => {
@@ -55,7 +58,18 @@ const app = express();
 app.use(require('webpack-dev-middleware')(compiler, {
   stats: 'errors-warnings'
 }));
-app.get('/', (req, res) => res.type('html').send('<!doctype html><html><head><title>Workspace replay</title></head><body><div id="root"></div><script src="/replay.js"></script></body></html>'));
+const shell = `<!doctype html><html><head><title>Workspace replay</title></head><body><div id="root"></div><script src="${basePath}replay.js"></script></body></html>`;
+// Serve the app shell for deep links and reloads. API calls are handled by the
+// Playwright route mock; static assets are served by webpack-dev-middleware.
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) return res.status(404).json({msg: 'Not found'});
+  if (req.path.endsWith('/replay.js')) return res.status(404).end();
+  if (basePath !== '/') {
+    const prefix = basePath.slice(0, -1);
+    if (req.path !== prefix && !req.path.startsWith(basePath)) return res.status(404).end();
+  }
+  return res.type('html').send(shell);
+});
 const server = app.listen(Number(process.env.WORKSPACE_REPLAY_PORT || 39240), '127.0.0.1', () => console.log('Workspace replay server listening'));
 function stop() {
   server.close();

@@ -496,6 +496,9 @@ def test_incomplete_provider_output_is_exposed_for_section_subdivision(monkeypat
         return SimpleNamespace(id='incomplete', status='incomplete', usage=SimpleNamespace(total_tokens=40),
                                incomplete_details=SimpleNamespace(reason='max_output_tokens'), output=[])
     monkeypatch.setattr(base, 'get_openai_client', lambda: SimpleNamespace(responses=SimpleNamespace(parse=parse)))
+    # This case exercises the unary escape hatch; streamed incomplete handling is
+    # covered by tests/test_streaming_transport.py.
+    monkeypatch.setattr(base, 'OPENAI_STREAMING', False)
     with pytest.raises(IncompleteStructuredOutput):
         base.chat_completion_parse('Some content', summaries.SectionRecord, model='gpt-6-luna',
                                    reasoning_effort='medium', max_output_tokens=32768, raise_on_incomplete=True)

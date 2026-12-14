@@ -10,6 +10,7 @@ const {
   showPanel,
   selectProject,
   send,
+  workspacePath,
   expect
 } = require('./backend.cjs');
 let backend;
@@ -279,7 +280,7 @@ test('only one status poller runs and conversation metadata is not repeatedly fe
   await open(page, backend);
   const initial = backend.count('conversations/a');
   for (let i = 0; i < 5; i++) {
-    await page.clock.runFor(2100);
+    await page.clock.runFor(3100);
     await expect.poll(() => backend.count('runs/wf_a')).toBeGreaterThan(i);
   }
   expect(backend.count('conversations/a') - initial).toBeLessThanOrEqual(1);
@@ -293,12 +294,12 @@ test('polling continues beyond 200 checks until the server timeout', async ({
   await page.clock.install();
   await open(page, backend);
   for (let i = 0; i < 205; i++) {
-    await page.clock.runFor(2100);
+    await page.clock.runFor(3100);
     await expect.poll(() => backend.count('runs/wf_a')).toBeGreaterThan(i);
   }
   backend.runs.wf_a.status = 'failed';
   backend.runs.wf_a.response = 'Server request deadline reached';
-  await page.clock.runFor(2100);
+  await page.clock.runFor(3100);
   await expect(page.getByText('Server request deadline reached', {
     exact: true
   })).toBeVisible();
@@ -537,7 +538,7 @@ test('late conversation metadata cannot undo a project switch', async ({
   page
 }) => {
   const h = hold(q => q.path === 'conversations/a');
-  await page.goto('/');
+  await page.goto(workspacePath('/'));
   await h.entered;
   await selectProject(page,'Project Two');
   await expect(page.getByRole('heading', {
@@ -564,11 +565,13 @@ test('two tabs preserve independent project and conversation selections on reloa
     name: 'Chat C',
     exact: true
   })).toBeVisible();
+  expect(new URL(second.url()).pathname).toBe(workspacePath('/projects/2/conversations/c'));
   await page.reload();
   await expect(page.getByRole('heading', {
     name: 'Chat A',
     exact: true
   })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(workspacePath('/projects/1/conversations/a'));
   await expect(page.getByRole('button',{name:'Open project Project One',exact:true})).toHaveAttribute('aria-current','true');
 });
 test('13 staggered uploads retain all source cards and readiness after reload', async ({

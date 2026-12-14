@@ -49,6 +49,10 @@ class ReadingNotesCheckpointNeeded(RuntimeError):
     """Pre-dispatch signal: let the same controller preserve notes first."""
 
 
+class CompactionWorkPending(RuntimeError):
+    """The next controller input needs summarizer work; run it as its own step."""
+
+
 class WorkingSummary(BaseModel):
     model_config = ConfigDict(extra='forbid')
     summary: str = Field(min_length=1)
@@ -184,6 +188,38 @@ def _save(row, key, value):
     service.db.session.commit()
 
 
+def _merge_context(row, values):
+    """Merge control fields without clearing the completed-batch checkpoint map."""
+    current = service.validate_execution(lock=True)
+    if current is None or current.id != row.id:
+        raise CompactionError('Agent context can only be saved by the active workflow worker.')
+    payload = json.loads(current.payload_json)
+    context = payload['agent_context']
+    for key, value in values.items():
+        if value is None:
+            context.pop(key, None)
+        else:
+            context[key] = value
+    current.payload_json = service.encode(payload)
+    service.db.session.commit()
+
+
+def compaction_pending(row):
+    """Whether compaction work is due before the controller may be called."""
+    context = json.loads(row.payload_json).get('agent_context') or {}
+    return bool(context.get('compaction_pending'))
+
+
+def mark_compaction_pending(row, reason):
+    """Record that the next invocation must run a dedicated compaction unit."""
+    _merge_context(row, {'compaction_pending': {
+        'pending': True, 'reason': reason, 'marked_at': service.now().isoformat()}})
+
+
+def clear_compaction_pending(row):
+    _merge_context(row, {'compaction_pending': None})
+
+
 def _generate_summary(prompt, model):
     from backend.ai import base
 
@@ -198,7 +234,27 @@ def _generate_summary(prompt, model):
     return summary.strip()
 
 
-def _summarize(row, initial, previous, groups, model):
+class _SummaryGate:
+    """Bound summarizer calls made by one worker invocation.
+
+    ``None`` keeps the legacy inline behaviour. Zero defers compaction to its own
+    step without a paid call; one lets that step perform exactly one call.
+    """
+
+    def __init__(self, allowance=None):
+        self.remaining = allowance
+        self.performed = 0
+
+    def summarize(self, prompt, model):
+        if self.remaining is not None and self.remaining <= 0:
+            raise CompactionWorkPending('Context compaction requires another summarizer step.')
+        if self.remaining is not None:
+            self.remaining -= 1
+        self.performed += 1
+        return _generate_summary(prompt, model)
+
+
+def _summarize(row, initial, previous, groups, model, gate):
     from backend.util.source_context import windows
 
     text = _readable(groups)
@@ -221,12 +277,12 @@ def _summarize(row, initial, previous, groups, model):
         )
         # This is a size target, not a separate context-window boundary. The
         # assembled controller request is measured with the actual summary below.
-        summary = _generate_summary(prompt, model)
+        summary = gate.summarize(prompt, model)
         _save(row, 'compaction_parts', (key, summary))
     return summary
 
 
-def _shorten_summary_to_fit(row, request, initial, summary, answers, groups, through, model, pinned=()):
+def _shorten_summary_to_fit(row, request, initial, summary, answers, groups, through, model, gate, pinned=()):
     """Repair only a complete input overflow, preserving durable shrinking work."""
     budget = usable_input_budget(request)
     items = _input(initial, summary, answers, groups, pinned)
@@ -242,7 +298,7 @@ def _shorten_summary_to_fit(row, request, initial, summary, answers, groups, thr
         key = hashlib.sha256(service.encode(['shorten-summary-v1', model, target, summary]).encode()).hexdigest()
         shortened = json.loads(row.payload_json)['agent_context'].get('compaction_parts', {}).get(key)
         if shortened is None:
-            shortened = _generate_summary(
+            shortened = gate.summarize(
                 f'Shorten the conversation summary below, aiming for approximately {target} tokens. '
                 'The complete controller input currently exceeds its usable context budget. '
                 'Preserve requirements, important findings, qualifications, source/artifact references, '
@@ -250,8 +306,8 @@ def _shorten_summary_to_fit(row, request, initial, summary, answers, groups, thr
                 'unnecessary detail; do not invent facts or resolve outstanding questions. '
                 'Purpose-specific reading notes are separate records and must not be rewritten.\n'
                 f'Existing conversation summary:\n{summary}', model)
-            if token_count(shortened) >= previous_tokens:
-                continue
+            # Cache every generated revision, including one that did not shrink,
+            # so a deferred retry cannot repeat the same unsuccessful call.
             _save(row, 'compaction_parts', (key, shortened))
         if token_count(shortened) >= previous_tokens:
             continue
@@ -266,11 +322,36 @@ def _shorten_summary_to_fit(row, request, initial, summary, answers, groups, thr
     return items
 
 
-def prepare_input(row, request, *, notes_checkpoint=False):
+def prepare_input(row, request, *, notes_checkpoint=False, defer_compaction=False):
     """Select the next controller LLM input, compacting older completed work into notes when needed.
 
-    The full step history remains saved in SQL.
+    The full step history remains saved in SQL. ``defer_compaction`` stops before
+    any summarizer call and raises ``CompactionWorkPending`` so the application
+    loop can run that work as its own worker step.
     """
+    gate = _SummaryGate(0 if defer_compaction else None)
+    return _prepare(row, request, notes_checkpoint=notes_checkpoint, gate=gate)
+
+
+def run_compaction_step(row, request):
+    """Perform at most one summarizer call and report whether more work remains.
+
+    A zero-call completion clears the pending marker; another needed call keeps
+    it so the caller dispatches a fresh worker invocation.
+    """
+    gate = _SummaryGate(1)
+    try:
+        _prepare(row, request, notes_checkpoint=False, gate=gate)
+    except CompactionWorkPending:
+        return {'performed': gate.performed, 'more': True}
+    except ReadingNotesCheckpointNeeded:
+        clear_compaction_pending(row)
+        return {'performed': gate.performed, 'more': False, 'notes_checkpoint': True}
+    clear_compaction_pending(row)
+    return {'performed': gate.performed, 'more': False}
+
+
+def _prepare(row, request, *, notes_checkpoint, gate):
     from backend.util import working_draft
     from xml.sax.saxutils import escape
     current_work = working_draft.describe(row)
@@ -370,7 +451,7 @@ def prepare_input(row, request, *, notes_checkpoint=False):
         count = low
         if reading_notes is not None and reading_checkpoints.require_checkpoint(row, groups[count - 1].end):
             raise ReadingNotesCheckpointNeeded()
-        summary = _summarize(row, initial, summary, groups[:count], utility['model'])
+        summary = _summarize(row, initial, summary, groups[:count], utility['model'], gate)
         through = groups[count - 1].end
         _save(row, 'working_context', {'summary': summary, 'through_sequence': through})
         groups = groups[count:]
@@ -380,7 +461,7 @@ def prepare_input(row, request, *, notes_checkpoint=False):
         size = estimate_text_request({**request, 'input': items})
     if size > budget:
         items = _shorten_summary_to_fit(row, request, initial, summary, answers, groups,
-                                        through, utility['model'], pinned)
+                                        through, utility['model'], gate, pinned)
     # Fixed instructions/clarifications still have to fit. Keep the shared final
     # preflight instead of silently truncating them or dropping evidence records.
     validate_text_request({**request, 'input': items})

@@ -86,6 +86,7 @@ def _resolve_workspace_user_id(session, draft_id: int) -> int | None:
     """Return the task owner only when the draft is a Workspace task."""
     row = session.execute(
         select(Project.userId)
+        .select_from(ChatThread)
         .join(Project, ChatThread.projectId == Project.id)
         .where(ChatThread.id == int(draft_id))
     ).one_or_none()

@@ -347,3 +347,15 @@ test('saved document exports show their source revision and reuse the authentica
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:saved-export');
   click.mockRestore();
 });
+
+test('shows the running step preview and live activity without treating it as a result', () => {
+  render(<AgentProgress workflowId="wf_live" value={{
+    steps: [{ id: 's1', operation: 'analyze_material', status: 'running', result: null }],
+    current: { step_id: 's1', preview: { purpose: 'Compare indemnification caps' },
+      live: { kind: 'reasoning', text: 'checking clause 4' } },
+  }} />);
+  expect(screen.getByText('analyze material — running')).toBeTruthy();
+  expect(screen.getByText('Compare indemnification caps')).toBeTruthy();
+  expect(screen.getByText('checking clause 4')).toBeTruthy();
+  expect(screen.queryByText('View saved result')).toBeNull();
+});

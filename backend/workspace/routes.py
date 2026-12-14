@@ -6,8 +6,9 @@ from flask import Blueprint, request, send_file, current_app
 from sqlalchemy.exc import IntegrityError
 from backend.auth import auth_required, current_user
 from backend.database import db
-from backend.models import Project, ChatThread, DraftDocument, WorkspaceRun, AgentArtifact, DocumentPreparation, UploadedFiles, UploadGroup
+from backend.models import Project, ChatThread, DraftDocument, WorkspaceRun, AgentArtifact, DocumentPreparation, UploadedFiles, UploadGroup, ConversationTurn, PublishedDraftVersion
 from backend.util import workspace_store, workspace_service as runs, document_preparation as preparation
+from backend.util.document_drafts import draft_to_markdown
 from backend.util.account_access import require_enabled_account
 from backend.workspace_runs import guarded
 from backend.workspace.project_access import lock_project
@@ -110,20 +111,31 @@ def conversation(conversation_id):
     document=workspace_store.document_for_chat(value.id)
     stored_turns=workspace_store.turns(value.id)
     history=[{'id':t.id,'run_id':t.run_id,'query':t.user_text,'response':t.assistant_text,'metadata':json.loads(t.metadata_json or '{}'),'created_at':t.created_at.isoformat()} for t in stored_turns]
+    # Historical turns predate the stored version number. Resolve it from the
+    # confirmed version so the per-turn Output action can show its version.
+    versions={v.candidate_id:v.draft_version for v in PublishedDraftVersion.query.filter_by(document_id=document.id).all() if v.candidate_id}
+    for item in history:
+        meta=item['metadata']
+        if not meta.get('draft_version') and meta.get('candidate_id') in versions:
+            meta['draft_version']=versions[meta['candidate_id']]
     known={t.run_id for t in stored_turns if t.run_id}
     saved_runs=WorkspaceRun.query.filter_by(chat_thread_id=value.id).order_by(WorkspaceRun.created_at,WorkspaceRun.id).all()
     overlays=[]
     for run in saved_runs:
         if run.id in known:continue
         original=json.loads(run.data_json)
+        if original.get('_comparison'):
+            continue
         result=json.loads(run.result_json) if run.result_json else {}
         overlays.append({'id':run.id,'run_id':run.id,'query':original.get('display_user_message') or original['query'],
             'response':result.get('response') or run.error_message or '', 'status':run.status,
             'created_at':run.created_at.isoformat(), 'metadata':{'prompt_attachments':original.get('promptAttachments',[]), 'output_files':result.get('output_files',[])}})
     history=sorted(history+overlays,key=lambda t:(t['created_at'],t['id']))
     active=next((r for r in saved_runs if r.active_chat_thread_id==value.id),None)
+    from backend.workspace import comparisons
     result={**conversation_view(value),'document_id':document.public_id,'document':state['draft'],
-        'document_version':document.draft_version,'history':history,'active_run':runs.status(active) if active else None}
+        'document_version':document.draft_version,'history':history,'active_run':runs.status(active) if active else None,
+        'comparisons':comparisons.summaries(list(reversed(saved_runs)))}
     db.session.commit()
     return result
 
@@ -147,6 +159,118 @@ def submit(conversation_id):
     if prior is None:increment_task_analytics(chat.id,{'promptsSent':1},user_id=current_user.id)
     return runs.status(row),202
 
+
+@bp.post('/conversations/<conversation_id>/comparisons')
+@auth_required
+@guarded
+def submit_comparison(conversation_id):
+    from backend.workspace import comparisons
+    chat = owned_chat(conversation_id)
+    data = dict(request.get_json(silent=True) or {})
+    data['conversation_id'] = data['chat_thread_id'] = chat.public_id
+    data['document_snapshot'] = preparation.build_snapshot(current_user.id, chat.public_id, data)
+    db.session.commit()
+    row = comparisons.submit(current_user.id, data)
+    preparation.mark_snapshot_committed(json.loads(row.data_json)['document_snapshot'])
+    comparisons.dispatch(row)
+    return comparisons.status(row), 202
+
+
+def owned_comparison(comparison_id):
+    from backend.workspace import comparisons
+    row = runs.owned(comparison_id, current_user.id)
+    if not comparisons.is_comparison(row):
+        raise runs.WorkflowNotFound('Comparison not found')
+    return row
+
+
+def owned_generator(comparison_id, generator_id):
+    from backend.workspace import comparisons
+    comparison = owned_comparison(comparison_id)
+    if generator_id not in comparisons.details(comparison)['run_ids']:
+        raise runs.WorkflowNotFound('Generator not found in this comparison')
+    return comparison, runs.owned(generator_id, current_user.id)
+
+
+@bp.get('/comparisons/<comparison_id>')
+@auth_required
+@guarded
+def comparison_progress(comparison_id):
+    from backend.workspace import comparisons
+    return comparisons.status(owned_comparison(comparison_id))
+
+
+@bp.post('/comparisons/<comparison_id>/cancel')
+@auth_required
+@guarded
+def comparison_cancel(comparison_id):
+    from backend.workspace import comparisons
+    row = owned_comparison(comparison_id)
+    comparisons.stop(row, cancelled=True)
+    return comparisons.status(row)
+
+
+@bp.post('/comparisons/<comparison_id>/retry')
+@auth_required
+@guarded
+def comparison_retry_preparation(comparison_id):
+    from backend.workspace import comparisons
+    row = owned_comparison(comparison_id)
+    comparisons.retry_preparation(row)
+    comparisons.dispatch(row)
+    return comparisons.status(row)
+
+
+@bp.post('/comparisons/<comparison_id>/generators/<generator_id>/retry')
+@auth_required
+@guarded
+def comparison_retry(comparison_id, generator_id):
+    from backend.workspace import comparisons
+    from backend.agent_tasks import dispatch
+    _, generator = owned_generator(comparison_id, generator_id)
+    comparisons.retry_generator(generator)
+    dispatch(generator)
+    return runs.status(generator)
+
+
+@bp.post('/comparisons/<comparison_id>/generators/<generator_id>/confirm')
+@auth_required
+@guarded
+def comparison_confirm(comparison_id, generator_id):
+    from backend.agent_tasks import answer_question
+    comparison, generator = owned_generator(comparison_id, generator_id)
+    decision = (request.get_json(silent=True) or {}).get('decision') or {}
+    if decision.get('cancelled'):
+        from backend.workspace import comparisons
+        comparisons.stop(comparison, cancelled=True)
+    else:
+        answer_question(generator, decision)
+    return runs.status(generator)
+
+
+@bp.get('/comparisons/<comparison_id>/generators/<generator_id>/output')
+@auth_required
+@guarded
+def comparison_output(comparison_id, generator_id):
+    _, generator = owned_generator(comparison_id, generator_id)
+    if generator.status != 'completed':
+        raise ValueError('This generator has not completed.')
+    return {'run_id': generator.id, 'result': json.loads(generator.result_json)}
+
+
+@bp.post('/comparisons/<comparison_id>/judges/<judge_id>/retry')
+@auth_required
+@guarded
+def comparison_retry_judge(comparison_id, judge_id):
+    from backend.workspace import comparisons, comparison_judges
+    comparison = owned_comparison(comparison_id)
+    if judge_id not in comparisons.details(comparison).get('judge_ids', []):
+        raise runs.WorkflowNotFound('Judge not found in this comparison')
+    judge = runs.owned(judge_id, current_user.id)
+    comparison_judges.retry(judge)
+    comparison_judges.dispatch(judge)
+    return comparison_judges.status(judge)
+
 @bp.get('/conversations/<conversation_id>/runs/active')
 @auth_required
 @guarded
@@ -154,6 +278,55 @@ def active_run(conversation_id):
     chat=owned_chat(conversation_id)
     row=WorkspaceRun.query.filter_by(active_chat_thread_id=chat.id,user_id=current_user.id).first()
     return {'run':runs.status(row) if row else None}
+
+
+@bp.get('/models')
+@auth_required
+@guarded
+def models():
+    """Selectable models for the composer; never exposes provider credentials."""
+    from backend.ai import model_catalog, comparison_judge
+    value = model_catalog.public_catalog()
+    value['judge_models'] = [{**{field: selection[field] for field in ('key', 'label', 'provider', 'model')},
+                              'available': model_catalog.available(selection)}
+                             for selection in comparison_judge.candidates()]
+    return value
+
+
+@bp.get('/conversations/<conversation_id>/turns/<turn_id>/output')
+@auth_required
+@guarded
+def turn_output(conversation_id, turn_id):
+    """Return the read-only Output snapshot published by one completed turn."""
+    chat=owned_chat(conversation_id)
+    turn=ConversationTurn.query.filter_by(id=turn_id,chat_thread_id=chat.id).first()
+    if turn is None:
+        raise runs.WorkflowNotFound('Turn not found')
+    meta=json.loads(turn.metadata_json or '{}')
+    candidate_id=meta.get('candidate_id')
+    if not candidate_id:
+        raise runs.WorkflowNotFound('No output was published for this turn')
+    document=workspace_store.document_for_chat(chat.id)
+    if document is not None:
+        version=PublishedDraftVersion.query.filter_by(document_id=document.id,candidate_id=candidate_id).first()
+        if version is not None:
+            draft=json.loads(version.draft_json)
+            return {'turn_id':turn.id,'run_id':turn.run_id,'candidate_id':candidate_id,
+                    'draft_version':version.draft_version,'version_id':version.id,
+                    'source':version.source,'created_at':version.created_at.isoformat(),
+                    'title':draft.get('title'),'markdown':draft_to_markdown(draft),'draft':draft}
+    # Older publications can predate the confirmed-version row. The saved
+    # candidate remains the durable fallback for the turn's own run.
+    artifact=(AgentArtifact.query.filter_by(id=candidate_id,run_id=turn.run_id,kind='draft').first()
+              if turn.run_id else None)
+    if artifact is not None:
+        content=json.loads(artifact.content_json)
+        draft=content.get('draft') or {}
+        return {'turn_id':turn.id,'run_id':turn.run_id,'candidate_id':candidate_id,
+                'draft_version':meta.get('draft_version'),'version_id':None,
+                'source':'candidate','created_at':artifact.created_at.isoformat(),
+                'title':draft.get('title'),'markdown':draft_to_markdown(draft),'draft':draft}
+    raise runs.WorkflowNotFound('No output was published for this turn')
 
 @bp.route('/documents/<document_id>',methods=['GET','PATCH'])
 @auth_required

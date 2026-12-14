@@ -11,9 +11,12 @@ import WorkspaceInspector from './WorkspaceInspector';
 import {PanelDivider, usePanelLayout} from './PanelLayout';
 import WorkspaceUploads from './WorkspaceUploads';
 import {Icon, Modal} from './WorkspaceUI';
+import {renderDocumentMarkdown} from './documentMarkdown';
 import {useProjectNavigation} from './useProjectNavigation';
 import {workspaceApi as api, readChoice, rememberChoice} from './workspaceApi';
 const terminal = v => ['completed', 'failed', 'cancelled'].includes(v?.status);
+const RUN_POLL_MS = 3000;
+const temporaryProgressError = e => e?.response?.status === 503;
 export default function Workspace({
   onSignOut
 }) {
@@ -21,6 +24,19 @@ export default function Workspace({
   const [content, setContent] = useState(null),
     [run, setRun] = useState(null),
     [query, setQuery] = useState('');
+  const [models, setModels] = useState([]),
+    [model, setModel] = useState(() => readChoice('workspace.model') || '');
+  const [judgeModels, setJudgeModels] = useState([]);
+  const [compare, setCompare] = useState(() => readChoice('workspace.mode') === 'compare');
+  const [generatorA, setGeneratorA] = useState(() => readChoice('workspace.generatorA') || '');
+  const [generatorB, setGeneratorB] = useState(() => readChoice('workspace.generatorB') || '');
+  const [judges, setJudges] = useState(() => {
+    try {
+      const saved = JSON.parse(readChoice('workspace.judges', '[]'));
+      return Array.isArray(saved) ? saved.filter(key => typeof key === 'string') : [];
+    } catch { return []; }
+  });
+  const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState(''),
     [activity, setActivity] = useState(null);
   const [editing, setEditing] = useState(false),
@@ -42,8 +58,23 @@ export default function Workspace({
   const markdown = content?.document?.markdown ?? (content?.document?.sections || []).map(s => `## ${s.section_name}\n\n${s.section_content}`).join('\n\n');
   dirtyRef.current = editing && editor !== markdown;
   const fail = useCallback(e => setError(e?.response?.data?.msg || e.message || 'The request could not be completed.'), []);
-  const beforeNavigate = useCallback(proceed => {
-    if (dirtyRef.current) setDiscard(() => proceed); else proceed();
+  const progressFailure = useRef('');
+  const noteProgressFailure = useCallback(e => {
+    if (!temporaryProgressError(e)) { fail(e); return; }
+    const message = e?.response?.data?.msg || 'Request progress is temporarily unavailable. Retry in a moment.';
+    progressFailure.current = message;
+    setError(message);
+  }, [fail]);
+  const clearRecoveredProgressError = useCallback(() => {
+    const message = progressFailure.current;
+    if (!message) return;
+    progressFailure.current = '';
+    setError(current => current === message ? '' : current);
+  }, []);
+  const beforeNavigate = useCallback((proceed, cancel) => {
+    if (!dirtyRef.current) { proceed(); return false; }
+    setDiscard({proceed, cancel});
+    return true;
   }, []);
   const nav = useProjectNavigation({beforeNavigate, onError:fail});
   const {project,chat} = nav;
@@ -81,6 +112,50 @@ export default function Workspace({
     window.addEventListener('beforeunload',warn);
     return () => window.removeEventListener('beforeunload',warn);
   },[]);
+  useEffect(() => {
+    let alive = true;
+    api('get', 'models').then(value => {
+      if (!alive) return;
+      const entries = value?.models || [];
+      setModels(entries);
+      setJudgeModels(value?.judge_models || []);
+      setModel(current => entries.some(item => item.key === current) ? current : value?.default || '');
+    }).catch(() => { /* the composer keeps the default until the catalog loads */ });
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    if (!models.length) return;
+    setGeneratorA(current => models.some(item => item.key === current && item.available) ? current : '');
+    setGeneratorB(current => models.some(item => item.key === current && item.available) ? current : '');
+  }, [models]);
+  useEffect(() => {
+    if (!judgeModels.length) return;
+    setJudges(current => current.filter(key => judgeModels.some(item => item.key === key && item.available)));
+  }, [judgeModels]);
+  const chooseModel = key => {
+    setModel(key);
+    setCompare(false);
+    rememberChoice('workspace.model', key);
+    rememberChoice('workspace.mode', 'single');
+  };
+  const chooseComparison = () => {
+    setCompare(true);
+    rememberChoice('workspace.mode', 'compare');
+  };
+  const chooseGenerator = (slot, key) => {
+    if (slot === 'a') {
+      setGeneratorA(key);
+      rememberChoice('workspace.generatorA', key);
+    } else {
+      setGeneratorB(key);
+      rememberChoice('workspace.generatorB', key);
+    }
+  };
+  const toggleJudge = key => {
+    const next = judges.includes(key) ? judges.filter(value => value !== key) : [...judges, key];
+    setJudges(next);
+    rememberChoice('workspace.judges', JSON.stringify(next));
+  };
   const navigation = useRef({project,chat,epoch:0});
   if (navigation.current.chat !== chat || navigation.current.project !== project) navigation.current = {project,chat,epoch:navigation.current.epoch + 1};
   const activitySequence = useRef(0);
@@ -121,6 +196,7 @@ export default function Workspace({
     setEditing(false);
     setEditor('');
     setSource({});
+    setSnapshot(null);
     setQuery('');
     pending.current = null;
     if (chat) {
@@ -131,10 +207,21 @@ export default function Workspace({
           setContent(v);
           setRun(v.active_run);
           setError('');
+          // A completed comparison releases the active slot, so reload it from
+          // its saved record rather than from canonical chat history.
+          const saved = !v.active_run && (v.comparisons || []).find(item => item.status === 'completed');
+          if (saved) {
+            try {
+              const restored = await api('get', `comparisons/${saved.run_id}`);
+              if (alive && restored?.comparison) setRun(restored);
+            } catch (e) {
+              // Keep the conversation usable when saved comparison details are unavailable.
+            }
+          }
           // Run polling owns active progress; do not start a second conversation poller.
         } catch (e) {
           if (alive) {
-            fail(e);
+            noteProgressFailure(e);
             timer = setTimeout(reload, 5000);
           }
         }
@@ -145,31 +232,46 @@ export default function Workspace({
       alive = false;
       clearTimeout(timer);
     };
-  }, [project, chat, fail]);
+  }, [project, chat, fail, noteProgressFailure]);
   const runId = run?.run_id,
-    runState = run?.status;
+    runState = run?.status,
+    comparisonRun = !!run?.comparison;
+  const revision = useRef('');
   useEffect(() => {
     if (!runId || terminal({
       status: runState
     })) return;
     let alive = true,
       timer;
+    revision.current = '';
     const poll = async () => {
       try {
-        const next = await api('get', `runs/${runId}`);
+        const next = comparisonRun
+          ? await api('get', `comparisons/${runId}`)
+          : await api('get', `runs/${runId}${revision.current ? `?revision=${revision.current}` : ''}`);
         if (!alive) return;
+        clearRecoveredProgressError();
+        if (!comparisonRun && next.unchanged) {
+          timer = setTimeout(poll, RUN_POLL_MS);
+          return;
+        }
+        if (!comparisonRun) revision.current = next.revision || '';
         if (terminal(next)) {
+          if (comparisonRun) {
+            setRun(next);
+            return;
+          }
           const v = await api('get', `conversations/${chat}`);
           if (!alive) return;
           setContent(v);
           setRun(v.active_run || next);
         } else {
           setRun(next);
-          timer = setTimeout(poll, 2000);
+          timer = setTimeout(poll, RUN_POLL_MS);
         }
       } catch (e) {
         if (alive) {
-          fail(e);
+          noteProgressFailure(e);
           timer = setTimeout(poll, 5000);
         }
       }
@@ -179,7 +281,7 @@ export default function Workspace({
       alive = false;
       clearTimeout(timer);
     };
-  }, [runId, runState, chat, fail]);
+  }, [runId, runState, comparisonRun, chat, fail, noteProgressFailure, clearRecoveredProgressError]);
   const active = run && !terminal(run);
   async function submit(e) {
     e.preventDefault();
@@ -195,7 +297,9 @@ export default function Workspace({
       if (catalog.documents.some(doc => doc.status !== 'ready' && doc.status !== 'cancelled' && !excluded.has(doc.document_id))) {
         throw new Error('Wait for preparation or exclude unavailable project documents or attachments.');
       }
-      const fingerprint = JSON.stringify([origin, query, [...excluded], catalog.documents.map(doc => [doc.document_id, doc.generation, doc.artifact_id])]);
+      const fingerprint = JSON.stringify([origin, query,
+        compare ? ['compare', generatorA, generatorB, judges] : model, [...excluded],
+        catalog.documents.map(doc => [doc.document_id, doc.generation, doc.artifact_id])]);
       if (pending.current?.fingerprint !== fingerprint) pending.current = {
         fingerprint,
         id: `wf_${uploadId()}`
@@ -211,9 +315,15 @@ export default function Workspace({
         promptAttachments: catalog.documents.filter(doc => doc.scope === 'chat' && doc.status !== 'cancelled' && !excluded.has(doc.document_id) && !doc.committed).map(doc => ({
           file_id: doc.document_id,
           filename: doc.filename
-        }))
+        })),
+        ...(compare ? {
+          generator_models: [generatorA, generatorB],
+          judge_models: judges
+        } : {
+          model_selection: model || undefined
+        })
       };
-      const value = await api('post', `conversations/${origin}/runs`, body);
+      const value = await api('post', compare ? `conversations/${origin}/comparisons` : `conversations/${origin}/runs`, body);
       if (!current()) return;
       setRun(value);
       preparation.clearExclusions({
@@ -248,6 +358,25 @@ export default function Workspace({
       isCurrent: current
     });
   }
+  async function comparisonControl(path, data) {
+    const target = run?.run_id;
+    if (!target) return;
+    const stillHere = navigationGuard();
+    const sequence = ++controlSequence.current;
+    const current = () => stillHere() && controlSequence.current === sequence;
+    await action(async () => {
+      await api('post', `comparisons/${target}/${path}`, data);
+      const next = await api('get', `comparisons/${target}`);
+      if (current()) setRun(next);
+    }, {
+      runId: target,
+      wasActive: true,
+      isCurrent: current
+    });
+  }
+  const comparisonStop = () => comparisonControl('cancel', {});
+  const generatorAction = (generatorId, verb, data = {}) => comparisonControl(`generators/${generatorId}/${verb}`, data);
+  const judgeRetryAction = judgeId => comparisonControl(`judges/${judgeId}/retry`, {});
   async function save() {
     const origin = chat;
     const current = navigationGuard();
@@ -314,6 +443,14 @@ export default function Workspace({
     const attachment = preparation.documents.find(doc => doc.scope === 'chat' && doc.document_id === id);
     if (attachment?.status === 'ready') readSource(`sources/${id}/content`, 'attachments');
   }
+  async function openTurnOutput(turn) {
+    if (!chat || !turn?.metadata?.candidate_id) return;
+    const current = navigationGuard();
+    await action(async () => {
+      const value = await api('get', `conversations/${chat}/turns/${turn.id}/output`);
+      if (current()) setSnapshot(value);
+    });
+  }
   async function removeDocument(document) {
     const current = navigationGuard();
     await action(async () => {
@@ -324,20 +461,29 @@ export default function Workspace({
   const projectDocuments = preparation.documents.filter(doc => doc.scope === 'matter');
   const selectedProject = nav.projects.find(p => String(p.id) === project);
   const title = nav.lists[project]?.find(c => c.id === chat)?.name || content?.name || selectedProject?.name || 'Workspace';
+  const keepEditing = () => { const cancel = discard?.cancel; setDiscard(null); cancel?.(); };
+  const discardChanges = () => { const proceed = discard?.proceed; dirtyRef.current = false; setEditing(false); setDiscard(null); proceed?.(); };
   return <div style={{'--sidebar-width':`${layout.sidebar}px`,'--inspector-width':`${layout.right}px`}} className={`workspace-shell ${layout.expanded ? 'sidebar-expanded' : 'sidebar-collapsed'} ${panelOpen ? 'with-inspector' : ''}`}>
     <ProjectSidebar navigation={nav} beforeNavigate={beforeNavigate} onSignOut={() => beforeNavigate(onSignOut)} expanded={layout.expanded} onToggle={toggleSidebar}/>
     {layout.expanded && <PanelDivider side="left" value={layout.sidebar} onResize={value => layout.resize('left',value)}/>}
     <main className="workspace-main"><header className="workspace-toolbar"><div className="conversation-heading">{selectedProject && chat && <span>{selectedProject.name}</span>}<h1 tabIndex={-1}>{title}</h1></div><div className="toolbar-actions"><button aria-label="Project documents" title="Project documents" aria-pressed={panelOpen && panel.tab === 'project-documents'} disabled={!project} onClick={() => showPanel('project-documents')}><Icon name="folder"/><span>Project documents</span>{projectDocuments.length > 0 && <span className="count-badge">{projectDocuments.length}</span>}</button><button aria-label="Output" title="Output" aria-pressed={panelOpen && panel.tab === 'output'} disabled={!content} onClick={() => showPanel('output')}><Icon name="document"/><span>Output</span></button></div></header>
       {panelWanted && !panelOpen && <p className="panel-width-notice" role="status">Widen the window to show the right panel beside the conversation.</p>}
       {error && <p className="workspace-error" role="alert">{error}</p>}
+      {nav.notice && <p className="workspace-notice" role="status">{nav.notice}<button type="button" onClick={nav.clearNotice}>Dismiss</button></p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
-        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment}/>
-        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')}/>
+        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction}/>
+        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && panel.tab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>
     </main>
     {panelOpen && <PanelDivider side="right" value={layout.right} onResize={value => layout.resize('right',value)}/> }
     <WorkspaceInspector key={panelKey} open={panelOpen} tabs={panel.tabs || []} tab={panel.tab} onTab={showPanel} onCloseTab={closeTab} onClose={closePanel} content={content} markdown={markdown} editing={editing} editor={editor} setEditor={setEditor} busy={busy} active={active} onSave={save} onEdit={() => {setEditor(markdown);setBaseVersion(content.document_version);setEditing(true);}} onDiscard={() => setEditing(false)} format={format} setFormat={setFormat} onDownload={download} preparation={preparation} onAttach={attachFiles} onFolder={() => uploads.current?.folder()} sources={source} onRead={(document,view) => readSource(`sources/${document.document_id}/content`,view)} onCloseSource={view => setSource(values => ({...values,[view]:null}))} onNextSource={value => readSource(`sources/${value.id}/content?start=${value.end}`, value.view)} onRetry={document => action(() => preparation.retry(document))} onRemove={removeDocument}/>
-    {discard && <Modal title="Unsaved document changes" onClose={() => setDiscard(null)}><p>Your document has unsaved changes. Discard them before leaving this conversation?</p><div className="dialog-actions"><button data-autofocus onClick={() => setDiscard(null)}>Keep editing</button><button className="danger-button" onClick={() => {const proceed=discard;dirtyRef.current=false;setEditing(false);setDiscard(null);proceed();}}>Discard changes</button></div></Modal>}
+    {snapshot && <Modal title={`Output at this prompt${snapshot.draft_version ? ` · v${snapshot.draft_version}` : ''}`} onClose={() => setSnapshot(null)}>
+      <p className="field-help">Read-only snapshot saved when this prompt completed{snapshot.created_at ? ` · ${new Date(snapshot.created_at).toLocaleString()}` : ''}.</p>
+      <div className="snapshot-output markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(snapshot.markdown || '')}}/>
+      {!snapshot.markdown && <p className="muted">This prompt did not publish a document.</p>}
+      <div className="dialog-actions"><button data-autofocus onClick={() => setSnapshot(null)}>Close</button><button onClick={() => {setSnapshot(null); showPanel('output');}}>Current output</button></div>
+    </Modal>}
+    {discard && <Modal title="Unsaved document changes" onClose={keepEditing}><p>Your document has unsaved changes. Discard them before leaving this conversation?</p><div className="dialog-actions"><button data-autofocus onClick={keepEditing}>Keep editing</button><button className="danger-button" onClick={discardChanges}>Discard changes</button></div></Modal>}
   </div>;
 }

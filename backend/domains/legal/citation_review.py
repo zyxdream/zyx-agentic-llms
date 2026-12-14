@@ -306,7 +306,8 @@ def preflight(row, supplied):
             problem(path + '.status', 'unconfirmed_location', value['status'],
                     'A citation with an unconfirmed source location must remain unresolved: ' + uid)
         if value['status'] == 'assessed' and not value['evidence_ids']:
-            problem(path + '.evidence_ids', 'missing_evidence', [], 'An assessed citation review finding requires supporting evidence_ids.')
+            problem(path + '.evidence_ids', 'missing_evidence', [],
+                    'An assessed citation review finding requires supporting evidence_ids: ' + uid)
         for n, evidence_id in enumerate(value['evidence_ids']):
             try:
                 saved = research._owned_row(row, evidence_id)

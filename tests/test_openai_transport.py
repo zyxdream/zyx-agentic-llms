@@ -7,6 +7,7 @@ import httpx2 as httpx
 from openai import OpenAI
 
 from backend.ai import base
+from tests.util import sse
 
 
 def test_shared_client_negotiates_supported_compression_and_reuses_client(monkeypatch):
@@ -20,7 +21,7 @@ def test_shared_client_negotiates_supported_compression_and_reuses_client(monkey
     assert constructor.call_args.kwargs['max_retries'] == 0
 
 
-def test_real_sdk_decodes_negotiated_gzip_tool_response(monkeypatch):
+def test_unary_escape_hatch_decodes_negotiated_gzip_tool_response(monkeypatch):
     observed = []
     payload = {'id': 'resp_offline', 'object': 'response', 'created_at': 1,
                'model': 'gpt-6-luna', 'status': 'completed',
@@ -37,6 +38,7 @@ def test_real_sdk_decodes_negotiated_gzip_tool_response(monkeypatch):
 
     transport = httpx.Client(transport=httpx.MockTransport(provider))
     monkeypatch.setattr(base, 'client', None)
+    monkeypatch.setattr(base, 'OPENAI_STREAMING', False)
     monkeypatch.setattr(base, 'OpenAI', lambda **kwargs: OpenAI(
         **{**kwargs, 'api_key': 'offline-placeholder'}, http_client=transport))
     try:
@@ -51,3 +53,73 @@ def test_real_sdk_decodes_negotiated_gzip_tool_response(monkeypatch):
         assert len(observed) == 1
     finally:
         transport.close()
+
+
+def test_default_streaming_path_sends_the_same_compression_header(monkeypatch):
+    observed = []
+
+    def provider(request):
+        observed.append(request.headers['accept-encoding'])
+        return httpx.Response(200, content=sse.sse(sse.completed([sse.function_call_item()])),
+                              headers={'Content-Type': 'text/event-stream'})
+
+    transport = httpx.Client(transport=httpx.MockTransport(provider))
+    monkeypatch.setattr(base, 'client', None)
+    monkeypatch.setattr(base, 'OPENAI_STREAMING', True)
+    monkeypatch.setattr(base, 'OpenAI', lambda **kwargs: OpenAI(
+        **{**kwargs, 'api_key': 'offline-placeholder'}, http_client=transport))
+    try:
+        result = base.responses_completion({'model': 'gpt-6-luna', 'input': 'Offline test'})
+        assert result is not None
+        assert result.output[0].name == 'list_documents'
+        assert observed == ['gzip, deflate']
+    finally:
+        transport.close()
+
+
+def test_malformed_stream_chunk_is_retried(monkeypatch):
+    """A truncated provider stream is a transport failure, not a final answer."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(base, 'sleep', lambda *_: None)
+    calls = []
+
+    def request():
+        calls.append(1)
+        if len(calls) == 1:
+            raise json.JSONDecodeError('unexpected end of stream', '', 0)
+        return SimpleNamespace(id='resp_retry', status='completed', output=[],
+                               output_text='ok', usage=None)
+
+    result = base._responses_with_retries(
+        model='deepseek-flash', operation='test', request=request,
+        extract=lambda response: response.output_text)
+    assert result == 'ok'
+    assert len(calls) == 2
+
+
+def test_schema_validation_failure_is_retried(monkeypatch):
+    """A structured response that violates its schema gets one more attempt."""
+    from types import SimpleNamespace
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        colour: str
+
+    monkeypatch.setattr(base, 'sleep', lambda *_: None)
+    calls = []
+
+    def request():
+        calls.append(1)
+        return SimpleNamespace(id='resp_schema', status='completed', output=[],
+                               output_text='json text', usage=None)
+
+    def extract(response):
+        if len(calls) == 1:
+            Answer.model_validate({'colour': 1})  # raises ValidationError
+        return Answer(colour='teal')
+
+    result = base._responses_with_retries(
+        model='deepseek-flash', operation='test', request=request, extract=extract)
+    assert result.colour == 'teal'
+    assert len(calls) == 2

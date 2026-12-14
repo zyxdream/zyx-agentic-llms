@@ -6,7 +6,8 @@ confirmation save their changes before dispatching an agent task.
 """
 from functools import wraps
 import json
-from flask import Blueprint, request, send_file
+import re
+from flask import Blueprint, request, send_file, current_app
 from backend.auth import auth_required, current_user
 from sqlalchemy.exc import OperationalError, IntegrityError
 from backend.database import db
@@ -46,7 +47,9 @@ def guarded(fn):
             return ({'msg': 'Another request is active in this chat.'}, 409)
         except OperationalError:
             db.session.rollback()
-            return ({'msg': 'Request progress is unavailable. Check database migrations and retry.'}, 503)
+            current_app.logger.exception('Workspace request progress failed')
+            return ({'code': 'progress_unavailable',
+                     'msg': 'Request progress is temporarily unavailable. Retry in a moment.'}, 503)
     return call
 
 @bp.get('/active')
@@ -62,8 +65,16 @@ def active():
 @auth_required
 @guarded
 def progress(workflow_id):
-    """Return aggregate SQL progress/result for one authorized submitted prompt."""
-    return service.status(service.owned(workflow_id, current_user.id))
+    """Return aggregate SQL progress/result for one authorized submitted prompt.
+
+    ``?revision=`` enables a cheap unchanged response while the run is active;
+    terminal runs always return the complete payload.
+    """
+    revision = request.args.get('revision')
+    if revision is not None and not re.fullmatch(r'[0-9a-f]{16}', revision):
+        revision = None
+    return service.status(service.owned(workflow_id, current_user.id),
+                          revision=revision, include_revision=True)
 
 @bp.get('/<workflow_id>/artifacts/<artifact_id>')
 @auth_required

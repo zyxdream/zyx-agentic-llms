@@ -45,7 +45,7 @@ def app_settings():
     app_url=PUBLIC['appUrl']
     frontend_port=PUBLIC['frontendPort']
     settings = {
-        'SECRET_KEY': secret, 'JWT_SECRET_KEY': secret,
+        'SECRET_KEY': secret,
         'SQLALCHEMY_DATABASE_URI': database_url, 'SQLALCHEMY_TRACK_MODIFICATIONS': False,
         'WORKSPACE_LEGAL_ENABLED': os.getenv('WORKSPACE_LEGAL_ENABLED','1') != '0',
         'LEGAL_API_TIMEOUT_SECONDS': int(os.getenv('LEGAL_API_TIMEOUT_SECONDS', '20')),
@@ -70,7 +70,7 @@ def app_settings():
             'task_ignore_result':True,'result_expires':25200,
             'broker_transport_options':{'global_keyprefix':prefix+':'},
             'result_backend_transport_options':{'global_keyprefix':prefix+':'},
-            'include':['backend.agent_tasks','backend.workspace.execution','backend.document_preparation_tasks','backend.workspace.state','backend.workspace.project_context'],
+            'include':['backend.agent_tasks','backend.workspace.execution','backend.workspace.comparisons','backend.workspace.comparison_judges','backend.document_preparation_tasks','backend.workspace.state','backend.workspace.project_context'],
         },
     }
     if E2E_MODE:settings.update(TESTING=True,E2E_CELERY_QUEUE=queue,E2E_REDIS_URL=redis_url)

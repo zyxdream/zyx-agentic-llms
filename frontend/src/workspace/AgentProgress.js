@@ -26,6 +26,7 @@ export default function AgentProgress({ workflowId, draftId, value }) {
     return () => { version.current += 1; };
   }, [workflowId]);
   const progress = saved || value;
+  const current = progress?.current;
   const load = useCallback(async () => {
     const current = version.current;
     const request = ++progressRevision.current;
@@ -92,6 +93,8 @@ export default function AgentProgress({ workflowId, draftId, value }) {
             ? 'Operation error'
             : step.status === 'ready' ? 'Completed' : step.status}
           {step.result?.message && <p>{step.result.message}</p>}
+          {step.id === current?.step_id && current?.preview?.purpose && <p className="run-preview">{current.preview.purpose}</p>}
+          {step.id === current?.step_id && current?.live?.text && <p className="run-live">{current.live.text}</p>}
           {step.result?.artifact_id && <button type="button" onClick={() => read(step.result.artifact_id)}>View saved result</button>}
         </li>
       ))}</ol>

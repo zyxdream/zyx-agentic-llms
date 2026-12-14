@@ -130,6 +130,11 @@ SYSTEM = (
     "inspect real rows. Save requested new data to output_dir; originals are read-only. Cite filename and sheet/cell/range, "
     "and distinguish cached formula values from newly calculated results. Use recalculate_workbook for actual formula evaluation; "
     "reading formulas with openpyxl does not evaluate them. When an operation fails, use its explicit error and choose the next action. "
+    "When a revision changes assumptions, computed values or inclusion flags, label original and revised states in every table, heading and finding, "
+    "and update or qualify invalidated statements, including cached-value and formatting observations. A focused patch must cover dependent statements; "
+    "if it cannot, use a full rewrite or consistency pass. A CSV has no cell types: a Python string read does not establish Excel cell formatting or "
+    "that a formula would ignore the field. Separate additive components from informational, subtotal or non-additive rows and label the latter; when "
+    "attributing several sequential changes, state the order and that individual effects depend on it. "
     "There is no tool-call cap; request/worker/context limits still apply.\n"
     "\n"
     "Deliver generated files by selecting their exact derived_file IDs in complete_task.output_file_ids. Select the final "
@@ -363,7 +368,29 @@ def add_step(row, kind, name, *, call_id=None, arguments=None):
     db.session.flush()
     return step
 
+
+TERMINAL_ACTIONS = ('complete_task', 'request_user_input')
+
+
+def ordered_calls(calls):
+    """Order one decision's tool calls with terminal controls last.
+
+    DeepSeek always enables parallel tool calls even when asked not to, so one
+    decision can pair complete_task or request_user_input with other operations.
+    The controller never saw those operations' results, so keeping the terminal
+    call last preserves single-decision semantics and leaves every other call
+    with a saved observation before publication or pause.
+    """
+    return ([call for call in calls if call['name'] not in TERMINAL_ACTIONS]
+            + [call for call in calls if call['name'] in TERMINAL_ACTIONS])
+
 def dispatch(row, *, task_id=None, recover=False):
+    from backend.workspace import comparisons
+    if comparisons.is_comparison(row):
+        return comparisons.dispatch(row, task_id=task_id, recover=recover)
+    if comparisons.is_judge(row):
+        from backend.workspace import comparison_judges
+        return comparison_judges.dispatch(row, task_id=task_id, recover=recover)
     workflow_id, task_id = (row.id, task_id or row.expected_task_id)
     if not task_id:
         return False
@@ -405,7 +432,9 @@ def initialize(row):
     from xml.sax.saxutils import escape
     from flask import current_app
     data = json.loads(row.data_json)
-    state = workspace_state.load_state_from_memory(DBMemory(db, row.chat_thread_id))
+    starting = data.get('_comparison_start')
+    state = (copy.deepcopy(starting['state']) if starting is not None else
+             workspace_state.load_state_from_memory(DBMemory(db, row.chat_thread_id)))
     utility = model_settings.run_model_setting(data, 'utility')
     conversation = conversation_context.for_request(state, data, data['query'],
                                                      doc_id=row.chat_thread_id, model=utility['model']) or {
@@ -415,9 +444,10 @@ def initialize(row):
     saved_state = {key: copy.deepcopy(state.get(key, default)) for key, default in (
         ('draft', {}), ('validated_cases', {}), ('constraints', {}),
         ('chat_thread_id', None), ('draft_document_id', None), ('draft_version', None))}
-    sections = document_sections(row)
+    sections = copy.deepcopy(starting['sections']) if starting is not None else document_sections(row)
     chat = db.session.get(ChatThread, row.chat_thread_id)
-    project = (project_context_state.payload(chat.projectId)
+    project = (copy.deepcopy(starting['project']) if starting is not None else
+               project_context_state.payload(chat.projectId)
                if chat is not None and chat.projectId else project_context_state.empty_payload())
     project['documents'] = sections['project_documents']
     current_draft = {'artifact_id': 'current_draft', 'title': saved_state['draft'].get('title'),
@@ -430,15 +460,15 @@ def initialize(row):
                              revision_id=saved_state['draft'].get('revision_id'),
                              characters=len(saved_state['draft']['markdown']))
     from backend.domains.legal.authority_research import catalogue as research_catalogue
-    authority = research_catalogue(row)
-    generated = generated_files(row)
+    authority = copy.deepcopy(starting['authority']) if starting is not None else research_catalogue(row)
+    generated = copy.deepcopy(starting['generated']) if starting is not None else generated_files(row)
     benchmark = bool(current_app.config.get('PROMPT_LAYOUT_BENCHMARK'))
     layout = data.get('prompt_layout') if benchmark else None
     summary_mode = data.get('project_summary') if benchmark else None
     if summary_mode == 'off':
         project = {**project, 'summary': '', 'status': 'empty',
                    'notice': 'Project summary disabled for this benchmark arm.'}
-    current_date = datetime.now(timezone.utc).date().isoformat()
+    current_date = starting['date'] if starting is not None else datetime.now(timezone.utc).date().isoformat()
     session_parts = ['<session_memory>', '<earlier_chat_documents>',
                      escape(service.encode(sections['earlier_chat_documents'])),
                      '</earlier_chat_documents>', '<generated_files>',
@@ -519,6 +549,9 @@ def initialize(row):
             'current_draft': current_draft, 'current_date': current_date,
             'chat_thread_id': state.get('chat_thread_id'),
             'draft_document_id': state.get('draft_document_id')}
+    if starting is not None:
+        from backend.workspace import comparisons
+        comparisons.lock_comparison(row)
     row = service.validate_execution(lock=True)
     row.payload_json = service.encode({'agent_context': {
         'working_candidate_id': None, 'state': saved_state, 'conversation': conversation,
@@ -528,6 +561,18 @@ def initialize(row):
         'prompt_layout': layout or 'v3', 'input': messages}})
     row.phase = 'agent'
     db.session.commit()
+
+def controller_request(row):
+    """Build the controller provider request without dispatching it.
+
+    Context compaction measures exactly the payload the next decision would
+    send, so its budget matches the eventual call.
+    """
+    from backend.ai.providers import current_provider
+    data = json.loads(row.data_json)
+    controller = model_settings.run_model_setting(data, 'controller')
+    return current_provider().request(model=controller['model'], effort=controller['effort'],
+                                      tools=agent_tools.definitions(row))
 
 def model_request(row):
     """Ask the controller LLM to choose the next application action.
@@ -540,16 +585,18 @@ def model_request(row):
     data = json.loads(row.data_json)
     # Controller role: chooses the next tool and decides when the run is complete.
     controller = model_settings.run_model_setting(data, 'controller')
+    capture = data.get('_comparison', {}).get('kind') == 'generator' and data['_comparison'].get('judge_input_version') == 3
+    capture_options = {'capture_completion_prompt': True} if capture else {}
     try:
         supplied = []
         def prepare(request):
-            items = agent_context.prepare_input(row, request)
+            items = agent_context.prepare_input(row, request, defer_compaction=True)
             supplied[:] = items
             return items
         try:
             result = current_provider().decide(
                 model=controller['model'], effort=controller['effort'],
-                tools=agent_tools.definitions(row), prepare_input=prepare)
+                tools=agent_tools.definitions(row), prepare_input=prepare, **capture_options)
         except agent_context.ReadingNotesCheckpointNeeded:
             # prepare_input runs before provider dispatch: no unsuccessful paid call.
             tools = [t for t in agent_tools.definitions(row) if t['name'] in
@@ -560,10 +607,14 @@ def model_request(row):
                 return items
             result = current_provider().decide(
                 model=controller['model'], effort=controller['effort'],
-                tools=tools, prepare_input=checkpoint_input)
+                tools=tools, prepare_input=checkpoint_input, **capture_options)
     except (agent_context.CompactionError, ValueError) as exc:
         raise ControllerError(str(exc) + ' Click Retry to resume saved work.') from exc
     checkpoint = dict(result.checkpoint)
+    if capture and any(c['name'] == 'complete_task' for c in result.tool_calls):
+        if result.completion_prompt is None:
+            raise ControllerError('The completion decision has no captured prompt. Click Retry to resume.')
+        checkpoint['_completion_prompt'] = result.completion_prompt
     seen = document_reading.presented_calls(row, supplied)
     if seen:
         checkpoint['presented_source_calls'] = seen
@@ -588,6 +639,9 @@ def publish(row, args, step):
         review = citation_review.preflight(row, args.citation_review_results)
         from backend.util.output_files import preflight_output_files
         verification = preflight_output_files(row, args.output_file_ids)
+        from backend.workspace import comparisons
+        if comparisons.is_generator(row):
+            return comparisons.complete_generator(row, args, step, verification, review)
         return _publish(row, args, step, verification, review)
     except Exception:
         db.session.rollback()
@@ -658,6 +712,7 @@ def _publish(row, args, step, verification, review):
     if saved is not None:
         document = service.validate_document_target(row, lock=True, check_version=True)
         state['draft_version'] = workspace_store.update_document(row.chat_thread_id, document.id, state['draft'], expected_version=row.base_draft_version if row.base_draft_version is not None else document.draft_version, draft_before=prior_draft, source="agent", candidate_id=saved.id)
+        meta['draft_version'] = state['draft_version']
     workspace_store.append_turn(row.chat_thread_id, data['query'], response, meta=meta, workflow_id=row.id)
     state.pop('active_task_id', None)
     workspace_state.update_active_workflow(state, run_id=row.id, status='completed', phase='finalize', pending_turn=None, pending_confirmation=None)
@@ -690,6 +745,8 @@ def pause(row, step, args):
     row.lease_token = row.lease_until = None
     row.dispatch_pending = False
     db.session.commit()
+    from backend.workspace import comparisons
+    comparisons.refresh_for_generator(row)
 
 def answer_question(row, decision):
     from backend.util.document_preparation import validate_snapshot
@@ -709,6 +766,8 @@ def answer_question(row, decision):
     next_task_id = service.prepare_agent_dispatch(row)
     db.session.commit()
     dispatch(row, task_id=next_task_id)
+    from backend.workspace import comparisons
+    comparisons.refresh_for_generator(row)
 
 @shared_task(**TASK_OPTIONS)
 def advance(self, workflow_id):
@@ -721,12 +780,23 @@ def advance(self, workflow_id):
     if not token:
         return {'stale': True}
     row = db.session.get(service.Workflow, workflow_id)
+    from backend.util import agent_context, live_progress
     try:
         with service.execution(row.id, token), task_llm_usage_scope(row.chat_thread_id, LLM_USAGE_CHAT):
             if service.complete_published_answer(row):
                 return {'completed': True}
+            live_progress.finish()
             initialize(row)
             working_draft.ensure(row)
+            if agent_context.compaction_pending(row):
+                outcome = agent_context.run_compaction_step(row, controller_request(row))
+                row = locked_workflow(row.id, token)
+                row.phase = 'compaction' if outcome['more'] else 'agent'
+                row.last_progress_at = service.now()
+                next_task_id = service.prepare_agent_dispatch(row)
+                db.session.commit()
+                dispatch(row, task_id=next_task_id)
+                return {'compacted': True, 'more': outcome['more']}
             step = steps(row).filter(AgentStep.state != 'ready').first()
             if step is None:
                 locked_workflow(row.id, token)
@@ -735,14 +805,33 @@ def advance(self, workflow_id):
             row.phase, row.last_progress_at = ('agent' if step.kind == 'model' else 'tool', service.now())
             db.session.commit()
             if step.kind == 'model':
-                result, calls = model_request(row)
+                try:
+                    result, calls = model_request(row)
+                except agent_context.CompactionWorkPending as exc:
+                    # Compaction runs as its own worker step before the decision.
+                    row = locked_workflow(row.id, token)
+                    agent_context.mark_compaction_pending(row, str(exc))
+                    step.state, step.updated_at = ('queued', service.now())
+                    row.phase, row.last_progress_at = ('compaction', service.now())
+                    next_task_id = service.prepare_agent_dispatch(row)
+                    db.session.commit()
+                    dispatch(row, task_id=next_task_id)
+                    return {'compacting': True}
                 row = locked_workflow(row.id, token)
+                completion_prompt = result.pop('_completion_prompt', None)
+                if completion_prompt is not None:
+                    db.session.add(AgentArtifact(id=str(uuid.uuid4()), run_id=row.id,
+                        step_id=step.id, kind='completion_prompt',
+                        content_json=service.encode(completion_prompt), created_at=service.now()))
                 step.result_json, step.state = (service.encode(result), 'ready')
+                step.summary_json = None
                 receipt_summary = {k: result[k] for k in
                     ('presented_source_calls', 'reading_observations', 'reading_checkpoint_id') if k in result}
+                if 'decision_diagnostics' in result:
+                    receipt_summary['decision_diagnostics'] = result['decision_diagnostics']
                 if receipt_summary:
                     step.summary_json = service.encode(receipt_summary)
-                for call in calls:
+                for call in ordered_calls(calls):
                     add_step(row, 'tool', call['name'], call_id=call['call_id'], arguments={'raw': call['arguments']})
             else:
                 try:
@@ -802,7 +891,8 @@ def advance(self, workflow_id):
             db.session.commit()
         dispatch(row, task_id=next_task_id)
         return {'continued': True}
-    except (service.WorkflowStopped, PreparationError, ContextBudgetExceeded, SoftTimeLimitExceeded, ControllerError) as exc:
+    except (service.WorkflowStopped, PreparationError, ContextBudgetExceeded, SoftTimeLimitExceeded,
+            ControllerError, agent_context.CompactionError) as exc:
         db.session.rollback()
         stop_owned_workflow(workflow_id, token, str(exc) or 'The agent worker reached its execution timeout. Click Retry to resume saved work.')
         return {'stopped': True}
@@ -814,12 +904,49 @@ def advance(self, workflow_id):
         raise
 
 def progress(row):
-    history = [{'id': step.id, 'sequence': step.sequence, 'operation': step.name, 'status': step.state, 'result': json.loads(step.summary_json) if step.summary_json else None} for step in steps(row).filter_by(kind='tool').options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.name, AgentStep.state, AgentStep.summary_json)).all()]
+    history = [{'id': step.id, 'sequence': step.sequence, 'operation': step.name, 'status': step.state,
+                'result': json.loads(step.summary_json) if step.state == 'ready' and step.summary_json else None}
+               for step in steps(row).filter_by(kind='tool').options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.name, AgentStep.state, AgentStep.summary_json)).all()]
     artifacts = [{'id': saved.id, 'kind': saved.kind, 'url': f'workspace/runs/{row.id}/artifacts/{saved.id}'} for saved in db.session.query(AgentArtifact.id, AgentArtifact.kind).filter_by(run_id=row.id).all()]
     current = next((step['operation'] for step in history if step['status'] in ('running', 'waiting', 'queued')), 'choose_next_action')
     if current != 'choose_next_action' and current not in agent_tools.TOOL_TYPES:
         current = 'invalid_tool_call'
-    return {'steps': history, 'artifacts': artifacts, 'current_operation': current, 'stopping_reason': row.error_message}
+    return {'steps': history, 'artifacts': artifacts, 'current_operation': current,
+            'current': current_activity(row), 'stopping_reason': row.error_message}
+
+
+def current_activity(row):
+    """Describe the step the worker is executing, without exposing raw arguments."""
+    from backend.util import step_preview
+    if row.phase == 'compaction':
+        try:
+            marker = (json.loads(row.payload_json).get('agent_context') or {}).get('compaction_pending') or {}
+        except (TypeError, ValueError):
+            marker = {}
+        return {'step_id': None, 'operation': 'compaction', 'state': 'running',
+                'started_at': marker.get('marked_at'), 'elapsed_seconds': None,
+                'preview': {'label': 'Summarizing earlier steps'},
+                'live': {'kind': 'compaction', 'text': 'Summarizing earlier steps…',
+                         'updated_at': marker.get('marked_at')}}
+    step = (steps(row).filter(AgentStep.state != 'ready').order_by(AgentStep.sequence)
+            .options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.kind, AgentStep.name,
+                               AgentStep.state, AgentStep.arguments_json, AgentStep.summary_json,
+                               AgentStep.updated_at)).first())
+    if step is None:
+        return None
+    try:
+        summary = json.loads(step.summary_json) if step.summary_json else {}
+    except (TypeError, ValueError):
+        summary = {}
+    live = summary.get('live') if isinstance(summary, dict) else None
+    elapsed = None
+    if step.updated_at is not None:
+        elapsed = max(0, int((service.now() - step.updated_at).total_seconds()))
+    return {'step_id': step.id, 'operation': step.name, 'state': step.state,
+            'started_at': step.updated_at.isoformat() if step.updated_at else None,
+            'elapsed_seconds': elapsed,
+            'preview': step_preview.preview(row, step) if step.kind == 'tool' else {},
+            'live': live if isinstance(live, dict) else None}
 
 
 def system_instructions():

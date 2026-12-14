@@ -404,6 +404,9 @@ def test_resolve_format_spec_for_export_uses_responses_parse(monkeypatch):
         responses=SimpleNamespace(parse=fake_parse)
     ))
     monkeypatch.setattr(ai_base, "record_scoped_llm_response", lambda *args, **kwargs: None)
+    # This case exercises the unary escape hatch; streamed parsing is covered by
+    # tests/test_streaming_transport.py.
+    monkeypatch.setattr(ai_base, "OPENAI_STREAMING", False)
 
     result = resolve_format_spec_for_export(
         {"title": "Research Memo", "sections": []},

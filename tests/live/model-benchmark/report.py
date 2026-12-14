@@ -24,8 +24,10 @@ def main(run):
     downloads = load(run/'download-verification.json', [])
     quality = load(run/'quality-review.json', {})
     version = cfg.get('benchmark_version', state.get('benchmark_version', 'unknown'))
+    scope = state.get('scope') or []
+    scope_label = ', '.join(scope) if scope else 'all workflows'
     lines = [f'# Legal workflow results — {version}', '',
-        f"Status: **{state.get('status','unknown')}**. Application commit `{state.get('head','unknown')}`.",
+        f"Status: **{state.get('status','unknown')}** · Scope: **{scope_label}**. Application commit `{state.get('head','unknown')}`.",
         f"Provider: {runtime.get('provider','unknown')}; controller: {runtime.get('controller_model','unknown')}; effort: {runtime.get('effective_effort','unknown')}; preparation: {runtime.get('preparation_model','unknown')}.", '',
         'Execution completion, download integrity and substantive quality are separate. This report uses only this run’s saved evidence and manual review; it does not inherit findings from another benchmark.', '',
         f"Recorded: {summary.get('completed_turns',0)}/{summary.get('turns_recorded',len(metrics))} completed turns; {summary.get('agent_wall_seconds','unknown')} summed agent seconds; {summary.get('llm_calls','unknown')} recorded LLM calls; {summary.get('total_tokens','unknown')} reported tokens; {summary.get('tool_errors','unknown')} tool errors.", '',

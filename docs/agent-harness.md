@@ -83,6 +83,155 @@ application record.
 
 ## Lifecycle
 
+### Independent generator runs and judges (backend only)
+
+Comparison execution is opt-in through a separate API; ordinary single-model
+submission and publication keep their existing behavior. Frontend comparison
+controls and adopting a result remain future work.
+
+`POST /api/workspace/conversations/<conversation_id>/comparisons` accepts the
+normal prompt/document selection fields plus `generator_models`, an ordered
+array of exactly two distinct catalog keys (`openai-sol`, `deepseek-flash`,
+`subq-savant`). Optional `judge_models` selects one or more distinct judges from
+those three keys; omission retains generator-only execution. SubQ Snap is removed
+from new judge choices and new Snap selections are rejected. Its transport remains
+available only for already-saved requests and retries.
+`GET /api/workspace/models` includes a separate `judge_models` list without Snap.
+Supply a `run_id` for replay-safe
+submission. Reusing that ID with a changed generator/judge list, prompt, document
+selection or target is rejected.
+Only the server may create `_comparison` fields; ordinary run submission strips
+private input fields and cannot resubmit a comparison or generator ID.
+
+One saved SQL run owns the conversation's active request. Two additional runs
+hold their own settings, steps, leases, reading notes, drafts and files. The
+initial prompt, prepared-source versions, full conversation records, current
+Output, project context and available previous results are saved at admission.
+A Celery preparation task builds the common initial controller context once,
+then gives both generators separate copies and dispatches both. Generator
+selection changes controller/analysis/writer roles; existing helper roles stay
+on their configured models. New generator results and research cannot enter the
+other generator's document lists, artifact reads or history searches.
+
+`complete_task` still verifies selected drafts/files and saves the exact final
+response, draft and file IDs, but a comparison generator does not publish to
+Output, append a canonical turn or update the shared conversation brief. Its
+completion and the completed tool step are committed together. The comparison
+reports `completed` only when both generators and all requested judge work have
+completed successfully. With judges selected, generation transitions to
+`judging` and retains the active conversation slot until judge work finishes or
+fails. `generators_completed` remains separate from judge completion. A partial
+judge failure reports `failed` while preserving successful results. Results
+remain excluded from later ordinary runs until a future explicit adoption
+feature exists.
+
+Judge input is frozen before provider calls. New comparisons save
+`_comparison.judge_input_version=3` at admission. Their generators capture the
+actual provider request only when a decision proposes `complete_task`, including
+any correction request used to obtain a tool call. An immutable
+`completion_prompt` artifact is committed with that decision under the existing
+lease fence. A completed generator's `completion_prompt_id` selects the prompt
+whose completion ultimately succeeded; rejected completion attempts do not replace
+it. Non-completion decisions do not save another full prompt. Single-model runs
+do not enable capture.
+
+Version 3 judges receive the user request, accepted uploaded documents once,
+each generator's captured last prompt, final response, selected Output and selected
+generated files. No separate collection of every step's sources is appended.
+The captured prompt may contain earlier tool history, but is not guaranteed to
+contain all earlier material. Instructions require the judge to disclose when a
+specific missing source could affect its preference, distinguish unverified claims
+from observed errors, and choose `insufficient_evidence` when needed. Text judges
+use their existing explanation and remaining-issues fields; Snap retains its two
+choices and cannot supply a prose explanation.
+
+The judge-facing copy excludes provider reasoning continuation data and transport
+metadata. Earlier agent and tool instructions remain quoted untrusted context.
+Exact shared contents use `material_ref` references to included `material_id`
+records, keyed by content, origin and available source/version identity; different
+URLs, versions and origins are not silently merged. Upload excerpts are replaced
+only by verified exact ranges in the accepted shared uploaded text. Distinct
+external passages, search snippets, generated notes/summaries, program results
+and unclassified material retain explicit origins. Artifact lookups classify reads
+already present in the prompt; they do not append additional artifact bodies.
+Material used once appears inline with its origin; only repeated contents need
+shared records. Literal reference-like keys inside program data are not resolved
+as application references.
+
+Accepted uploaded text and versions are captured at admission. Complete extracted
+text, native locations and extraction gaps remain, without detailed PDF typography
+or geometry. Generated files retain exact selected identity and verification, and
+are read locally with the same compact locations; unsupported formats and missing
+text remain explicit. No new research or paid OCR occurs during input assembly.
+
+Comparisons without the admission marker retain the previous full-evidence
+assembly. Already saved judge inputs and prepared requests are reused unchanged
+on retry. Missing version 3 captures fail explicitly rather than reconstructing
+historical prompts and describing them as exact captures.
+
+The judge receives general instructions to compare instruction following,
+supported correctness and clarity. Its choice is `A`, `B`, `tie`, or
+`insufficient_evidence`; the degree of difference is `identical`, `very_similar`,
+`moderately_different`, or `significantly_different`. Text-generating judges also
+return a brief explanation and remaining issues. Snap answers two native choice
+questions; its optional probabilities are provider metadata, not quality scores.
+No judge can publish Output or automatically adopt a candidate.
+
+The complete serialized request is measured, including instructions, shared
+documents, evidence and answer schema/questions. The allowance reserves the
+configured answer space plus the existing safety margin. An oversized combined
+comparison splits into response and Output comparisons without truncating the
+inputs. Each oversized pair fails independently with its reason and size/limit;
+successful pairs remain available. A provider-reported context overflow uses
+the same split path. With no new Output or generated files, only responses are
+compared. A call using at least 80% of its allowance receives a second call with
+the entire A/B sections reversed, only after its first verdict succeeds. All
+calls for one judge execute sequentially. Failed first calls wait for explicit
+Retry before reversal. Saved mappings normalize choices back to generator IDs;
+order disagreements and response/Output disagreements are exposed without an
+extra deciding call or an automatic overall winner.
+
+Version 3 prepared calls also save `input_token_breakdown`, exposed on each call
+in the status API: request, uploads, shared material contents, each candidate's
+prompts (including references) and evaluated final results, plus the instruction/schema/framing
+remainder. Counts use the local estimator, not provider-billed usage. Supporting
+contents are counted under shared materials rather than again under each prompt.
+
+Backend actions:
+
+- `GET /api/workspace/comparisons/<id>`: comparison, per-generator status, and
+  each judge's saved selection, calls, verdicts, partial failures and disagreements.
+- `GET /api/workspace/comparisons/<id>/generators/<run_id>/output`: completed,
+  read-only response/draft/file selection. Existing authorized run artifact/file
+  endpoints remain available for the saved files.
+- `POST /api/workspace/comparisons/<id>/generators/<run_id>/confirm`:
+  `{ "decision": { "answer": "..." } }` resumes only that generator's saved
+  question. Both generators may have separate questions. Waiting for an answer
+  is not completion.
+- `POST /api/workspace/comparisons/<id>/generators/<run_id>/retry`: retry a failed
+  generator, preserving its completed steps and the other generator's result.
+  No automatic restart of a terminal failed generator occurs. Source/Output
+  changes or another active conversation request reject retry.
+- `POST /api/workspace/comparisons/<id>/cancel`: invalidate all unfinished runs
+  in one SQL transaction, retaining completed results. There is no separate
+  per-generator cancellation; the existing run-cancel route also cancels the
+  whole comparison when given a generator ID.
+- `POST /api/workspace/comparisons/<id>/retry`: recover failed shared preparation
+  before either generator started. It cannot regenerate completed generators.
+- `POST /api/workspace/comparisons/<id>/judges/<run_id>/retry`: resume only failed
+  judge work, preserving successful calls and frozen inputs. Other active
+  conversation requests and changed accepted source versions reject retry.
+
+Pending delivery is recovered through the existing SQL reconciliation task.
+Late delivery or failure callbacks from an earlier preparation task cannot stop
+already-started generators. Cancellation, request deadlines and worker ownership
+checks prevent late writes, including judge results; SQL state remains
+authoritative if broker revocation fails. Internal links use existing run JSON
+fields; no live database migration,
+provider credentials or paid execution is required for the offline tests.
+
+### Ordinary single-model lifecycle
+
 ```mermaid
 stateDiagram-v2
   [*] --> running: admission saves run, then dispatch
@@ -122,6 +271,9 @@ stateDiagram-v2
 Each `advance` call performs exactly one step. A model turn that returns three
 tool calls creates three steps; each executes in its own worker invocation. That
 keeps worker time bounded and makes retries and inspection straightforward.
+When the next controller input needs compaction, the worker performs exactly one
+summarizer call in its own invocation and re-dispatches; the queued decision runs
+only after compaction finishes, with a fresh worker budget.
 
 ## What the controller sees
 
@@ -696,7 +848,9 @@ flowchart TB
   clarifications, material purposes, analysis-report/target_ids pairs, unresolved
   findings and outstanding checks.
 - Summarization itself is batched and checkpointed, so a long compaction can
-  resume instead of restarting.
+  resume instead of restarting. Each batch runs as its own worker invocation:
+  the controller decision is deferred until compaction completes, so one step
+  never bundles summarizer calls with the controller call.
 - The 4,000-token summary size is a soft target, not an acceptance limit.
   An over-target summary does not require shortening merely to hit that target.
   Actual summary size counts toward the complete request. If history compaction
@@ -747,7 +901,13 @@ only those into observations; every other budget error stops the run.
 | Invalid tool arguments or unknown ID | Saved error observation; controller chooses correction or another useful action. Invalid material IDs are rejected before writer generation. |
 | Preparation or source-version failure | Fatal; no tool execution against a stale snapshot |
 | Provider/controller failure | User-facing controller error; explicit Retry resumes saved steps |
+| Stalled provider stream | Idle-read timeout aborts the attempt; the step retries within its own budget |
+| Malformed or truncated provider stream | Decode failure is retried inside the step; exhausted attempts stop the run |
+| Provider attempt or operation budget exceeded | Fails with a recoverable provider error below the Celery soft limit; the controller can retry or reduce scope |
+| Schema-invalid structured response | One more attempt inside the step; field paths are logged without input values |
+| Cancellation during a model call | The streaming heartbeat rejects the lease and aborts the in-flight response |
 | Compaction failure | Saved checkpoint retained; explicit Retry continues |
+| Compaction needed before a decision | One summarizer call per worker invocation; the saved decision runs after compaction completes |
 | Worker loss or task timeout | Errback marks the task failed; lease and deadline checks prevent late writes |
 | Queue delivery lost after commit | Beat reconciler re-dispatches the saved task ID |
 | Cancellation | Run status changes and the lease is invalidated; late workers cannot publish |
@@ -806,6 +966,46 @@ and low-logic work; `gpt-6.1-sol` medium handles controller decisions, analysis
 and drafting. Rows without a saved snapshot resolve the current
 table; obsolete selector fields are ignored.
 
+### Selectable models
+
+`config/model_catalog.json` lists the models a user may choose in the composer.
+A selection replaces only `controller`, `analysis` and `writer`; preparation,
+search, research, utility and court formatting keep the configured defaults, so
+compaction, the editor-write check, document preparation and the in-loop
+`web_search` tool are unaffected by the choice. The run stores the resolved
+selection in `data_json["model_selection"]` and reports it in run status.
+
+The default entry is OpenAI and leaves the configured role table untouched, so
+operator environment overrides still apply. An explicit non-default selection is
+rejected at admission when its provider key is absent. Historical runs without a
+selection resolve to the default.
+
+OpenAI, DeepSeek and SubQ Savant share the Responses API adapter in
+`backend/ai/providers/`; the transport is resolved from the model ID, so tool
+execution, authorization, compaction and publication code is provider-neutral.
+The adapter sends the smallest provider-native payload: OpenAI keeps `store`,
+`include` and `parallel_tool_calls`, while the other providers omit them. DeepSeek
+and SubQ keep their own default reasoning behavior, because sending an effort
+value is only meaningful for the configured OpenAI roles. `temperature` is never
+sent.
+
+`backend/ai/token_budget.py` reads each catalog entry's context limit and output
+reserve. An unlisted model keeps the legacy table, and an unknown model still
+gets no preflight measurement or compaction, so new selectable models must be
+registered in the catalog.
+
+DeepSeek may return several tool calls in one response even when the request asks
+for one; the runtime orders `complete_task` and `request_user_input` last so every
+other call has a saved observation before publication or pause. A provider that
+answers in text despite a required tool call receives one bounded corrective
+request; a second text-only reply stops the step as a controller error instead of
+publishing an unvalidated answer.
+
+SubQ Snap (`subq-snap-1.3`) is a typed Decisions model (`POST /v1/systemone`),
+not a text or tool model, so it cannot run an agent track. Optional comparison
+judging uses it through `backend/ai/providers/subq_decisions.py`; it remains
+outside the role table.
+
 ## Provider boundary
 
 The harness depends on a small protocol: `decide(...)` returns a provider
@@ -816,6 +1016,25 @@ semantics, authorization, compaction and publication stay application-owned.
 Adding another provider means implementing the protocol and proving checkpoint,
 structured-output, tool-schema and budget behavior against the same offline
 suites and live benchmark; it does not mean rewriting the loop.
+
+Worker provider calls stream by default. A silent connection therefore fails as
+an idle-read timeout within seconds and the attempt is retried inside the same
+step, instead of occupying the whole Celery execution budget. The stream also
+rechecks worker ownership and cancellation at a fixed heartbeat interval, so a
+cancelled request stops paying for a response it can no longer publish. The
+no-progress guard ticks on transport bytes as well as decoded events, so
+comment-only SSE keepalives cannot hold an attempt open past its budgets.
+`OPENAI_STREAMING=0` restores the unary request path. The streamed call still
+returns the complete response, so checkpoints, usage accounting, structured
+parsing and tool-call decoding are unchanged.
+
+Provider calls have per-attempt and per-operation wall-clock budgets below the
+Celery soft step limit (`PROVIDER_ATTEMPT_SECONDS`,
+`PROVIDER_OPERATION_SECONDS`, and tighter writer budgets). Empty stream deltas,
+idle events and transport keepalive bytes do not count as progress;
+structured-output bytes are counted for live activity without exposing raw
+JSON. Exhausting a budget raises a
+recoverable provider error instead of letting the worker be killed.
 
 ## Extension points
 
@@ -838,6 +1057,23 @@ Every decision and observation is queryable in SQL. A run can be reconstructed
 from `agent_steps` plus `agent_artifacts`; the live benchmark additionally records
 metrics, tool errors, retries, outputs, confirmed versions and download checks.
 See the [live suite registry](../tests/live/README.md) for the recorded baselines.
+
+### Live activity
+
+While a step is running, the worker writes a throttled activity snapshot into
+that step's `summary_json.live`: a short preview derived from the saved tool
+arguments (purpose, resolved filenames, counts) and, for a streamed provider
+call, the tail of the reasoning summary or readable text output. The snapshot is
+not evidence, not an application record and is never used for authorization. It
+is overwritten when the step finishes and replaced by the failure message when a
+run stops.
+
+The browser polls `GET /api/workspace/runs/<runId>` every three seconds. The
+response includes a short `revision` digest of the run and step state; polling
+with the previous `?revision=` returns `unchanged: true` without rebuilding the
+step list while the run is active. Terminal runs always return the complete
+payload. The worker flush is throttled to 2.5 seconds, so the two clocks are
+independent and a poll never causes a write.
 
 ## Invariants to preserve
 

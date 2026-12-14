@@ -3,6 +3,7 @@
   "appUrl": "http://localhost:3010",
   "frontendPort": 3010,
   "apiUrl": "/api/",
+  "basePath": "/",
   "apiOrigin": "http://127.0.0.1:5010",
   "backendPort": 5010,
   "redisPort": 6390,

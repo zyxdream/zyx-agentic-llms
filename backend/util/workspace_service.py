@@ -15,6 +15,9 @@ from backend.models import WorkspaceRun as Workflow, ChatThread, TextEntry
 from backend.util.account_access import AccountUnavailable, require_enabled_account
 _execution = ContextVar('workspace_execution', default=None)
 ACTIVE = ('running', 'awaiting_user_confirmation')
+# One ownership window per claimed step. A streaming provider call extends it
+# through heartbeat() while the worker is demonstrably alive.
+LEASE_SECONDS = 1320
 
 class WorkflowStopped(Exception):
     """Stop an obsolete/cancelled attempt without treating it as an LLM error."""
@@ -104,7 +107,7 @@ def prepare_agent_dispatch(row):
     row.updated_at = now()
     return row.expected_task_id
 
-def submit(user_id, data):
+def submit(user_id, data, *, commit=True):
     """Save an authorized prompt before any Celery message is published.
 
     Reusing a run_id with the same request returns the saved row, so an
@@ -134,10 +137,19 @@ def submit(user_id, data):
     # Freeze the role table into the run; retries reuse this snapshot.
     from backend.ai.model_settings import attach_model_settings, run_model_settings
     if existing:
+        from backend.workspace import comparisons
+        if comparisons.details(existing):
+            raise ValueError('Use the comparison API for this request.')
+        from backend.ai import model_catalog
         from backend.util.prepared_retrieval import evidence_scope
         previous = json.loads(existing.data_json)
         data = attach_model_settings(data, previous)
-        if existing.user_id != user_id or existing.chat_thread_id != draft_id or any((previous.get(key) != data.get(key) for key in ('query', 'selected_section', 'draft_mode'))) or run_model_settings(previous) != run_model_settings(data) or (evidence_scope(previous['document_snapshot']) != evidence_scope(data['document_snapshot'])):
+        if (existing.user_id != user_id or existing.chat_thread_id != draft_id
+                or any((previous.get(key) != data.get(key) for key in ('query', 'selected_section', 'draft_mode')))
+                or run_model_settings(previous) != run_model_settings(data)
+                or model_catalog.normalize_selection(previous.get('model_selection'))
+                    != model_catalog.normalize_selection(data.get('model_selection'))
+                or (evidence_scope(previous['document_snapshot']) != evidence_scope(data['document_snapshot']))):
             raise ValueError('The submitted prompt identifier is already in use')
         if data.get('draft_document_id') is not None:
             from backend.util import workspace_store
@@ -165,7 +177,8 @@ def submit(user_id, data):
     row = Workflow(id=workflow_id, user_id=user_id, chat_thread_id=draft_id, active_chat_thread_id=draft_id, draft_document_id=document.id, base_draft_version=document.draft_version, status='running', phase='agent', data_json=encode(data), draft_hash=fingerprint(draft_value(draft_id)), evidence_budget=int(current_app.config.get('WORKSPACE_EVIDENCE_TOKENS', 64000)), created_at=now(), updated_at=now(), last_progress_at=now(), deadline=now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600))))
     db.session.add(row)
     prepare_agent_dispatch(row)
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return row
 
 def validate(row):
@@ -173,6 +186,8 @@ def validate(row):
     from backend.util.document_preparation import validate_snapshot
     if row.status != 'running' or row.deadline <= now():
         raise WorkflowStopped('This request is cancelled, finished, or has reached its deadline.')
+    from backend.workspace import comparisons
+    comparisons.validate_generator(row)
     try:
         require_enabled_account(row.user_id)
     except AccountUnavailable as exc:
@@ -208,6 +223,31 @@ def before_call():
     if current_execution() is not None:
         validate_execution()
         db.session.commit()
+
+def heartbeat(seconds=None):
+    """Extend the live worker's SQL lease while a streamed provider call runs.
+
+    Only the current lease token may extend ownership, and only while the run is
+    still active and before its deadline. A zero-row update means the run was
+    cancelled, the deadline passed or another attempt owns the lease; the caller
+    then stops instead of waiting for a response that can no longer be used.
+    """
+    context = _execution.get()
+    if not context or not context['token']:
+        return False
+    instant = now()
+    extension = timedelta(seconds=LEASE_SECONDS if seconds is None else seconds)
+    updated = Workflow.query.filter(
+        Workflow.id == context['id'], Workflow.status == 'running',
+        Workflow.lease_token == context['token'],
+        Workflow.lease_until.isnot(None), Workflow.lease_until > instant,
+        Workflow.deadline > instant,
+    ).update({'lease_until': instant + extension, 'last_progress_at': instant,
+              'updated_at': instant}, synchronize_session=False)
+    db.session.commit()
+    if not updated:
+        raise WorkflowStopped('This worker no longer owns the request.')
+    return True
 
 def guard_chat_write(state, memory):
     """Authorize a prospective publication against the locked canonical draft.
@@ -301,17 +341,38 @@ def fail_task(task_id, message=None):
     return row.status == 'failed'
 
 def check_failure(row):
+    """Stop an active run only when its deadline, lease or queue wait crossed.
+
+    The common path stays read-only: polling must not take a write lock or
+    commit on every request. The condition is rechecked under the lock before
+    stopping so a concurrently renewed lease is never treated as lost.
+    """
+    row = Workflow.query.filter_by(id=row.id).populate_existing().one()
+    from backend.workspace import comparisons
+    if comparisons.is_comparison(row) and json.loads(row.payload_json or '{}').get('comparison_started'):
+        return comparisons.check_failure(row)
+    if row.status not in ACTIVE:
+        return row
+    instant = now()
+    queue_wait = int(current_app.config.get('WORKSPACE_QUEUE_WAIT_SECONDS', 1800))
+    expired = row.deadline <= instant
+    lease_lost = bool(row.status == 'running' and row.lease_until and row.lease_until <= instant)
+    queue_lost = bool(row.status == 'running' and not row.lease_until
+                      and row.last_progress_at < instant - timedelta(seconds=queue_wait))
+    if not (expired or lease_lost or queue_lost):
+        return row
     row = Workflow.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if row.status not in ACTIVE:
         db.session.commit()
         return row
-    (instant, message) = (now(), None)
+    instant = now()
+    message = None
     if row.deadline <= instant:
         message = 'The request reached its overall deadline. Click Retry to resume saved work.'
     elif row.status == 'running':
         if row.lease_until and row.lease_until <= instant:
             message = 'The request worker stopped or timed out. Click Retry to resume saved work.'
-        elif not row.lease_until and row.last_progress_at < instant - timedelta(seconds=int(current_app.config.get('WORKSPACE_QUEUE_WAIT_SECONDS', 1800))):
+        elif not row.lease_until and row.last_progress_at < instant - timedelta(seconds=queue_wait):
             message = 'No worker made progress before the queue-wait deadline. Check workers, then click Retry.'
     if message:
         stop(row, message)
@@ -319,16 +380,33 @@ def check_failure(row):
         db.session.commit()
     return row
 
-def status(row):
+def status(row, *, revision=None, include_revision=False):
+    from backend.workspace import comparisons
+    if comparisons.is_comparison(row):
+        return comparisons.status(row)
+    if comparisons.is_judge(row):
+        from backend.workspace import comparison_judges
+        return comparison_judges.status(check_failure(row))
     from backend.agent_tasks import progress
-    from backend.util import workspace_store
+    from backend.util import workspace_store, workspace_progress
     row = check_failure(row)
+    current_revision = workspace_progress.revision(row) if (include_revision or revision is not None) else None
+    if (revision is not None and revision == current_revision
+            and row.status not in ('completed', 'failed', 'cancelled')):
+        return {'run_id': row.id, 'status': row.status, 'phase': row.phase,
+                'revision': current_revision, 'unchanged': True}
     chat = db.session.get(ChatThread, row.chat_thread_id)
     document = workspace_store.document_for_chat(row.chat_thread_id, row.draft_document_id)
     agent = progress(row)
     operation = agent['current_operation']
-    label = 'Waiting for your answer' if row.status == 'awaiting_user_confirmation' else 'Finished' if row.status == 'completed' else 'Request cancelled' if row.status == 'cancelled' else 'Choosing next action' if operation == 'choose_next_action' else operation.replace('_', ' ').capitalize()
-    return {'run_id': row.id, 'conversation_id': chat.public_id, 'document_id': document.public_id, 'status': row.status, 'phase': row.phase, 'ready': row.status != 'running', 'successful': row.status == 'completed', 'state': 'REVOKED' if row.status == 'cancelled' else row.status, 'info': {'status': row.error_message or label, 'agent': agent}, 'value': json.loads(row.result_json) if row.result_json else None}
+    label = 'Waiting for your answer' if row.status == 'awaiting_user_confirmation' else 'Finished' if row.status == 'completed' else 'Request cancelled' if row.status == 'cancelled' else 'Compacting earlier steps' if row.phase == 'compaction' else 'Choosing next action' if operation == 'choose_next_action' else operation.replace('_', ' ').capitalize()
+    value = {'run_id': row.id, 'conversation_id': chat.public_id, 'document_id': document.public_id, 'status': row.status, 'phase': row.phase, 'ready': row.status not in ('running', 'pending'), 'successful': row.status == 'completed', 'state': 'REVOKED' if row.status == 'cancelled' else row.status, 'info': {'status': row.error_message or label, 'agent': agent}, 'value': json.loads(row.result_json) if row.result_json else None}
+    model = json.loads(row.data_json).get('model_selection')
+    if model:
+        value['model'] = model
+    if current_revision is not None:
+        value['revision'] = current_revision
+    return value
 
 def stop(row, message=None, cancelled=False):
     """Save a terminal status, release the active chat, and invalidate attempts.
@@ -337,6 +415,12 @@ def stop(row, message=None, cancelled=False):
     failed request's explicit Retry. Clearing ownership prevents an already
     running worker from publishing a late result after this commit.
     """
+    from backend.workspace import comparisons
+    if comparisons.is_comparison(row):
+        return comparisons.stop(row, message, cancelled=cancelled)
+    if comparisons.is_judge(row):
+        from backend.workspace import comparison_judges
+        return comparison_judges.stop(row, message, cancelled=cancelled)
     row = Workflow.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if row.status not in ACTIVE:
         db.session.rollback()
@@ -355,7 +439,12 @@ def stop(row, message=None, cancelled=False):
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(interrupted)).update({'state': 'cancelled' if cancelled else 'failed', 'summary_json': encode({'message': reason}), 'updated_at': now()}, synchronize_session='fetch')
     db.session.commit()
 
+    comparisons.refresh_for_generator(row)
+
 def cancel(row):
+    from backend.workspace import comparisons
+    if comparisons.details(row):
+        return comparisons.stop(row, cancelled=True)
     row = Workflow.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if row.status not in ACTIVE:
         return
@@ -369,6 +458,14 @@ def cancel(row):
             current_app.logger.exception('Could not revoke cancelled Workspace task')
 
 def retry(row):
+    from backend.workspace import comparisons
+    if comparisons.is_comparison(row):
+        return comparisons.retry_preparation(row)
+    if comparisons.is_generator(row):
+        return comparisons.retry_generator(row)
+    if comparisons.is_judge(row):
+        from backend.workspace import comparison_judges
+        return comparison_judges.retry(row)
     from backend.util.document_preparation import validate_snapshot
     from backend.models import AgentStep
     from backend.workspace.project_access import lock_project

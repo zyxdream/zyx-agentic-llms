@@ -2,6 +2,8 @@ const {
   expect
 } = require('../../../frontend/node_modules/@playwright/test');
 const clone = v => JSON.parse(JSON.stringify(v));
+const BASE_PATH = (process.env.WORKSPACE_BASE_PATH || '/').replace(/\/+$/, '');
+const workspacePath = path => `${BASE_PATH}${path}`;
 const terminal = r => ['completed', 'cancelled', 'failed'].includes(r.status);
 const policy = {
   max_files: 5,
@@ -100,7 +102,8 @@ class Backend {
       autoComplete: false,
       confirmComplete: true,
       answer: 'Replay answer',
-      cancelOutcome: 'cancelled'
+      cancelOutcome: 'cancelled',
+      modelsAvailable: {}
     }, options);
   }
   run(chat = 'a', status = 'running', id = 'wf_' + chat) {
@@ -254,6 +257,18 @@ class Backend {
     let m;
     if (path === 'projects' && method === 'GET') return this.json(q, {
       projects: this.projects
+    });
+    if (path === 'models' && method === 'GET') return this.json(q, {
+      default: 'openai-sol',
+      models: [{
+        key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true
+      }, {
+        key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek',
+        available: this.modelsAvailable.deepseek !== false
+      }, {
+        key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq',
+        available: this.modelsAvailable.subq !== false
+      }]
     });
     if (path === 'projects' && method === 'POST') {
       if (this.projects.some(p => p.name === body.name)) return this.json(q,{code:'project_name_conflict',msg:'You already have a project with this name.'},409);
@@ -461,22 +476,26 @@ class Backend {
     return this.requests.filter(r => r.path === path && (!method || r.method === method)).length;
   }
 }
-async function open(page, backend, chat = 'a', {panel = 'attachments'} = {}) {
+async function open(page, backend, chat = 'a', {panel = 'attachments', legacy = false} = {}) {
+  const project = chat === 'c' ? '2' : '1';
+  const route = `${BASE_PATH}/projects/${project}/conversations/${chat}`;
   await page.addInitScript(({
-    chat, panel
+    chat, panel, legacy, project
   }) => {
     if (!sessionStorage.getItem('replay-seeded')) {
-      sessionStorage.setItem('workspace.project', chat === 'c' ? '2' : '1');
-      sessionStorage.setItem('workspace.conversation', chat);
-      localStorage.setItem('workspace.project', chat === 'c' ? '2' : '1');
-      localStorage.setItem('workspace.conversation', chat);
+      if (legacy) {
+        sessionStorage.setItem('workspace.project', project);
+        sessionStorage.setItem('workspace.conversation', chat);
+        localStorage.setItem('workspace.project', project);
+        localStorage.setItem('workspace.conversation', chat);
+      }
       if (panel) sessionStorage.setItem(`workspace.panel:${chat}`, JSON.stringify({open:true,tab:panel}));
       sessionStorage.setItem('replay-seeded', '1');
     }
   }, {
-    chat, panel
+    chat, panel, legacy, project
   });
-  await page.goto('/');
+  await page.goto(legacy ? `${BASE_PATH}/` : route);
   await expect(page.getByRole('heading', {
     name: backend.chats[chat].name,
     exact: true
@@ -529,5 +548,6 @@ module.exports = {
   showPanel,
   selectProject,
   send,
+  workspacePath,
   expect
 };

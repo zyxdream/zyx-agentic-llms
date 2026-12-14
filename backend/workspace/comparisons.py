@@ -1,0 +1,496 @@
+"""Independent generator runs and optional judges; no automatic adoption.
+
+Internal links live in server-owned run data, using the existing SQL run/step
+records. Ordinary admission strips underscore-prefixed input keys. One request
+holds the conversation's active slot; its generators never publish to the chat.
+"""
+import copy
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from celery import shared_task
+from flask import current_app
+
+from backend.database import db
+from backend.models import WorkspaceRun, AgentArtifact, AgentStep, ChatThread
+from backend.util import workspace_service as service
+from backend.workspace.execution import TASK_OPTIONS, claim_workflow, locked_workflow, stop_owned_workflow, prompt_task_failed
+
+
+def details(row):
+    return json.loads(row.data_json).get('_comparison', {}) if row is not None else {}
+
+
+def is_comparison(row):
+    return details(row).get('kind') == 'comparison'
+
+
+def is_generator(row):
+    return details(row).get('kind') == 'generator'
+
+
+def is_judge(row):
+    return details(row).get('kind') == 'judge'
+
+
+def comparison_for(row):
+    value = details(row)
+    return db.session.get(WorkspaceRun, value.get('comparison_id')) if value.get('kind') in ('generator', 'judge') else row
+
+
+def summaries(rows, limit=20):
+    """Compact saved-comparison records, newest first, for conversation reload."""
+    values = []
+    for row in rows:
+        if not is_comparison(row):
+            continue
+        value = details(row)
+        values.append({'run_id': row.id, 'status': row.status, 'phase': row.phase,
+                       'models': value.get('models', []), 'created_at': row.created_at.isoformat()})
+        if len(values) == limit:
+            break
+    return values
+
+
+def lock_comparison(row):
+    # A write lock also serializes completion/cancellation on SQLite, where
+    # SELECT FOR UPDATE alone would not protect the aggregate state.
+    from backend.workspace.project_access import lock_project
+    chat = db.session.get(ChatThread, row.chat_thread_id)
+    lock_project(chat.projectId, row.user_id)
+    service.lock_publication_chat(row.chat_thread_id)
+
+
+def generators(row):
+    value = details(row)
+    return [db.session.get(WorkspaceRun, uid) for uid in value['run_ids']]
+
+
+def visible_run_ids(row):
+    """Keep unadopted comparison work out of every other run's source lists."""
+    value = details(row)
+    allowed = set(value.get('prior_run_ids', [])) if value else None
+    rows = WorkspaceRun.query.with_entities(WorkspaceRun.id, WorkspaceRun.data_json).filter_by(
+        user_id=row.user_id, chat_thread_id=row.chat_thread_id).all()
+    return [other.id for other in rows if other.id == row.id or
+            (not details(other) and (allowed is None or other.id in allowed))]
+
+
+def can_read_run(row, other):
+    if other is None or other.user_id != row.user_id or other.chat_thread_id != row.chat_thread_id:
+        return False
+    if other.id == row.id:
+        return True
+    if details(other):
+        return False
+    value = details(row)
+    return not value or other.id in value.get('prior_run_ids', [])
+
+
+def validate_generator(row):
+    if is_judge(row):
+        from backend.workspace import comparison_judges
+        return comparison_judges.validate(row)
+    if not is_generator(row):
+        return
+    comparison = comparison_for(row)
+    if (comparison is None or not is_comparison(comparison)
+            or row.id not in details(comparison)['run_ids']
+            or comparison.user_id != row.user_id or comparison.chat_thread_id != row.chat_thread_id
+            or comparison.status not in service.ACTIVE
+            or comparison.active_chat_thread_id != row.chat_thread_id
+            or comparison.deadline <= service.now()):
+        raise service.WorkflowStopped('This comparison is no longer active.')
+
+
+def submit(user_id, incoming):
+    """Atomically admit one comparison and exactly two pending generator runs."""
+    from backend.ai import model_catalog, model_settings
+    from backend.util import workspace_store, conversation_context, agent_catalogue
+    from backend.workspace import state, project_context
+    from backend.util.db import DBMemory
+    from backend.domains.legal.authority_research import catalogue
+
+    data = {k: copy.deepcopy(v) for k, v in incoming.items() if not k.startswith('_')}
+    selected = data.pop('generator_models', None)
+    from backend.ai import comparison_judge
+    judge_keys = data.pop('judge_models', None)
+    if judge_keys is not None and (not isinstance(judge_keys, list) or not judge_keys
+            or any(not isinstance(key, str) for key in judge_keys) or len(set(judge_keys)) != len(judge_keys)):
+        raise ValueError('Choose one or more distinct judge models.')
+    if (not isinstance(selected, list) or len(selected) != 2
+            or any(not isinstance(key, str) for key in selected) or len(set(selected)) != 2):
+        raise ValueError('Choose exactly two distinct generator models.')
+    for key in selected:
+        model_catalog.entry(key)
+    data['model_selection'] = selected[0]
+    data.pop('model_settings', None)  # Caller cannot override the saved helper roles.
+    existing = db.session.get(WorkspaceRun, data.get('run_id')) if data.get('run_id') else None
+    if existing is not None:
+        prior = json.loads(existing.data_json)
+        if (not is_comparison(existing) or existing.user_id != user_id
+                or existing.chat_thread_id != service.resolve_chat_identity(data)
+                or details(existing)['models'] != selected
+                or [j['key'] for j in details(existing).get('judges', [])] != (judge_keys or [])
+                or any(prior.get(k) != data.get(k) for k in ('query', 'selected_section', 'draft_mode'))):
+            raise ValueError('The submitted comparison identifier is already in use.')
+        from backend.util.prepared_retrieval import evidence_scope
+        from backend.util.document_preparation import validate_snapshot
+        validate_snapshot(user_id, existing.chat_thread_id, data['document_snapshot'])
+        if evidence_scope(prior['document_snapshot']) != evidence_scope(data['document_snapshot']):
+            raise ValueError('The submitted comparison identifier targets different documents.')
+        if data.get('draft_document_id') is not None:
+            document = workspace_store.document_for_chat(existing.chat_thread_id, data['draft_document_id'])
+            if document.id != existing.draft_document_id:
+                raise ValueError('The submitted comparison targets another Output document.')
+        return existing
+    judge_selection = comparison_judge.selections(judge_keys)
+    settings = [model_settings.selected_model_settings(key) for key in selected]
+    comparison = service.submit(user_id, data, commit=False)
+    db.session.flush()
+    accepted = json.loads(comparison.data_json)
+    prior_ids = visible_run_ids(comparison)
+    prior_ids.remove(comparison.id)
+    saved_state = state.load_state_from_memory(DBMemory(db, comparison.chat_thread_id))
+    chat = db.session.get(ChatThread, comparison.chat_thread_id)
+    previous = None
+    for prior in WorkspaceRun.query.filter(WorkspaceRun.id.in_(prior_ids), WorkspaceRun.status == 'completed').order_by(
+            WorkspaceRun.created_at.desc(), WorkspaceRun.id.desc()):
+        payload = json.loads(prior.payload_json or '{}')
+        if payload.get('agent_sources') or payload.get('intent_decision', {}).get('selected_files'):
+            previous = prior.id
+            break
+    starting = {'state': copy.deepcopy(saved_state),
+                'previous_workflow_id': previous,
+                'turns': conversation_context.available_turns(saved_state, comparison.chat_thread_id),
+                'sections': agent_catalogue.document_sections(comparison),
+                'project': project_context.payload(chat.projectId) if chat.projectId else project_context.empty_payload(),
+                'authority': catalogue(comparison), 'generated': agent_catalogue.generated_files(comparison),
+                'date': datetime.now(timezone.utc).date().isoformat()}
+    run_ids = ['wf_' + uuid.uuid4().hex for _ in selected]
+    accepted['_comparison'] = {'kind': 'comparison', 'models': selected, 'run_ids': run_ids,
+                               'prior_run_ids': prior_ids, 'judges': judge_selection,
+                               'judge_input_version': 3}
+    accepted['_comparison_start'] = starting
+    comparison.data_json = service.encode(accepted)
+    if judge_selection:
+        from backend.workspace import comparison_judge_input
+        accepted['_comparison_uploads'] = comparison_judge_input.capture_uploads(comparison)
+        comparison.data_json = service.encode(accepted)
+    comparison.phase = 'preparing'
+    for uid, (table, selection) in zip(run_ids, settings):
+        generator_data = copy.deepcopy(accepted)
+        generator_data.update(run_id=uid, model_settings=table, model_selection=selection)
+        generator_data.pop('_comparison_start')
+        generator_data.pop('_comparison_uploads', None)
+        generator_data['_comparison'] = {'kind': 'generator', 'comparison_id': comparison.id,
+                                         'prior_run_ids': prior_ids, 'judge_input_version': 3}
+        db.session.add(WorkspaceRun(id=uid, user_id=user_id, chat_thread_id=comparison.chat_thread_id,
+            active_chat_thread_id=None, draft_document_id=comparison.draft_document_id,
+            base_draft_version=comparison.base_draft_version, draft_hash=comparison.draft_hash,
+            data_json=service.encode(generator_data), status='pending', phase='preparing',
+            evidence_budget=comparison.evidence_budget, dispatch_pending=False,
+            created_at=comparison.created_at, updated_at=comparison.updated_at,
+            last_progress_at=comparison.last_progress_at, deadline=comparison.deadline))
+    if judge_selection:
+        from backend.workspace import comparison_judges
+        comparison_judges.add_runs(comparison)
+    db.session.commit()
+    return comparison
+
+
+def dispatch(row, *, task_id=None, recover=False):
+    """Deliver preparation once, then let both saved generator runs advance."""
+    from backend.agent_tasks import dispatch as dispatch_generator
+    if json.loads(row.payload_json or '{}').get('comparison_started'):
+        refresh(row)
+        if row.status in service.ACTIVE:
+            for generator in generators(row):
+                if generator.status == 'running':
+                    dispatch_generator(generator, recover=recover)
+            from backend.workspace import comparison_judges
+            for judge in comparison_judges.judges(row):
+                if judge.status == 'running':
+                    comparison_judges.dispatch(judge, recover=recover)
+        return True
+    service.check_failure(row)
+    if row.status != 'running' or row.lease_token or not row.dispatch_pending:
+        return False
+    task_id = task_id or row.expected_task_id
+    if not task_id or task_id != row.expected_task_id:
+        return False
+    if recover and row.updated_at > service.now() - timedelta(seconds=30):
+        return False
+    try:
+        start.apply_async(args=[row.id], task_id=task_id, retry=False,
+                          link_error=prompt_task_failed.s())
+    except Exception:
+        current_app.logger.exception('Comparison preparation delivery failed; saved SQL work remains pending')
+        return False
+    return True
+
+
+@shared_task(**TASK_OPTIONS)
+def start(self, comparison_id):
+    token = claim_workflow(comparison_id, task_id=self.request.id)
+    if not token:
+        return {'stale': True}
+    from backend.agent_tasks import initialize, dispatch as dispatch_generator
+    from backend.util.task_analytics import task_llm_usage_scope, LLM_USAGE_CHAT
+    row = db.session.get(WorkspaceRun, comparison_id)
+    try:
+        with service.execution(row.id, token), task_llm_usage_scope(row.chat_thread_id, LLM_USAGE_CHAT):
+            initialize(row)
+            lock_comparison(row)
+            row = locked_workflow(row.id, token)
+            payload = json.loads(row.payload_json)
+            accepted = json.loads(row.data_json)
+            for generator in generators(row):
+                generator.payload_json = service.encode(copy.deepcopy(payload))
+                data = json.loads(generator.data_json)
+                data['_conversation_context'] = payload['agent_context']['conversation']
+                data['_comparison_turns'] = accepted['_comparison_start']['turns']
+                generator.data_json = service.encode(data)
+                generator.status, generator.phase = 'running', 'agent'
+                service.prepare_agent_dispatch(generator)
+            payload['comparison_started'] = True
+            row.payload_json = service.encode(payload)
+            row.phase = 'generators'
+            row.lease_token = row.lease_until = None
+            row.expected_task_id = None
+            row.dispatch_pending = False
+            row.updated_at = row.last_progress_at = service.now()
+            db.session.commit()
+        for generator in generators(row):
+            dispatch_generator(generator)
+        return {'started': True}
+    except Exception as exc:
+        db.session.rollback()
+        lock_comparison(row)
+        stop_owned_workflow(comparison_id, token, str(exc))
+        raise
+
+
+def refresh(row):
+    """Save aggregate progress without treating it as permission to publish."""
+    from backend.workspace import comparison_judges
+    lock_comparison(row)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.status in ('cancelled', 'completed'):
+        db.session.commit()
+        return row
+    runs = generators(row)
+    if not json.loads(row.payload_json or '{}').get('comparison_started'):
+        db.session.commit()
+        return row
+    if all(g.status == 'completed' for g in runs):
+        comparison_judges.activate(row)
+        judge_runs = comparison_judges.judges(row)
+        if any(j.status == 'running' for j in judge_runs):
+            row.status, row.phase = 'running', 'judging'
+        else:
+            row.status = 'failed' if any(j.status != 'completed' for j in judge_runs) else 'completed'
+            row.active_chat_thread_id = None
+            row.phase = 'finalize'
+        row.result_json = service.encode({'generators_completed': True,
+            'run_ids': [g.id for g in runs], 'judges_completed': all(j.status == 'completed' for j in judge_runs)})
+    elif any(g.status in ('running', 'pending') for g in runs):
+        row.status, row.phase = 'running', 'generators'
+    elif any(g.status == 'awaiting_user_confirmation' for g in runs):
+        row.status, row.phase = 'awaiting_user_confirmation', 'confirm'
+    else:
+        row.status, row.phase, row.active_chat_thread_id = 'failed', 'finalize', None
+    row.updated_at = service.now()
+    row.last_progress_at = max(g.last_progress_at for g in [*runs, *comparison_judges.judges(row)])
+    db.session.commit()
+    return row
+
+
+def refresh_for_generator(row):
+    if is_generator(row) or is_judge(row):
+        refresh(comparison_for(row))
+
+
+def check_failure(row):
+    if row.status in service.ACTIVE:
+        if row.deadline <= service.now():
+            stop(row, 'The comparison reached its request deadline.')
+        else:
+            for generator in generators(row):
+                service.check_failure(generator)
+            from backend.workspace import comparison_judges
+            for judge in comparison_judges.judges(row):
+                if judge.status == 'running':
+                    service.check_failure(judge)
+            refresh(row)
+    return row
+
+
+def status(row):
+    check_failure(row)
+    from backend.workspace import comparison_judges
+    return {'run_id': row.id, 'comparison': True, 'status': row.status, 'phase': row.phase,
+            'ready': row.status not in service.ACTIVE,
+            'successful': row.status == 'completed',
+            'generators_completed': all(g.status == 'completed' for g in generators(row)),
+            'generators': [service.status(g) for g in generators(row)],
+            'judges': [comparison_judges.status(j) for j in comparison_judges.judges(row)]}
+
+
+def complete_generator(row, args, step, verification, review):
+    from backend.agent_tasks import check_editor_write
+    from backend.util import working_draft, output_files, document_reading, skill_state
+    from backend.workspace import state as workspace_state
+    from backend.domains.legal import citation_review
+    comparison = comparison_for(row)
+    lock_comparison(row)
+    WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
+    row = service.validate_execution(lock=True)
+    candidate_id = working_draft.publication_target(row, args.candidate_id)
+    context = json.loads(row.payload_json)['agent_context']
+    draft = copy.deepcopy(context['state']['draft'])
+    if candidate_id:
+        saved = AgentArtifact.query.filter_by(id=candidate_id, run_id=row.id, kind='draft').first()
+        if saved is None:
+            raise ValueError('Completion must select this generator\'s saved draft.')
+        value = json.loads(saved.content_json)
+        document = service.validate_document_target(row)
+        chat = db.session.get(ChatThread, row.chat_thread_id)
+        if (value.get('chat_thread_id') not in (None, chat.public_id)
+                or value.get('draft_document_id') not in (None, document.public_id)):
+            raise ValueError('The generator draft belongs to another conversation or document.')
+        check_editor_write(row, step, candidate=saved)
+        draft = value['draft']
+        if draft.get('format_version') == 2 and draft.get('revision_id') != saved.id:
+            raise ValueError('The generator draft revision does not match its saved result.')
+    response, _, _ = workspace_state.finalize_llm_response_for_display(
+        args.response, {**copy.deepcopy(context['state']), 'draft': draft}, None, verify_citations=False)
+    if not response.strip():
+        raise ValueError('The generator returned an empty response.')
+    response += citation_review.render(review)
+    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
+    row = service.validate_execution(lock=True)
+    files = output_files.resolve_output_files(row, args.output_file_ids, verification=verification)
+    completion = {}
+    if details(row).get('judge_input_version') == 3:
+        decision = (AgentStep.query.filter_by(run_id=row.id, kind='model', state='ready')
+                    .filter(AgentStep.sequence < step.sequence).order_by(AgentStep.sequence.desc()).first())
+        calls = json.loads(decision.result_json).get('output', []) if decision else []
+        prompt = AgentArtifact.query.filter_by(run_id=row.id, step_id=decision.id,
+            kind='completion_prompt').first() if decision else None
+        if prompt is None or not any(c.get('name') == 'complete_task' and c.get('call_id') == step.call_id for c in calls):
+            raise ValueError('The successful completion must have its own captured model prompt.')
+        completion['completion_prompt_id'] = prompt.id
+    row.result_json = service.encode({'response': response, 'text': draft,
+        'candidate_id': candidate_id, 'output_files': files, 'file_verification': verification,
+        'citation_review': review, 'comparison_id': comparison.id, **completion})
+    row.status, row.phase = 'completed', 'finalize'
+    row.lease_token = row.lease_until = None
+    row.dispatch_pending = False
+    row.error_message = None
+    row.updated_at = row.last_progress_at = service.now()
+    step.state, step.updated_at = 'ready', service.now()
+    step.result_json = service.encode({'saved': True, 'published': False, 'candidate_id': candidate_id,
+                                     'output_files': files, 'file_verification': verification})
+    step.summary_json = service.encode({'message': 'Generator result saved; Output unchanged.'})
+    skill_state.clear(row)
+    db.session.commit()
+    refresh(comparison)
+    if comparison.phase == 'judging':
+        dispatch(comparison)
+
+
+def stop(row, message=None, *, cancelled=False):
+    """Stop all unfinished work in one transaction, retaining completed results."""
+    from celery import current_app as celery_app
+    row = comparison_for(row)
+    lock_comparison(row)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.status in ('cancelled', 'completed'):
+        db.session.commit()
+        return
+    task_ids = []
+    from backend.workspace import comparison_judges
+    for run in [row, *generators(row), *comparison_judges.judges(row)]:
+        run = WorkspaceRun.query.filter_by(id=run.id).populate_existing().with_for_update().one()
+        if run is not row and run.status == 'completed':
+            continue
+        if run.expected_task_id:
+            task_ids.append(run.expected_task_id)
+        run.status, run.phase = ('cancelled' if cancelled else 'failed'), 'finalize'
+        run.active_chat_thread_id = None
+        run.lease_token = run.lease_until = None
+        run.dispatch_pending = False
+        run.updated_at = service.now()
+        run.error_message = message
+        AgentStep.query.filter_by(run_id=run.id).filter(AgentStep.state.in_(('queued', 'running', 'waiting'))).update(
+            {'state': 'cancelled' if cancelled else 'failed', 'summary_json': service.encode({'message': message or 'Comparison stopped.'})}, synchronize_session='fetch')
+    db.session.commit()
+    for uid in task_ids:
+        try:
+            celery_app.control.revoke(uid)
+        except Exception:
+            current_app.logger.warning('Could not revoke comparison task; SQL ownership already invalidated')
+
+
+def retry_generator(row):
+    from backend.workspace.project_access import lock_project
+    comparison = comparison_for(row)
+    if not is_generator(row):
+        raise ValueError('Select the failed generator to retry.')
+    if not json.loads(comparison.payload_json or '{}').get('comparison_started'):
+        raise ValueError('Retry comparison preparation before retrying a generator.')
+    chat = db.session.get(ChatThread, row.chat_thread_id)
+    lock_project(chat.projectId, row.user_id)
+    service.lock_publication_chat(row.chat_thread_id)
+    comparison = WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if comparison.status == 'cancelled' or row.status != 'failed':
+        raise ValueError('Only a failed generator in a non-cancelled comparison can be retried.')
+    active = WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first()
+    if active is not None and active.id != comparison.id:
+        raise ValueError('Another request is active in this conversation.')
+    from backend.util.document_preparation import validate_snapshot
+    validate_snapshot(row.user_id, row.chat_thread_id, json.loads(row.data_json)['document_snapshot'])
+    service.validate_document_target(row, check_version=True)
+    if service.fingerprint(service.draft_value(row.chat_thread_id)) != row.draft_hash:
+        raise ValueError('Output changed. Submit a new comparison against the current Output.')
+    deadline = service.now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600)))
+    comparison.status, comparison.phase = 'running', 'generators'
+    comparison.active_chat_thread_id = row.chat_thread_id
+    comparison.deadline = max(comparison.deadline, deadline)
+    row.status, row.phase, row.result_json, row.error_message = 'running', 'agent', None, None
+    row.deadline, row.last_progress_at = deadline, service.now()
+    AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running'))).update(
+        {'state': 'queued', 'summary_json': None, 'result_json': None}, synchronize_session='fetch')
+    service.prepare_agent_dispatch(row)
+    db.session.commit()
+
+
+def retry_preparation(row):
+    """Recover setup only; completed generators must never be regenerated here."""
+    from backend.workspace.project_access import lock_project
+    from backend.util.document_preparation import validate_snapshot
+    chat = db.session.get(ChatThread, row.chat_thread_id)
+    lock_project(chat.projectId, row.user_id)
+    service.lock_publication_chat(row.chat_thread_id)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.status != 'failed' or json.loads(row.payload_json or '{}').get('comparison_started'):
+        raise ValueError('Select the failed generator to retry; preparation is not awaiting retry.')
+    if WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first():
+        raise ValueError('Another request is active in this conversation.')
+    validate_snapshot(row.user_id, row.chat_thread_id, json.loads(row.data_json)['document_snapshot'])
+    service.validate_document_target(row, check_version=True)
+    if service.fingerprint(service.draft_value(row.chat_thread_id)) != row.draft_hash:
+        raise ValueError('Output changed. Submit a new comparison.')
+    row.status, row.phase, row.active_chat_thread_id = 'running', 'preparing', row.chat_thread_id
+    row.deadline = service.now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600)))
+    row.last_progress_at = service.now()
+    row.error_message = row.result_json = None
+    service.prepare_agent_dispatch(row)
+    for generator in generators(row):
+        generator.status, generator.phase = 'pending', 'preparing'
+        generator.deadline, generator.last_progress_at = row.deadline, service.now()
+        generator.error_message = None
+    db.session.commit()

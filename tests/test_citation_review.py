@@ -187,7 +187,7 @@ def test_invalid_outcomes_never_publish(agent,monkeypatch,problem):
     if problem=='duplicate':values.append(copy.deepcopy(values[0]))
     elif problem=='unknown':values[0]['review_item_id']='not-in-scope'
     elif problem=='blank_finding':values[0]['finding']=' \t '
-    elif problem=='missing_evidence':values[0]['status']='assessed'
+    elif problem=='missing_evidence':values[0]['status']='assessed';missing_id=values[0]['review_item_id']
     else:
         values[0]['status']='assessed';values[0]['evidence_ids']=['not-authorized']
         if problem=='generated_evidence':
@@ -199,6 +199,9 @@ def test_invalid_outcomes_never_publish(agent,monkeypatch,problem):
     operation(agent,monkeypatch,'complete_task',{'response':'Done.',
         'candidate_id':None,'citation_review_results':values})
     assert last_result(agent)['error'] and not state(agent)['chat_history']
+    if problem=='missing_evidence':
+        issue=next(i for i in last_result(agent)['issues'] if i['code']=='missing_evidence')
+        assert missing_id in issue['message']
 
 
 def test_an_opinion_read_does_not_satisfy_review_completion(agent,monkeypatch):
@@ -338,6 +341,10 @@ def test_current_checklist_and_completion_enums(agent, monkeypatch):
     definitions = {t['name']:t for t in agent_tools.definitions(agent)}
     props = definitions['complete_task']['parameters']['$defs']['CitationReviewResult']['properties']
     assert set(props['review_item_id']['enum']) == {i['review_item_id'] for i in options['review_items']}
+    description = definitions['complete_task']['description']
+    assert 'every assessed finding must include at least one supporting evidence_id' in description
+    review_field = definitions['complete_task']['parameters']['properties']['citation_review_results']
+    assert 'MUST include at least one supporting evidence_id' in review_field['description']
     assert found['research_id'] in props['evidence_ids']['items']['enum']
     operation(agent, monkeypatch, 'list_documents', {})
     listed = last_result(agent)['citation_review']

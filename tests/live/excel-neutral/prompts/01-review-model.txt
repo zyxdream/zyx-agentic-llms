@@ -1,0 +1,1 @@
+Check the attached workbook against the payments CSV and supporting notes. Summarize the sheets, explain how the totals are calculated, and identify formula errors, mismatched payments, manual overrides, or missing information. Save a short spreadsheet review in Output. Leave the workbook unchanged.
