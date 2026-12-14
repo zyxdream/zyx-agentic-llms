@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import axios from 'axios';
 import Workspace from './Workspace';
 jest.mock('axios', () => Object.assign(jest.fn(), {
@@ -602,4 +602,77 @@ test('opens a read-only Output snapshot from an earlier turn', async () => {
   expect(dialog).toHaveTextContent('Risk register');
   expect(dialog).toHaveTextContent('Earlier output.');
   expect(dialog).toHaveTextContent('Read-only snapshot');
+});
+
+function savedHistoryComparison(id, version) {
+  const a = `${id}_a`, b = `${id}_b`;
+  return comparison({run_id: id, status: 'completed', ready: true, generators_completed: true,
+    selection: {kind: 'adopted', generator_run_id: a},
+    generators: [
+      {run_id: a, model: snapshots['openai-sol'], status: 'completed', value: {
+        response: `Chosen response ${version}`, text: {markdown: `# Saved Output ${version}`}}},
+      {run_id: b, model: snapshots['deepseek-flash'], status: 'completed', value: {
+        response: `Other response ${version}`, text: {markdown: `# Other Output ${version}`}}}
+    ], judges: [{run_id: `${id}_judge`, model: {label: 'Savant'}, status: 'completed', calls: [{
+      call_id: 'combined-original', scope: 'combined', state: 'ready', mapping: {A: a, B: b},
+      result: {choice: 'A', difference_tier: 'very_similar', explanation: `Saved judge explanation ${version}`}}]}]});
+}
+
+function savedHistoryTurn(detail, version) {
+  return {id: `turn_${version}`, run_id: detail.run_id, query: `Prompt ${version}`,
+    response: `Chosen response ${version}`, metadata: {adopted_comparison_id: detail.run_id,
+      adopted_generator_run_id: detail.selection.generator_run_id, candidate_id: `draft_${version}`,
+      output_run_id: detail.selection.generator_run_id, draft_version: version}};
+}
+
+test.each([false, true])('preserves all chosen comparisons in their turns with a later active comparison: %s', async active => {
+  const normal = axios.getMockImplementation();
+  const first = savedHistoryComparison('wf_first', 2), second = savedHistoryComparison('wf_second', 3);
+  const latest = active ? comparison({run_id: 'wf_live'}) : null;
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {models: catalog, judge_models: judges}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: latest,
+      history: [savedHistoryTurn(first, 2), savedHistoryTurn(second, 3)],
+      comparisons: [{run_id: second.run_id, status: 'completed'}, {run_id: first.run_id, status: 'completed'}]}};
+    if (request.url.endsWith('/comparisons/wf_first')) return {data: first};
+    if (request.url.endsWith('/comparisons/wf_second')) return {data: second};
+    if (request.url.endsWith('/comparisons/wf_live')) return {data: latest};
+    return normal(request);
+  });
+  const {container} = render(<Workspace />);
+  await screen.findByText('Saved judge explanation 2');
+  await screen.findByText('Saved judge explanation 3');
+  expect(screen.getAllByRole('region', {name: 'Model comparison', hidden: true})).toHaveLength(active ? 3 : 2);
+  const turns = container.querySelectorAll('.history > .conversation-turn');
+  for (const [index, version] of [2, 3].entries()) {
+    const block = turns[index].querySelector('.comparison-view');
+    const response = turns[index].querySelector('.assistant-message');
+    expect(turns[index].querySelector('.comparison-history').open).toBe(false);
+    expect(block.compareDocumentPosition(response) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(response).getByRole('heading', {name: 'Final response'})).toBeInTheDocument();
+    expect(within(response).getByText(`Chosen response ${version}`)).toBeVisible();
+    expect(within(response).getByText(`Final Output · v${version}`)).toBeInTheDocument();
+    expect(within(response).getByText(`# Saved Output ${version}`)).toBeInTheDocument();
+    expect(within(block).queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
+  }
+  fireEvent.click(turns[0].querySelector('.comparison-history > summary'));
+  fireEvent.click(within(turns[0]).getByRole('button', {name: 'OpenAI GPT-6.1 Sol Output'}));
+  expect(await screen.findByRole('tab', {name: 'OpenAI GPT-6.1 Sol Output'})).toBeInTheDocument();
+  expect(screen.getByText('Saved comparison result. Read-only until you adopt it.')).toBeInTheDocument();
+  expect(screen.getAllByText('# Saved Output 2')).toHaveLength(2);
+});
+
+test('an unavailable saved comparison leaves its chosen response and Output action visible', async () => {
+  const normal = axios.getMockImplementation();
+  const first = savedHistoryComparison('wf_first', 2);
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state,
+      history: [savedHistoryTurn(first, 2)]}};
+    if (request.url.endsWith('/comparisons/wf_first')) throw new Error('Unavailable');
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByText('Saved comparison details could not be loaded.')).toBeInTheDocument();
+  expect(screen.getByText('Chosen response 2')).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Open Output · v2'})).toBeInTheDocument();
 });

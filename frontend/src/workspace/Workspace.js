@@ -46,6 +46,7 @@ export default function Workspace({
     [format, setFormat] = useState('docx');
   const [discard, setDiscard] = useState(null);
   const [selectionBusy, setSelectionBusy] = useState(false);
+  const [savedComparisons, setSavedComparisons] = useState({});
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
     const saved = readChoice('workspace.sidebar');
     return saved ? saved === 'expanded' : !window.matchMedia?.('(max-width: 767px)').matches;
@@ -82,11 +83,12 @@ export default function Workspace({
   const {project,chat} = nav;
   const panelKey = chat || `project:${project}`;
   const comparisonOutputs = {}, comparisonLabels = {};
-  if (run?.comparison) {
-    for (const generator of run.generators || []) {
+  const comparisonDetails = {...savedComparisons, ...(run?.comparison ? {[run.run_id]: run} : {})};
+  for (const detail of Object.values(comparisonDetails)) {
+    for (const generator of detail.generators || []) {
       if (generator.status !== 'completed' || !generator.value) continue;
-      const id = comparisonOutputTab(run.run_id, generator.run_id);
-      comparisonOutputs[id] = {comparisonId: run.run_id, generator};
+      const id = comparisonOutputTab(detail.run_id, generator.run_id);
+      comparisonOutputs[id] = {comparisonId: detail.run_id, generator};
       comparisonLabels[id] = `${modelLabel(models, generator.model)} Output`;
     }
   }
@@ -206,6 +208,7 @@ export default function Workspace({
       timer;
     setContent(null);
     setRun(null);
+    setSavedComparisons({});
     setEditing(false);
     setEditor('');
     setSource({});
@@ -248,6 +251,22 @@ export default function Workspace({
       clearTimeout(timer);
     };
   }, [project, chat, fail, noteProgressFailure]);
+  const savedComparisonIds = (content?.history || []).map(turn =>
+    turn.metadata?.adopted_comparison_id ||
+    ((turn.metadata?.adopted_generator_run_id || (content?.comparisons || []).some(item => item.run_id === turn.run_id))
+      ? turn.run_id : null)).filter(Boolean).join(',');
+  useEffect(() => {
+    let alive = true;
+    [...new Set(savedComparisonIds.split(',').filter(Boolean))].forEach(id => {
+      api('get', `comparisons/${id}`).then(detail => {
+        if (!detail?.comparison) throw new Error('Saved comparison is unavailable.');
+        if (alive) setSavedComparisons(values => ({...values, [id]: detail}));
+      }).catch(() => {
+        if (alive) setSavedComparisons(values => ({...values, [id]: {loadError: true}}));
+      });
+    });
+    return () => { alive = false; };
+  }, [chat, savedComparisonIds]);
   const runId = run?.run_id,
     runState = run?.status,
     comparisonRun = !!run?.comparison;
@@ -425,9 +444,9 @@ export default function Workspace({
     return resolveComparison('select', {generator_run_id: generatorId});
   };
   const discardComparison = () => resolveComparison('discard', {});
-  const openComparisonOutput = generator => {
-    if (!run?.comparison || !generator) return;
-    showPanel(comparisonOutputTab(run.run_id, generator.run_id));
+  const openComparisonOutput = (generator, comparisonId = run?.run_id) => {
+    if (!comparisonId || !generator) return;
+    showPanel(comparisonOutputTab(comparisonId, generator.run_id));
   };
   async function save() {
     if (pendingDecision) return;
@@ -527,7 +546,7 @@ export default function Workspace({
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {nav.notice && <p className="workspace-notice" role="status">{nav.notice}<button type="button" onClick={nav.clearNotice}>Dismiss</button></p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
-        <ConversationView content={content} run={run} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction} onOpenOutput={openComparisonOutput} onSelect={selectComparison} onDiscard={discardComparison} selectionBusy={selectionBusy} selectionBlocked={selectionBlocked}/>
+        <ConversationView content={content} run={run} comparisons={comparisonDetails} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction} onOpenOutput={openComparisonOutput} onSelect={selectComparison} onDiscard={discardComparison} selectionBusy={selectionBusy} selectionBlocked={selectionBlocked}/>
         <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} blocked={pendingDecision} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && activeTab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>

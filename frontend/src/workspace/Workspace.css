@@ -197,6 +197,10 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .comparison-choice small { color:var(--muted); }
 .comparison-decision .dialog-actions { display:flex; gap:8px; margin-top:8px; }
 .comparison-final { margin:6px 0; font-size:11px; color:var(--accent); font-weight:600; }
+.comparison-final-output { margin:12px 0; border:1px solid var(--border); border-radius:10px; padding:12px; }
+.comparison-history { margin-top:18px; }
+.comparison-history > summary { cursor:pointer; font-weight:600; color:var(--accent); }
+.comparison-final-output > h4 { margin:0 0 10px; }
 .comparison-card.comparison-selected { border-color:var(--accent); }
 .comparison-open-output { margin-top:8px; }
 .comparison-call .comparison-verdict { margin-top:6px; }

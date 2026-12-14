@@ -44,7 +44,7 @@ function callDetail(call) {
 
 export default function ComparisonView({
   run, models = [], controlBusy, onStop, onGeneratorAction, onJudgeRetry,
-  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false
+  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false, readOnly = false
 }) {
   const generators = run.generators || [];
   const judges = run.judges || [];
@@ -59,9 +59,9 @@ export default function ComparisonView({
   return <section className="comparison-view" aria-label="Model comparison">
     <div className="comparison-heading">
       <div><h3>Comparing models</h3><p className="comparison-overall">{STATUS[run.status] || run.status}</p></div>
-      {!run.ready && <button type="button" className="subtle-button" disabled={controlBusy} onClick={onStop}>Stop comparison</button>}
+      {!readOnly && !run.ready && <button type="button" className="subtle-button" disabled={controlBusy} onClick={onStop}>Stop comparison</button>}
     </div>
-    {run.generators_completed && completed.length === 2 && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection && <section className="comparison-decision" aria-label="Final Output choice">
+    {!readOnly && run.generators_completed && completed.length === 2 && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection && <section className="comparison-decision" aria-label="Final Output choice">
       <h4>Choose the final Output</h4>
       <p className="comparison-detail">This comparison is unfinished until you choose one result.</p>
       <div className="comparison-choices">{completed.map(generator => <label key={generator.run_id} className="comparison-choice">
@@ -80,8 +80,8 @@ export default function ComparisonView({
         <span className={`comparison-status status-${generator.status}`}>{STATUS[generator.status] || generator.status}</span>
       </header>
       {selected === generator.run_id && <p className="comparison-final" role="status">Final Output chosen</p>}
-      {generator.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>Retry {modelLabel(models, generator.model)}</button>}
-      {generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
+      {!readOnly && generator.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>Retry {modelLabel(models, generator.model)}</button>}
+      {!readOnly && generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
       {generator.status === 'completed' && generator.value && <details className="comparison-result">
         <summary>{modelLabel(models, generator.model)} result</summary>
         <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(generator.value.response || '')}}/>
@@ -119,7 +119,7 @@ export default function ComparisonView({
           </div>}
           {!!(judge.order_disagreement || []).length && <p className="comparison-error">Order disagreement: {judge.order_disagreement.join(', ')}</p>}
           {judge.response_output_disagreement && <p className="comparison-error">Response and output scopes disagree.</p>}
-          {judge.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onJudgeRetry(judge.run_id)}>Retry judge</button>}
+          {!readOnly && judge.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onJudgeRetry(judge.run_id)}>Retry judge</button>}
         </article>;
       })}
     </div>}
