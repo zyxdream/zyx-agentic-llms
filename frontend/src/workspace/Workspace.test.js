@@ -44,10 +44,7 @@ const catalog = [
   {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', available: true},
   {key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false}
 ];
-const judges = [
-  ...catalog,
-  {key: 'subq-snap', label: 'SubQ Snap 1.3', provider: 'subq', available: false}
-];
+const judges = [...catalog];
 const snapshots = {
   'openai-sol': {key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', model: 'gpt-6.1-sol', effort: 'high'},
   'deepseek-flash': {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', model: 'deepseek-v4.1-flash', effort: 'high'}

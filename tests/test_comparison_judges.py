@@ -27,7 +27,17 @@ def admit(client, monkeypatch, judge_models=None, run_id='wf_judged_comparison')
             'judge_models': ['subq-snap'] if judge_models is None else judge_models,
             'run_id': run_id}
     url = '/api/workspace/conversations/' + chat['id']
-    response = client.post(url + '/comparisons', json=data)
+    if isinstance(data['judge_models'], list) and 'subq-snap' in data['judge_models']:
+        # Historical Snap fixtures remain testable after removal from new choices.
+        # Only fixture admission uses this override; real API calls below do not.
+        selections = comparison_judge.selections
+        with monkeypatch.context() as legacy:
+            legacy.setattr(comparison_judge, 'selections', lambda keys: [
+                comparison_judge.judge_entry(key) if key == 'subq-snap'
+                else selections([key])[0] for key in keys])
+            response = client.post(url + '/comparisons', json=data)
+    else:
+        response = client.post(url + '/comparisons', json=data)
     assert response.status_code == 202, response.json
     row = db.session.get(WorkspaceRun, response.json['run_id'])
     return SimpleNamespace(client=client, row=row, chat=chat, url=url, data=data)
@@ -130,6 +140,19 @@ def test_judge_admission_is_idempotent_and_freezes_the_selection(judged):
     assert WorkspaceRun.query.count() == before
     changed = {**c.data, 'judge_models': ['deepseek-flash']}
     assert c.client.post(c.url + '/comparisons', json=changed).status_code == 400
+    assert WorkspaceRun.query.count() == before
+
+
+def test_new_snap_judge_is_rejected_and_absent_from_public_catalog(client, monkeypatch):
+    c = admit(client, monkeypatch, judge_models=['openai-sol'])
+    catalog = client.get('/api/workspace/models')
+    assert catalog.status_code == 200
+    assert 'subq-snap' not in {entry['key'] for entry in catalog.json['judge_models']}
+    assert 'subq-savant' in {entry['key'] for entry in catalog.json['models']}
+    before = WorkspaceRun.query.count()
+    response = client.post(c.url + '/comparisons', json={**c.data, 'run_id': 'wf_removed_snap',
+                                                       'judge_models': ['subq-snap']})
+    assert response.status_code == 400 and 'no longer selectable' in response.json['msg']
     assert WorkspaceRun.query.count() == before
 
 

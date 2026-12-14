@@ -289,8 +289,7 @@ def models():
     value = model_catalog.public_catalog()
     value['judge_models'] = [{**{field: selection[field] for field in ('key', 'label', 'provider', 'model')},
                               'available': model_catalog.available(selection)}
-                             for selection in [comparison_judge.judge_entry(item['key'])
-                                 for item in model_catalog.models()] + [comparison_judge.judge_entry('subq-snap')]]
+                             for selection in comparison_judge.candidates()]
     return value
 
 

@@ -93,9 +93,11 @@ controls and adopting a result remain future work.
 normal prompt/document selection fields plus `generator_models`, an ordered
 array of exactly two distinct catalog keys (`openai-sol`, `deepseek-flash`,
 `subq-savant`). Optional `judge_models` selects one or more distinct judges from
-those three keys plus `subq-snap`; omission retains generator-only execution.
-`GET /api/workspace/models` includes a separate `judge_models` list; Snap is not
-added to the ordinary generator model choices. Supply a `run_id` for replay-safe
+those three keys; omission retains generator-only execution. SubQ Snap is removed
+from new judge choices and new Snap selections are rejected. Its transport remains
+available only for already-saved requests and retries.
+`GET /api/workspace/models` includes a separate `judge_models` list without Snap.
+Supply a `run_id` for replay-safe
 submission. Reusing that ID with a changed generator/judge list, prompt, document
 selection or target is rejected.
 Only the server may create `_comparison` fields; ordinary run submission strips

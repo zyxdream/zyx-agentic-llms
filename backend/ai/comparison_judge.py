@@ -5,7 +5,6 @@ those snapshots rather than resolving model settings from a changed catalog.
 """
 import copy
 import json
-import os
 import re
 from types import SimpleNamespace
 from typing import Literal
@@ -123,6 +122,11 @@ def judge_entry(key):
         'context_limit', 'output_reserve')} | {'kind': 'text'}
 
 
+def candidates():
+    """Current selectable judges; saved Snap requests remain replayable."""
+    return [judge_entry(item['key']) for item in model_catalog.models()]
+
+
 def selections(value):
     """Validate explicitly requested judges; omission preserves generator-only mode."""
     if value is None:
@@ -132,9 +136,10 @@ def selections(value):
         raise ValueError('Choose one or more distinct judge models.')
     result = []
     for key in value:
+        if key == SNAP_KEY:
+            raise ValueError('SubQ Snap is no longer selectable as a judge. Choose another judge model.')
         saved = judge_entry(key)
-        available = (bool(os.environ.get('ZYX_SUBQ_KEY', '').strip())
-                     if key == SNAP_KEY else model_catalog.available(model_catalog.entry(key)))
+        available = model_catalog.available(model_catalog.entry(key))
         if not available:
             raise ValueError(f"{saved['label']} is unavailable: its provider key is not configured.")
         result.append(saved)

@@ -32,6 +32,10 @@ under ignored `artifacts/comparison-s1-20261213-080915/`.
 
 ## Blocker for SubQ Snap on this S1 input
 
+Snap has now been removed from the public judge choices and is rejected for new
+comparisons. Already-saved Snap requests remain replayable. The measurements
+below explain that removal; they do not describe a currently selectable judge.
+
 The actual frozen S1 evidence was measured offline with the Snap request format:
 
 | Scope | Estimated input tokens | Available allowance |

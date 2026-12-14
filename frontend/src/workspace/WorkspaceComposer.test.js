@@ -11,7 +11,7 @@ const models = [
 const judgeModels = [
   { key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true },
   { key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', available: true },
-  { key: 'subq-snap', label: 'SubQ Snap 1.3', provider: 'subq', available: false }
+  { key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false }
 ];
 
 const preparation = {
@@ -98,7 +98,8 @@ test('starts comparison with two empty model slots and no selected judges', () =
   expect(screen.getByText('Choose two models to compare.')).toBeInTheDocument();
   expect(screen.getByText('Choose at least one judge.')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
-  expect(screen.getByRole('checkbox', { name: /SubQ Snap 1.3/ })).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: /SubQ Savant 1.4/ })).toBeDisabled();
+  expect(screen.queryByRole('checkbox', { name: /SubQ Snap/ })).not.toBeInTheDocument();
 });
 
 test('rejects identical comparison models', () => {

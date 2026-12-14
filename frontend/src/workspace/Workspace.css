@@ -59,6 +59,7 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .project-name { display:flex; justify-content:flex-start; gap:8px; border:0; background:transparent; flex:1; min-width:0; padding:8px 1px; font-size:13px; font-weight:550; }
 .project-name .icon { color:var(--accent); width:18px; height:18px; }
 .project-name span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-name-tooltip { position:fixed; z-index:500; max-width:min(360px, calc(100vw - 24px)); padding:9px 12px; border:1px solid #d8d4dd; border-radius:8px; background:#fff; color:#25232a; box-shadow:0 4px 16px #24202d24; font-size:13px; line-height:1.5; overflow-wrap:anywhere; pointer-events:none; }
 .project-tree .conversation-list { margin:4px 0 0 36px; }
 .conversation-row { display:flex; align-items:center; padding:0 3px 0 0; border-radius:7px; min-height:34px; margin:2px 0; }
 .conversation-row:hover { background:#ebe7f0; }

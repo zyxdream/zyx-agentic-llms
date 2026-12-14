@@ -46,10 +46,10 @@ def verdict():
 
 def test_optional_selection_and_saved_limits():
     assert judge.selections(None) == []
-    entries = judge.selections(['openai-sol', 'deepseek-flash', 'subq-savant', 'subq-snap'])
-    assert len(entries) == 4
-    assert entries[-1]['context_limit'] == 393216
-    assert entries[-1]['output_reserve'] == 2048
+    entries = judge.selections(['openai-sol', 'deepseek-flash', 'subq-savant'])
+    assert len(entries) == 3
+    assert all(value['key'] != 'subq-snap' for value in judge.candidates())
+    assert judge.judge_entry('subq-snap')['context_limit'] == 393216  # Historical requests.
     assert all('api_key_env' not in value for value in entries)
 
 
@@ -62,7 +62,13 @@ def test_invalid_judge_selections(value):
 def test_unavailable_judge_rejected(monkeypatch):
     monkeypatch.delenv('ZYX_SUBQ_KEY')
     with pytest.raises(ValueError, match='unavailable'):
+        judge.selections(['subq-savant'])
+
+
+def test_snap_rejected_for_new_judgments_but_saved_selection_remains_readable():
+    with pytest.raises(ValueError, match='no longer selectable'):
         judge.selections(['subq-snap'])
+    assert judge.judge_entry('subq-snap')['kind'] == 'decisions'
 
 
 @pytest.mark.parametrize('key', ['openai-sol', 'deepseek-flash', 'subq-savant', 'subq-snap'])
