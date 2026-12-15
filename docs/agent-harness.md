@@ -150,11 +150,21 @@ other generator in the current comparison remain inaccessible; later adoption
 does not expand an already admitted comparison's access.
 
 Judge input is frozen before provider calls. New comparisons save
+the judge-facing fields in the explicit reading order: instructions, user request,
+shared uploaded text, then each model's last prompt, final response, Output and
+files. Shared supporting contents follow both model sections. Candidate fields
+must not be alphabetically sorted; final responses and Outputs stay adjacent.
+This order is verified in HTTP request bodies emitted by the openai Python
+library for streaming and non-streaming calls and all comparison scopes.
+
+New comparisons save
 `_comparison.judge_input_version=3` at admission. Their generators capture the
 actual provider request only when a decision proposes `complete_task`, including
 any correction request used to obtain a tool call. An immutable
 `completion_prompt` artifact is committed with that decision under the existing
-lease fence. A completed generator's `completion_prompt_id` selects the prompt
+lease fence. New completion captures preserve dictionary field order as well as
+message order and text; they do not use the sorted generic storage encoder.
+A completed generator's `completion_prompt_id` selects the prompt
 whose completion ultimately succeeded; rejected completion attempts do not replace
 it. Non-completion decisions do not save another full prompt. Single-model runs
 do not enable capture.
@@ -205,6 +215,14 @@ return a brief explanation and remaining issues. Snap answers two native choice
 questions; its optional probabilities are provider metadata, not quality scores.
 No judge can publish Output or automatically adopt a candidate; only the user's
 explicit selection adopts one.
+
+An explicitly requested judge rerun creates a separate saved judge run from the
+original frozen input, preserving the original requests, verdicts, generator
+results and conversation Output. The internal `comparison_judges.rerun` operation
+requires a completed judge, a finished unselected comparison, unchanged Output
+and accepted source versions, and no other active request. A supplied new run ID
+makes repeated admission idempotent. No public rerun control is added; failed
+calls continue to use the existing Retry action.
 
 The complete serialized request is measured, including instructions, shared
 documents, evidence and answer schema/questions. The allowance reserves the

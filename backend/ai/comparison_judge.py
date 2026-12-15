@@ -180,7 +180,9 @@ def _state(evidence, scope, reverse):
     if last_prompt:
         blocks.append(('SHARED MATERIALS — exact contents referenced from candidate prompts; origins are labeled',
                        evidence.get('shared_materials', [])))
-    text = '\n\n'.join(heading + '\n' + json.dumps(content, ensure_ascii=False, sort_keys=True)
+    # Candidate insertion order is the agreed reading order, never alphabetical:
+    # last prompt, final response, selected Output, generated files.
+    text = '\n\n'.join(heading + '\n' + json.dumps(content, ensure_ascii=False)
                        for heading, content in blocks)
     return f'EVALUATION SCOPE: {scope}\n\n' + text, mapping
 
@@ -224,7 +226,7 @@ def prepare(evidence, selection, scope='combined', reverse=False):
         # Match evidence JSON nested inside a provider message string. Separate
         # counts are estimates; the remainder reconciles them to the full request.
         def count(value):
-            inner = json.dumps(value, ensure_ascii=False, sort_keys=True)
+            inner = json.dumps(value, ensure_ascii=False)
             return estimate_text_tokens(json.dumps(inner, ensure_ascii=False)[1:-1])
         parts = {key: count(evidence.get(key)) for key in
                  ('user_request', 'user_uploaded_documents', 'shared_materials')}

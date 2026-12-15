@@ -805,3 +805,60 @@ def test_judge_membership_and_ownership(judged, monkeypatch):
     assert c.client.get(f'/api/workspace/comparisons/{c.row.id}').status_code == 404
     judge = comparison_judges.judges(c.row)[0]
     assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/judges/{judge.id}/retry').status_code == 404
+
+
+def test_explicit_judge_rerun_reuses_frozen_input_and_preserves_all_original_work(judged, monkeypatch):
+    from backend.workspace import comparison_judge_input
+    c = judged
+    provider = fake_provider(monkeypatch)
+    generators = finish_generators(c, monkeypatch, with_output=True)
+    original = comparison_judges.judges(c.row)[0]
+    drain(original)
+    original_snapshot = (original.data_json, original.result_json, original.updated_at)
+    generator_snapshots = [(row.result_json, row.updated_at) for row in generators]
+    calls_before = [(row.id, row.arguments_json, row.result_json) for row in comparison_judges.calls(original)]
+    frozen = AgentArtifact.query.filter_by(run_id=original.id, kind='judge_input').one().content_json
+    output_before = copy.deepcopy(workspace_store.load(c.row.chat_thread_id)['draft'])
+    monkeypatch.setattr(comparison_judge_input, 'build', lambda *args: pytest.fail('Rerun rebuilt saved input'))
+    fresh = comparison_judges.rerun(original, 'wf_judge_rerun')
+    assert fresh.id != original.id and comparisons.details(fresh)['rerun_of'] == original.id
+    assert comparison_judges.rerun(original, fresh.id).id == fresh.id
+    assert len(comparison_judges.judges(c.row)) == 2
+    assert AgentArtifact.query.filter_by(run_id=fresh.id, kind='judge_input').one().content_json == frozen
+    drain(fresh)
+    assert fresh.status == original.status == 'completed'
+    assert len(provider.invoked) == 2
+    assert provider.prepared[0]['evidence'] == provider.prepared[1]['evidence']
+    assert (original.data_json, original.result_json, original.updated_at) == original_snapshot
+    assert [(row.result_json, row.updated_at) for row in generators] == generator_snapshots
+    assert [(row.id, row.arguments_json, row.result_json) for row in comparison_judges.calls(original)] == calls_before
+    assert workspace_store.load(c.row.chat_thread_id)['draft'] == output_before
+    assert ConversationTurn.query.count() == 0
+    assert judge_view(c, fresh)['rerun_of'] == original.id
+    assert c.row.active_chat_thread_id is None
+
+
+@pytest.mark.parametrize('problem', ['adopted', 'changed_output', 'missing_input', 'failed_judge', 'cancelled'])
+def test_judge_rerun_rejects_unavailable_or_changed_comparison(judged, monkeypatch, problem):
+    c = judged
+    fake_provider(monkeypatch)
+    generators = finish_generators(c, monkeypatch)
+    original = comparison_judges.judges(c.row)[0]
+    drain(original)
+    if problem == 'adopted':
+        assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/select',
+                             json={'generator_run_id': generators[0].id}).status_code == 200
+    elif problem == 'changed_output':
+        workspace_store.document_for_chat(c.row.chat_thread_id).draft_version += 1
+    elif problem == 'missing_input':
+        db.session.delete(AgentArtifact.query.filter_by(run_id=original.id, kind='judge_input').one())
+    elif problem == 'failed_judge':
+        original.status = 'failed'
+    else:
+        c.row.status = 'cancelled'
+    db.session.commit()
+    before = WorkspaceRun.query.count()
+    with pytest.raises((ValueError, service.WorkflowStopped)):
+        comparison_judges.rerun(original, 'wf_forbidden_judge_rerun')
+    db.session.rollback()
+    assert WorkspaceRun.query.count() == before

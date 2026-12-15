@@ -5,9 +5,10 @@ import json
 import pytest
 
 from backend.database import db
+from backend.ai import base
 from backend.models import AgentArtifact
 from backend.workspace import comparison_judge_input as inputs, comparison_last_prompt as last
-from tests.test_comparison_generators import comparison, start, operation, finish
+from tests.test_comparison_generators import comparison, start, operation, finish, tick
 from tests.test_comparison_judge_input import completed, fake_upload, save, add_file
 from tests.test_workspace_api import client
 
@@ -51,6 +52,39 @@ def test_captured_prompt_is_saved_only_for_completion_and_selects_successful_att
     assert 'Rejected answer' in selected.content_json  # The actual later prompt contains the earlier failure.
     assert AgentArtifact.query.filter_by(run_id=a.id, kind='completion_prompt').count() == 2
     finish(b, monkeypatch)
+
+
+def test_saved_completion_capture_preserves_actual_request_field_order(comparison, monkeypatch):
+    a, _ = start(comparison)
+    sent = []
+
+    def provider(request):
+        sent.append(copy.deepcopy(request))
+        return {'output': [{'type': 'function_call', 'name': 'complete_task',
+                            'call_id': 'ordered-completion',
+                            'arguments': json.dumps({'response': 'Done', 'candidate_id': None})}]}
+
+    monkeypatch.setattr(base, 'responses_completion', provider)
+    assert tick(a) == {'continued': True}
+    artifact = AgentArtifact.query.filter_by(run_id=a.id, kind='completion_prompt').one()
+    saved_id = artifact.id
+    db.session.expire_all()
+    captured = json.loads(db.session.get(AgentArtifact, saved_id).content_json)
+
+    def assert_order(actual, expected):
+        if isinstance(expected, dict):
+            assert list(actual) == list(expected)
+            for key in expected:
+                assert_order(actual[key], expected[key])
+        elif isinstance(expected, list):
+            assert len(actual) == len(expected)
+            for item, original in zip(actual, expected):
+                assert_order(item, original)
+        else:
+            assert actual == expected
+
+    assert_order(captured, sent[0])
+    assert tick(a) == {'completed': True}
 
 
 def test_new_input_uses_only_captured_prompt_and_keeps_uploaded_text_once(comparison, monkeypatch):

@@ -822,7 +822,7 @@ def advance(self, workflow_id):
                 if completion_prompt is not None:
                     db.session.add(AgentArtifact(id=str(uuid.uuid4()), run_id=row.id,
                         step_id=step.id, kind='completion_prompt',
-                        content_json=service.encode(completion_prompt), created_at=service.now()))
+                        content_json=json.dumps(completion_prompt, ensure_ascii=False), created_at=service.now()))
                 step.result_json, step.state = (service.encode(result), 'ready')
                 step.summary_json = None
                 receipt_summary = {k: result[k] for k in

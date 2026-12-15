@@ -142,7 +142,8 @@ def _input(row):
     comparisons.lock_comparison(row)
     service.validate_execution(lock=True)
     db.session.add(AgentArtifact(id=str(uuid.uuid4()), run_id=row.id, step_id=step.id,
-        kind='judge_input', content_json=service.encode(evidence), created_at=service.now()))
+        # Preserve context field order across the first call and later reloads.
+        kind='judge_input', content_json=json.dumps(evidence, ensure_ascii=False), created_at=service.now()))
     step.state, step.updated_at = 'ready', service.now()
     step.result_json = service.encode({'saved': True})
     first = _add_call(row, evidence, 'combined' if _has_output(evidence) else 'response')
@@ -315,6 +316,67 @@ def stop(row, message=None, *, cancelled=False):
     comparisons.refresh(comparisons.comparison_for(row))
 
 
+def rerun(row, run_id):
+    """Explicitly judge the same frozen input again; retain all earlier work."""
+    from backend.workspace import comparisons
+    from backend.util.document_preparation import validate_snapshot
+    comparison = comparisons.comparison_for(row)
+    comparisons.lock_comparison(comparison)
+    comparison = WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if (not is_judge(row) or row.id not in comparisons.details(comparison).get('judge_ids', [])
+            or row.user_id != comparison.user_id or row.chat_thread_id != comparison.chat_thread_id):
+        raise ValueError('Judge does not belong to this comparison.')
+    existing = db.session.get(WorkspaceRun, run_id)
+    if existing is not None:
+        if (is_judge(existing) and comparisons.details(existing).get('rerun_of') == row.id
+                and existing.user_id == row.user_id and existing.chat_thread_id == row.chat_thread_id
+                and existing.id in comparisons.details(comparison).get('judge_ids', [])):
+            return existing
+        raise ValueError('The requested run identifier is already in use.')
+    if (row.status != 'completed' or comparison.status not in ('completed', 'failed')
+            or comparisons.details(comparison).get('selection')
+            or not comparisons.generators_completed(comparison)):
+        raise ValueError('Only a completed judge in an unselected finished comparison can be rerun.')
+    if WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first() is not None:
+        raise ValueError('Another request is active in this conversation.')
+    validate_snapshot(row.user_id, row.chat_thread_id, json.loads(row.data_json)['document_snapshot'])
+    service.validate_document_target(comparison, check_version=True)
+    saved = AgentArtifact.query.filter_by(run_id=row.id, kind='judge_input').one_or_none()
+    if saved is None:
+        raise ValueError('The original frozen judge input is unavailable; it will not be reconstructed.')
+    now = service.now()
+    deadline = now + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600)))
+    data = json.loads(row.data_json)
+    data['_comparison']['rerun_of'] = row.id
+    fresh = WorkspaceRun(id=run_id, user_id=row.user_id, chat_thread_id=row.chat_thread_id,
+        active_chat_thread_id=None, draft_document_id=row.draft_document_id,
+        base_draft_version=row.base_draft_version, draft_hash=row.draft_hash,
+        data_json=service.encode(data), status='running', phase='judging',
+        evidence_budget=row.evidence_budget, dispatch_pending=False,
+        created_at=now, updated_at=now, last_progress_at=now, deadline=deadline)
+    db.session.add(fresh)
+    db.session.flush()
+    assembly = _step(fresh, 'tool', 'assemble_judge_input')
+    assembly.state = 'ready'
+    assembly.result_json = service.encode({'saved': True, 'copied_from_judge_run_id': row.id})
+    db.session.add(AgentArtifact(id=str(uuid.uuid4()), run_id=fresh.id, step_id=assembly.id,
+        kind='judge_input', content_json=saved.content_json, created_at=now))
+    evidence = json.loads(saved.content_json)
+    first = _add_call(fresh, evidence, 'combined' if _has_output(evidence) else 'response')
+    if first.state == 'failed' and json.loads(first.arguments_json)['scope'] == 'combined':
+        _split(fresh, evidence, first)
+    accepted = json.loads(comparison.data_json)
+    accepted['_comparison']['judge_ids'].append(fresh.id)
+    comparison.data_json = service.encode(accepted)
+    comparison.status, comparison.phase = 'running', 'judging'
+    comparison.active_chat_thread_id = row.chat_thread_id
+    comparison.deadline = max(comparison.deadline, deadline)
+    service.prepare_agent_dispatch(fresh)
+    db.session.commit()
+    return fresh
+
+
 def retry(row):
     from backend.workspace import comparisons
     comparison = comparisons.comparison_for(row)
@@ -373,6 +435,7 @@ def status(row):
                 pair[1].get('preferred_generator_run_id') or pair[1]['choice']):
             scope_disagreement = True
     return {'run_id': row.id, 'model': json.loads(row.data_json)['judge_selection'],
+            'rerun_of': json.loads(row.data_json)['_comparison'].get('rerun_of'),
             'status': row.status, 'ready': row.status not in ('pending', *service.ACTIVE),
             'successful': row.status == 'completed', 'partial': bool(results) and bool(failed),
             'calls': views, 'results': results, 'error': row.error_message,
