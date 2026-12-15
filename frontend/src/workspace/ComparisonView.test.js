@@ -97,7 +97,7 @@ test('labels the preferred result through the judge call mapping', () => {
     })]})
   });
   expect(container.querySelector('.comparison-verdict strong')).toHaveTextContent('DeepSeek V4.1 Flash');
-  expect(screen.getByText(/moderately different/)).toBeInTheDocument();
+  expect(screen.getByText(/moderately different/i)).toBeInTheDocument();
 });
 
 test('renders completed generator results only when the generator completed', () => {
@@ -187,4 +187,60 @@ test('shows every judge call with its own verdict, tokens and failure', () => {
   expect(screen.getByText('4,000 / 10,000 input tokens')).toBeInTheDocument();
   expect(screen.getByText('Input token budget exceeded. (input token limit)')).toBeInTheDocument();
   expect(screen.getByText(/A is closer\./)).toBeInTheDocument();
+});
+
+test('pairs each disagreeing preference with its difference and keeps both full judge responses', () => {
+  const {container} = renderView({run: run({status: 'completed', ready: true,
+    judges: [judge({order_disagreement: ['combined'], calls: [
+      {call_id: 'combined-original', scope: 'combined', reverse: false, state: 'ready',
+        mapping: {A: 'wf_gen_a', B: 'wf_gen_b'}, result: {choice: 'B', difference_tier: 'very_similar',
+          explanation: 'Original full explanation favors DeepSeek.', remaining_issues: ['Original source gap.']}},
+      {call_id: 'combined-reversed', scope: 'combined', reverse: true, state: 'ready',
+        mapping: {A: 'wf_gen_b', B: 'wf_gen_a'}, result: {choice: 'B', difference_tier: 'moderately_different',
+          explanation: 'Reversed full explanation favors GPT.', remaining_issues: ['Reversed source gap.']}}
+    ]})]})});
+  const rows = container.querySelectorAll('.comparison-disagreement tbody tr');
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent('Original order');
+  expect(rows[0]).toHaveTextContent('DeepSeek V4.1 Flash');
+  expect(rows[0]).toHaveTextContent('Very similar');
+  expect(rows[1]).toHaveTextContent('Reversed order');
+  expect(rows[1]).toHaveTextContent('OpenAI GPT-6.1 Sol');
+  expect(rows[1]).toHaveTextContent('Moderately different');
+  const calls = container.querySelectorAll('.comparison-verdict');
+  expect(calls[0]).toHaveTextContent('Original order · Degree of difference: Very similar');
+  expect(calls[1]).toHaveTextContent('Reversed order · Degree of difference: Moderately different');
+  expect(screen.getByText('Original full explanation favors DeepSeek.')).toBeVisible();
+  expect(screen.getByText('Reversed full explanation favors GPT.')).toBeVisible();
+  expect(screen.getByText('Original source gap.')).toBeVisible();
+  expect(screen.getByText('Reversed source gap.')).toBeVisible();
+  expect(screen.getByText(/not a confidence score/)).toBeVisible();
+});
+
+test('shows different degrees when the same model is preferred in both orders', () => {
+  const {container} = renderView({run: run({judges: [judge({order_disagreement: ['output'], calls: [
+    {scope: 'output', state: 'ready', mapping: {A: 'wf_gen_a', B: 'wf_gen_b'},
+      result: {choice: 'A', difference_tier: 'very_similar'}},
+    {scope: 'output', reverse: true, state: 'ready', mapping: {A: 'wf_gen_b', B: 'wf_gen_a'},
+      result: {choice: 'B', difference_tier: 'moderately_different'}}
+  ]})]})});
+  const rows = container.querySelectorAll('.comparison-disagreement tbody tr');
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent('OpenAI GPT-6.1 Sol');
+  expect(rows[1]).toHaveTextContent('OpenAI GPT-6.1 Sol');
+  expect(rows[0]).toHaveTextContent('Very similar');
+  expect(rows[1]).toHaveTextContent('Moderately different');
+});
+
+test('identifies a judge rerun while preserving the earlier verdict', () => {
+  renderView({run: run({judges: [
+    judge({calls: [{scope: 'combined', state: 'ready', mapping: {A: 'wf_gen_a', B: 'wf_gen_b'},
+      result: {choice: 'B', difference_tier: 'significantly_different', explanation: 'Earlier saved verdict.'}}]}),
+    judge({run_id: 'wf_judge_rerun', rerun_of: 'wf_judge', calls: [{scope: 'combined', state: 'ready',
+      mapping: {A: 'wf_gen_a', B: 'wf_gen_b'},
+      result: {choice: 'A', difference_tier: 'moderately_different', explanation: 'New saved verdict.'}}]})
+  ]})});
+  expect(screen.getByText('Earlier saved verdict.')).toBeVisible();
+  expect(screen.getByText('New saved verdict.')).toBeVisible();
+  expect(screen.getByText(/Judge rerun using the same saved generator results/)).toBeVisible();
 });

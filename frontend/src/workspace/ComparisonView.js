@@ -42,6 +42,17 @@ function callDetail(call) {
   return parts.join(' · ');
 }
 
+const DIFFERENCES = {
+  identical: ['Identical', 'The same substantive content and result, with only trivial variation.'],
+  very_similar: ['Very similar', 'The same core conclusions and facts, with minor secondary differences.'],
+  moderately_different: ['Moderately different', 'Noticeable differences in coverage, emphasis or organization.'],
+  significantly_different: ['Significantly different', 'Material differences in facts, conclusions, reasoning or completeness.']
+};
+
+function differenceLabel(tier) {
+  return DIFFERENCES[tier]?.[0] || String(tier || 'Not provided').replaceAll('_', ' ');
+}
+
 export default function ComparisonView({
   run, models = [], controlBusy, onStop, onGeneratorAction, onJudgeRetry,
   onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false, readOnly = false
@@ -61,6 +72,21 @@ export default function ComparisonView({
       <div><h3>Comparing models</h3><p className="comparison-overall">{STATUS[run.status] || run.status}</p></div>
       {!readOnly && !run.ready && <button type="button" className="subtle-button" disabled={controlBusy} onClick={onStop}>Stop comparison</button>}
     </div>
+    {judges.some(judge => (judge.order_disagreement || []).length > 0) && <section className="comparison-disagreement" aria-label="Judge disagreement">
+      <h4>Judge calls disagree</h4>
+      <p>The calls differ in their preference or degree of difference. Review both explanations and remaining issues below before choosing.</p>
+      <p>The degree describes how the results differ; it is not a confidence score.</p>
+      {judges.map(judge => (judge.order_disagreement || []).map(scope => <div key={`${judge.run_id}-${scope}`}>
+        <h5>{judgeLabel(judge)} · {scope === 'combined' ? 'Combined' : scope === 'output' ? 'Output' : 'Response'}</h5>
+        <table><thead><tr><th>Call order</th><th>Preferred result</th><th>Degree of difference</th></tr></thead><tbody>
+          {(judge.calls || []).filter(call => call.scope === scope && call.state === 'ready' && call.result).map((call, index) => <tr key={call.call_id || index}>
+            <td>{call.reverse ? 'Reversed order' : 'Original order'}</td>
+            <td>{verdictFor(call, generators, models)?.preference}</td>
+            <td>{differenceLabel(call.result.difference_tier)}</td>
+          </tr>)}
+        </tbody></table>
+      </div>))}
+    </section>}
     {!readOnly && run.generators_completed && completed.length === 2 && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection && <section className="comparison-decision" aria-label="Final Output choice">
       <h4>Choose the final Output</h4>
       <p className="comparison-detail">This comparison is unfinished until you choose one result.</p>
@@ -95,6 +121,7 @@ export default function ComparisonView({
         const calls = judge.calls || [];
         return <article className="comparison-judge" key={judge.run_id}>
           <header><strong>{judgeLabel(judge)}</strong><span className={`comparison-status status-${judge.status}`}>{STATUS[judge.status] || judge.status}</span></header>
+          {judge.rerun_of && <p className="comparison-detail">Judge rerun using the same saved generator results. The earlier verdict is preserved above.</p>}
           {judge.error && <p className="comparison-error" role="alert">{judge.error}</p>}
           {judge.partial && <p className="comparison-detail">Some judge calls did not complete.</p>}
           {!!calls.length && <div className="comparison-calls" aria-label="Judge calls">
@@ -109,7 +136,9 @@ export default function ComparisonView({
                 </header>
                 {detail && <p className="comparison-detail">{detail}</p>}
                 {verdict && <div className="comparison-verdict">
-                  <p><strong>{verdict.preference}</strong>{verdict.result.difference_tier ? ` · ${String(verdict.result.difference_tier).replaceAll('_', ' ')}` : ''}{call.scope !== 'combined' ? ` · ${call.scope} scope` : ''}</p>
+                  <p><strong>{verdict.preference}</strong>{call.scope !== 'combined' ? ` · ${call.scope} scope` : ''}</p>
+                  <p>{call.reverse ? 'Reversed order' : 'Original order'} · Degree of difference: <strong>{differenceLabel(verdict.result.difference_tier)}</strong></p>
+                  {DIFFERENCES[verdict.result.difference_tier] && <p className="comparison-detail">{DIFFERENCES[verdict.result.difference_tier][1]}</p>}
                   {verdict.result.explanation && <p>{verdict.result.explanation}</p>}
                   {!!(verdict.result.remaining_issues || []).length && <ul>{verdict.result.remaining_issues.map((issue, issueIndex) => <li key={issueIndex}>{issue}</li>)}</ul>}
                 </div>}

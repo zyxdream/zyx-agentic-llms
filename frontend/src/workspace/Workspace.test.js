@@ -471,7 +471,7 @@ test('renders completed comparison results and the combined judge verdict', asyn
   expect(screen.getByText('DeepSeek summary.')).toBeInTheDocument();
   expect(screen.getByText(/OpenAI follows the request more closely/)).toBeInTheDocument();
   expect(screen.getByText('Neither cites a source.')).toBeInTheDocument();
-  expect(screen.getByText(/very similar/)).toBeInTheDocument();
+  expect(screen.getByText(/very similar/i)).toBeInTheDocument();
 });
 
 test('restores a completed comparison after reopening the conversation', async () => {
