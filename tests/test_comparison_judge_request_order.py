@@ -26,7 +26,8 @@ def test_actual_provider_request_preserves_agreed_section_order(monkeypatch, str
     selection = comparison_judge.judge_entry('subq-savant')
     prepared = comparison_judge.prepare(evidence, selection, scope=scope, reverse=reverse)
     verdict = {'choice': 'A', 'difference_tier': 'moderately_different',
-               'explanation': 'Offline verdict.', 'remaining_issues': []}
+               'explanation': 'Offline verdict.', 'consistent_findings': [],
+               'inconsistent_or_misaligned': [], 'remaining_issues': []}
     output = [sse.message_item(json.dumps(verdict))]
     requests = []
 

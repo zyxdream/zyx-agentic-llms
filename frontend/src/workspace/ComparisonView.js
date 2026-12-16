@@ -46,6 +46,21 @@ function verdictFor(call, generators, models) {
   return {result, preference};
 }
 
+function candidateLabels(call, generators, models) {
+  const labels = {};
+  for (const letter of ['A', 'B']) {
+    const generator = generators.find(item => item.run_id === call?.mapping?.[letter]);
+    if (generator) labels[letter] = modelLabel(models, generator.model);
+  }
+  return labels;
+}
+
+function relabelText(text, labels) {
+  if (typeof text !== 'string') return '';
+  return text.replace(/\b(candidate)\s+([AB])\b/gi, (match, _word, key) =>
+    labels[key] ? labels[key] : match);
+}
+
 function callDetail(call) {
   const parts = [];
   if (typeof call.tokens === 'number' && typeof call.budget === 'number') {
@@ -161,6 +176,11 @@ export default function ComparisonView({
             {calls.map((call, index) => {
               const verdict = verdictFor(call, generators, models);
               const detail = callDetail(call);
+              const labels = candidateLabels(call, generators, models);
+              const mappingDetail = labels.A && labels.B ? `Candidate A: ${labels.A} · Candidate B: ${labels.B}` : '';
+              const consistent = verdict?.result?.consistent_findings || [];
+              const misaligned = verdict?.result?.inconsistent_or_misaligned || [];
+              const issues = verdict?.result?.remaining_issues || [];
               return <section className="comparison-call" key={call.call_id || `${call.scope}-${index}`}>
                 <header>
                   <strong>{call.scope === 'combined' ? 'Combined' : call.scope === 'output' ? 'Output' : 'Response'}{call.reverse ? ' (reversed)' : ''}</strong>
@@ -169,10 +189,22 @@ export default function ComparisonView({
                 {detail && <p className="comparison-detail">{detail}</p>}
                 {verdict && <div className="comparison-verdict">
                   <p><strong>{verdict.preference}</strong>{call.scope !== 'combined' ? ` · ${call.scope} scope` : ''}</p>
+                  {mappingDetail && <p className="comparison-detail comparison-candidate-map">{mappingDetail}</p>}
                   <p>{call.reverse ? 'Reversed order' : 'Original order'} · Degree of difference: <strong>{differenceLabel(verdict.result.difference_tier)}</strong></p>
                   {DIFFERENCES[verdict.result.difference_tier] && <p className="comparison-detail">{DIFFERENCES[verdict.result.difference_tier][1]}</p>}
-                  {verdict.result.explanation && <p>{verdict.result.explanation}</p>}
-                  {!!(verdict.result.remaining_issues || []).length && <ul>{verdict.result.remaining_issues.map((issue, issueIndex) => <li key={issueIndex}>{issue}</li>)}</ul>}
+                  {verdict.result.explanation && <p>{relabelText(verdict.result.explanation, labels)}</p>}
+                  {!!consistent.length && <section className="comparison-consistency" aria-label="Consistent findings">
+                    <h6>Consistent findings</h6>
+                    <ul>{consistent.map((finding, findingIndex) => <li key={findingIndex}>{relabelText(finding, labels)}</li>)}</ul>
+                  </section>}
+                  {!!misaligned.length && <section className="comparison-inconsistent" aria-label="Inconsistent or misaligned">
+                    <h6>Inconsistent or misaligned</h6>
+                    <ul>{misaligned.map((finding, findingIndex) => <li key={findingIndex}>{relabelText(finding, labels)}</li>)}</ul>
+                  </section>}
+                  {!!issues.length && <section className="comparison-remaining-issues" aria-label="Remaining issues">
+                    <h6>Remaining issues</h6>
+                    <ul>{issues.map((issue, issueIndex) => <li key={issueIndex}>{relabelText(issue, labels)}</li>)}</ul>
+                  </section>}
                 </div>}
                 {call.error && call.state !== 'superseded' && <p className="comparison-error" role="alert">{call.error}{call.failure_type ? ` (${String(call.failure_type).replaceAll('_', ' ')})` : ''}</p>}
                 {call.error && call.state === 'superseded' && <p className="comparison-detail">{call.error}</p>}

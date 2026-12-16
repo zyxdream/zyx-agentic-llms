@@ -225,6 +225,9 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .comparison-verdict { margin-top:6px; font-size:12px; }
 .comparison-verdict p { margin:4px 0; }
 .comparison-verdict ul { margin:4px 0 0 18px; font-size:12px; }
+.comparison-verdict h6 { margin:8px 0 2px; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.02em; }
+.comparison-consistency, .comparison-inconsistent, .comparison-remaining-issues { margin-top:6px; }
+.comparison-inconsistent h6 { color:#8a3333; }
 .comparison-error { margin:6px 0 0; font-size:11px; color:#8a3333; }
 .comparison-fallback { margin:8px 0; padding:8px 10px; border:1px solid var(--accent); border-radius:8px; background:var(--canvas); font-size:11px; }
 .comparison-fallback p { margin:0 0 4px; }

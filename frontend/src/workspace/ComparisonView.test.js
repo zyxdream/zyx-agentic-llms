@@ -301,6 +301,29 @@ test('external comparisons show automatic adoption and advisory ChatGPT delivera
   expect(open).toHaveBeenCalledWith(expect.objectContaining({run_id: 'wf_gen_chatgpt'}));
 });
 
+test('renders consistent and misaligned findings with reversed candidate labels', () => {
+  renderView({
+    run: run({judges: [judge({calls: [{
+      call_id: 'combined-original', scope: 'combined', reverse: true, state: 'ready',
+      mapping: {A: 'wf_gen_b', B: 'wf_gen_a'}, result: {
+        choice: 'A', difference_tier: 'moderately_different',
+        explanation: 'Candidate A is more specific.',
+        consistent_findings: ['Candidate B agrees on the filing deadline.'],
+        inconsistent_or_misaligned: ['Candidate A cites an external case; Candidate B does not.'],
+        remaining_issues: ['Candidate B needs a source check.']
+      }
+    }]})]})
+  });
+  expect(screen.getByText('Consistent findings')).toBeInTheDocument();
+  expect(screen.getByText('OpenAI GPT-6.1 Sol agrees on the filing deadline.')).toBeVisible();
+  expect(screen.getByText('Inconsistent or misaligned')).toBeInTheDocument();
+  expect(screen.getByText('DeepSeek V4.1 Flash cites an external case; OpenAI GPT-6.1 Sol does not.')).toBeVisible();
+  expect(screen.getByText('Remaining issues')).toBeInTheDocument();
+  expect(screen.getByText('OpenAI GPT-6.1 Sol needs a source check.')).toBeVisible();
+  expect(screen.getByText('DeepSeek V4.1 Flash is more specific.')).toBeVisible();
+  expect(screen.getByText('Candidate A: DeepSeek V4.1 Flash · Candidate B: OpenAI GPT-6.1 Sol')).toBeVisible();
+});
+
 test('surfaces response-only fallback omissions and all judge errors', () => {
   const fallback = {
     used: true, compared_scope: 'response', reason: 'combined_deliverable_exceeds_judge_limit',

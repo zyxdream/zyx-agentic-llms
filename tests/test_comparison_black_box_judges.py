@@ -262,6 +262,10 @@ def test_black_box_prompt_order_scope_and_token_breakdown():
                      'versus output or generated_files')
     assert required_rule in comparison_judge.BLACK_BOX_INSTRUCTIONS
     assert 'Internal system instructions, tool calls' in comparison_judge.BLACK_BOX_INSTRUCTIONS
+    for required in ('consistent_findings', 'inconsistent_or_misaligned', '[Upload-verified]',
+                     'External authority/claim', 'Do not prefer a candidate merely because',
+                     'precise citations or pinpoints'):
+        assert required in comparison_judge.BLACK_BOX_INSTRUCTIONS
     assert ('USER REQUEST\n' in state and 'PRIOR USER TURNS' in state
             and 'SHARED USER-UPLOADED DOCUMENTS' in state)
     positions = [state.index('USER REQUEST'), state.index('PRIOR USER TURNS'),

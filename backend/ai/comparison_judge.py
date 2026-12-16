@@ -48,6 +48,19 @@ requested scope, using the shared request/context and each candidate's evidence.
 Do not infer that omitted results do not exist. Do not produce numerical scores.
 Give only a short evidence-based explanation, not private deliberation, when the
 response format requests an explanation. Report concrete unresolved issues.
+
+Also report shared and divergent substantive content when the response format
+requests consistent_findings and inconsistent_or_misaligned:
+- consistent_findings lists specific facts, numbers, provisions, authorities or
+  conclusions that both candidates agree on.
+- inconsistent_or_misaligned lists concrete contradictions, discrepancies,
+  authority/citation differences or material points present in only one candidate.
+  For each item, state the competing claims and tag its basis as [Upload-verified],
+  [External authority/claim — not in uploads], or [Scope/advice difference].
+Do not prefer a candidate merely because it sounds more confident, prescriptive or
+"actionable" when those additions go beyond the request or rely on unverified
+external assumptions. Reward accurate grounding, specific support and honest
+qualification of uncertainty.
 """
 
 LAST_PROMPT_INSTRUCTIONS = """Compare two independently generated final results for the same user request.
@@ -99,6 +112,16 @@ the substantive degree of difference independently of preference:
 These judgments are advisory and do not authorize changing any document. Give
 only a short supported explanation, not private deliberation, when requested by
 the response format. Report concrete unresolved issues.
+
+When the response format requests consistent_findings and inconsistent_or_misaligned,
+list shared substantive facts, provisions, authorities or conclusions under
+consistent_findings. Under inconsistent_or_misaligned, list concrete contradictions,
+discrepancies, authority/citation differences or material points present in only one
+candidate, with the competing claims and a basis tag: [Upload-verified],
+[External authority/claim — not in uploads], or [Scope/advice difference].
+Do not prefer confident, prescriptive or "actionable" additions that go beyond the
+request or rely on unverified external assumptions. Compare observable deliverables
+and supplied evidence rather than inferred internal work.
 """
 
 
@@ -130,6 +153,24 @@ preference:
 - moderately_different: noticeable differences in coverage, emphasis or organization.
 - significantly_different: material differences in facts, conclusions, reasoning or completeness.
 
+Do not prefer a candidate merely because it sounds more confident, prescriptive or
+"actionable" when those recommendations go beyond the user request or depend on
+unverified external assumptions. Reward accurate grounding in the supplied documents,
+precise citations or pinpoints, and honest qualification of what could not be
+verified. When candidates cite external legal authorities or web sources absent from
+the shared user uploads, do not assume confident assertions of holdings or quotations
+are accurate; note those differences under inconsistent_or_misaligned rather than
+treating assertiveness as superior analysis.
+
+Report shared and divergent substantive content in the requested fields:
+- consistent_findings: specific facts, figures, clauses, authorities or conclusions
+  both candidates agree on.
+- inconsistent_or_misaligned: concrete contradictions, discrepancies, authority or
+  citation differences, or material points present in only one candidate. For each
+  item state what each candidate says and tag the basis as [Upload-verified],
+  [External authority/claim — not in uploads], or [Scope/advice difference].
+- remaining_issues: concrete unresolved verification gaps or missing checks.
+
 If the evaluation scope is response, the complete deliverable package exceeded the
 judge limit and output documents and generated files were omitted. Compare only the
 final responses and do not speculate about the omitted outputs or files.
@@ -143,6 +184,14 @@ class JudgeVerdict(BaseModel):
     choice: Literal['A', 'B', 'tie', 'insufficient_evidence']
     difference_tier: Literal['identical', 'very_similar', 'moderately_different', 'significantly_different']
     explanation: str = Field(description='Brief supported comparison; no private reasoning.')
+    consistent_findings: list[str] = Field(description=(
+        'Specific substantive facts, figures, clauses, authorities or conclusions both '
+        'candidates agree on; an empty list when none are shared.'))
+    inconsistent_or_misaligned: list[str] = Field(description=(
+        'Concrete contradictions, discrepancies, authority/citation differences or material '
+        'points present in only one candidate. State each competing claim and tag the basis '
+        'as [Upload-verified], [External authority/claim — not in uploads] or '
+        '[Scope/advice difference]; an empty list when none.'))
     remaining_issues: list[str] = Field(description='Concrete unresolved issues, or an empty list.')
 
 
@@ -346,7 +395,8 @@ def invoke(prepared, selection):
         answers = payload['answers']
         return {'choice': answers['choice']['choice'],
                 'difference_tier': answers['difference_tier']['choice'],
-                'explanation': '', 'remaining_issues': [],
+                'explanation': '', 'consistent_findings': [],
+                'inconsistent_or_misaligned': [], 'remaining_issues': [],
                 'provider_metadata': {'answers': answers, 'model': payload.get('model')},
                 'usage': payload.get('usage', {})}
     from backend.ai import base

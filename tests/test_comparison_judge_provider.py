@@ -41,7 +41,10 @@ def offline_settings(monkeypatch):
 
 def verdict():
     return {'choice': 'A', 'difference_tier': 'moderately_different',
-            'explanation': 'A follows the requested scope more clearly.', 'remaining_issues': []}
+            'explanation': 'A follows the requested scope more clearly.',
+            'consistent_findings': ['Both identify the governing deadline.'],
+            'inconsistent_or_misaligned': ['[Upload-verified] Only A quotes the amended date.'],
+            'remaining_issues': []}
 
 
 def test_optional_selection_and_saved_limits():
@@ -92,7 +95,9 @@ def test_prepared_request_complete_serializable_and_measured(evidence, key):
     else:
         assert 'tools' not in prepared['prompt']
         schema = prepared['prompt']['text']['format']['schema']
-        assert set(schema['properties']) == {'choice', 'difference_tier', 'explanation', 'remaining_issues'}
+        assert set(schema['properties']) == {
+            'choice', 'difference_tier', 'explanation', 'consistent_findings',
+            'inconsistent_or_misaligned', 'remaining_issues'}
         assert schema['additionalProperties'] is False
 
 
@@ -197,6 +202,17 @@ def test_sdk_reported_context_overflow_distinct_from_bad_request(evidence, monke
         client.close()
 
 
+def test_text_judge_instructions_request_consistent_and_misaligned_analysis(evidence):
+    prepared = judge.prepare(evidence, judge.judge_entry('openai-sol'))
+    system = prepared['prompt']['input'][0]['content']
+    for required in ('consistent_findings', 'inconsistent_or_misaligned', '[Upload-verified]',
+                     'External authority/claim', 'Do not prefer a candidate merely because'):
+        assert required in system
+    assert set(prepared['prompt']['text']['format']['schema']['required']) == {
+        'choice', 'difference_tier', 'explanation', 'consistent_findings',
+        'inconsistent_or_misaligned', 'remaining_issues'}
+
+
 def test_snap_two_decisions_no_fabricated_prose(evidence, monkeypatch):
     saved = judge.judge_entry('subq-snap')
     prepared = judge.prepare(evidence, saved)
@@ -217,6 +233,7 @@ def test_snap_two_decisions_no_fabricated_prose(evidence, monkeypatch):
     result = judge.invoke(prepared, saved)
     assert result['choice'] == 'tie' and result['difference_tier'] == 'very_similar'
     assert result['explanation'] == '' and result['remaining_issues'] == []
+    assert result['consistent_findings'] == [] and result['inconsistent_or_misaligned'] == []
     assert captured[0][0] == prepared['prompt']['state']
     assert captured[0][1] == prepared['prompt']['questions']
     assert accounted[0]['usage']['total_tokens'] == 100
