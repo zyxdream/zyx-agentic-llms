@@ -556,9 +556,12 @@ def reconcile():
                     {'dispatch_pending': True}, synchronize_session=False)
                 if changed:
                     dispatch.add(doc.id)
-        retained_spreadsheet = (doc.status != 'cancelled' and doc.uploaded_file_id is not None
-                                and doc.filename.rsplit('.', 1)[-1].lower() in {'xlsx', 'csv'})
-        if doc.source_key and doc.status in TERMINAL and not retained_spreadsheet and doc.updated_at < instant - retention:
+        # Keep original bytes for every active uploaded document so later
+        # comparisons can duplicate the exact user file (for example to upload
+        # it to an external agent). Cancelled/unlinked rows remain eligible for
+        # cleanup after retention.
+        retained_source = doc.status != 'cancelled' and doc.uploaded_file_id is not None
+        if doc.source_key and doc.status in TERMINAL and not retained_source and doc.updated_at < instant - retention:
             # Claim cleanup before touching the filesystem; a simultaneous retry
             # changes generation/status and prevents deletion of its source.
             changed = query.filter_by(status=doc.status, source_key=doc.source_key).filter(

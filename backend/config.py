@@ -57,6 +57,14 @@ def app_settings():
         'DOCUMENT_PREPARATION_SOURCE_DIR':str(ROOT/'instance/workspace/sources'),
         'AGENT_PYTHON_STORAGE_DIR':str(ROOT/'instance/workspace/python'),
         'DOCUMENT_EXPORT_STORAGE_DIR':str(ROOT/'instance/workspace/exports'),
+        'CHATGPT_BROWSER_CDP_URL': os.getenv('CHATGPT_BROWSER_CDP_URL') or 'http://127.0.0.1:9333',
+        'CHATGPT_CHROME_PROFILE_DIR': os.getenv('CHATGPT_CHROME_PROFILE_DIR')
+            or str(ROOT/'instance/chatgpt_chrome_profile'),
+        'CHATGPT_BROWSER_TIMEOUT_SECONDS': float(os.getenv('CHATGPT_BROWSER_TIMEOUT_SECONDS') or '600'),
+        'CHATGPT_BROWSER_ACTION_TIMEOUT_SECONDS': float(os.getenv('CHATGPT_BROWSER_ACTION_TIMEOUT_SECONDS') or '15'),
+        'CHATGPT_BROWSER_LOCK_WAIT_SECONDS': float(os.getenv('CHATGPT_BROWSER_LOCK_WAIT_SECONDS') or '5'),
+        'CHATGPT_BROWSER_LOCK_PATH': os.getenv('CHATGPT_BROWSER_LOCK_PATH')
+            or str(ROOT/'instance/workspace/chatgpt-browser.lock'),
         'PROMPT_LAYOUT_BENCHMARK': os.environ.get('ZYX_PROMPT_LAYOUT_BENCHMARK') == '1',
         'WORKSPACE_DOCUMENT_EXPORT_DIR':str(ROOT/'instance/workspace/exports'),
         'PUBLIC_APP_URL':app_url,'MAX_CONTENT_LENGTH':None,

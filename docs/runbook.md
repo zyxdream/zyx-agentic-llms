@@ -320,6 +320,28 @@ suite ran; execute those separately when needed.
 The replay suite launches its own Redis and containers. It never points at the
 running local database, Redis namespace or storage.
 
+### Dedicated ChatGPT browser (optional comparison transport)
+
+The browser driver uses its own persistent Chrome profile, never the personal
+browser profile or existing tabs. Install the Python requirements, launch the
+dedicated Chrome window, and sign in to ChatGPT there once:
+
+```sh
+.venv/bin/python scripts/chatgpt_chrome.py launch
+.venv/bin/python scripts/chatgpt_chrome.py status
+.venv/bin/python scripts/chatgpt_chrome.py stop
+```
+
+The profile lives in ignored `instance/chatgpt_chrome_profile/`; cookies are
+never read or exported. The browser listens only on loopback CDP
+`http://127.0.0.1:9333`. Optional settings are documented in `.env.example`:
+`CHATGPT_BROWSER_CDP_URL`, `CHATGPT_CHROME_PROFILE_DIR`,
+`CHATGPT_CHROME_PATH`, `CHATGPT_BROWSER_TIMEOUT_SECONDS`,
+`CHATGPT_BROWSER_ACTION_TIMEOUT_SECONDS`, `CHATGPT_BROWSER_LOCK_WAIT_SECONDS`
+and `CHATGPT_BROWSER_LOCK_PATH`. If the driver reports `login_required` or
+`human_verification_required`, complete that step manually in the dedicated
+Chrome window, then retry.
+
 ## 11. Live evaluations
 
 Live suites make real paid provider calls and use the signed-in local account.
