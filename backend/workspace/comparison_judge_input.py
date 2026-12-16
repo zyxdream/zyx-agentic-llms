@@ -45,7 +45,7 @@ def capture_uploads(row):
             **_pick(manifest, ('blocks', 'structure', 'source_format', 'extraction', 'serialization')),
             'coverage': 'Accepted canonical extracted text; recorded extraction gaps still apply.',
         })
-    if _mapping(row.data_json).get('_comparison', {}).get('judge_input_version') == 3:
+    if _mapping(row.data_json).get('_comparison', {}).get('judge_input_version') in (3, 4):
         from backend.workspace.comparison_last_prompt import compact_document
         return [compact_document(item) for item in documents]
     return documents
@@ -224,14 +224,115 @@ def _step_materials(row, uploads, selected_candidate):
     return clarifications, excerpts, external, generated
 
 
+def _black_box_output(generator, result):
+    """Return only the candidate's delivered draft/Canvas content, without internal IDs."""
+    from backend.workspace.external_generators import is_external_generator
+    candidate_id = result.get('candidate_id')
+    if is_external_generator(generator):
+        draft = result.get('text')
+    elif candidate_id:
+        artifact = AgentArtifact.query.filter_by(id=candidate_id, run_id=generator.id, kind='draft').first()
+        if artifact is None or _mapping(artifact.content_json).get('draft') != result.get('text'):
+            raise ValueError('The selected draft does not match the saved generator result.')
+        draft = _mapping(artifact.content_json).get('draft') or result.get('text')
+    else:
+        return None
+    if not isinstance(draft, dict) or not draft:
+        return None
+    output = copy.deepcopy(draft)
+    for key in ('revision_id', 'candidate_id', 'chat_thread_id', 'draft_document_id'):
+        output.pop(key, None)
+    return output or None
+
+
+def _compact_generated_files(files, last_prompt):
+    return [{**last_prompt.compact_document(item),
+             **_pick(item, ('file_id', 'execution_id', 'filename', 'file_size', 'sha256', 'verification'))}
+            for item in files]
+
+
+def _external_generated_files(generator, result):
+    """Resolve saved external web-agent file artifacts into verified evidence."""
+    from backend.util.agent_python import stored_file
+    from backend.util.generated_file_extraction import extract_generated_file
+    from backend.util.workspace_service import WorkflowStopped
+    from backend.workspace import comparison_last_prompt as last_prompt
+
+    selected = result.get('generated_files') or []
+    if not isinstance(selected, list) or any(not isinstance(item, dict) for item in selected):
+        raise ValueError('The saved external generated file selection is invalid.')
+    files = []
+    for item in selected:
+        artifact = AgentArtifact.query.filter_by(id=item.get('file_id'), run_id=generator.id,
+                                                 kind='external_file').first()
+        if artifact is None:
+            raise ValueError('The saved external generated file artifact is missing.')
+        metadata = _mapping(artifact.content_json)
+        for key in ('filename', 'file_size', 'sha256'):
+            if item.get(key) != metadata.get(key):
+                raise ValueError('The saved external generated file no longer matches its artifact.')
+        if not isinstance(metadata.get('filename'), str) or not metadata['filename']:
+            raise ValueError('The saved external generated file has no filename.')
+        try:
+            path = stored_file(metadata)
+        except ValueError as exc:
+            raise ValueError('The saved external generated file is unavailable or changed.') from exc
+        if path.stat().st_size != metadata.get('file_size'):
+            raise ValueError('The saved external generated file size changed.')
+        try:
+            readable = extract_generated_file(path, metadata['filename'], max_bytes=MAX_OUTPUT_BYTES)
+        except (SoftTimeLimitExceeded, MemoryError):
+            raise
+        except WorkflowStopped:
+            raise
+        except Exception as exc:
+            readable = {'text': None, 'extraction': {'status': 'unavailable', 'gaps': [{
+                'code': 'generated_file_extraction_failed',
+                'message': 'Local extraction failed (' + type(exc).__name__ + '); no complete text is claimed.'}]}}
+        value = {
+            'origin': 'external_web_agent_file',
+            'file_id': artifact.id,
+            'artifact_id': artifact.id,
+            'filename': metadata['filename'],
+            'file_size': metadata['file_size'],
+            'sha256': metadata['sha256'],
+            'verification': {'status': 'passed', 'sha256': metadata['sha256'],
+                             'check': 'stored_file_sha256'},
+            **readable,
+            'coverage': 'Readable content of the exact saved external download; extraction gaps apply.',
+        }
+        files.append({**last_prompt.compact_document(value),
+                      **_pick(value, ('file_size', 'sha256', 'verification'))})
+    return files
+
+
+def _prior_user_turns(data):
+    starting = data.get('_comparison_start')
+    if not isinstance(starting, dict):
+        raise ValueError('The comparison has no saved starting context.')
+    turns = starting.get('turns')
+    if not isinstance(turns, list):
+        raise ValueError('The comparison has no saved prior user turns.')
+    values = []
+    for item in turns:
+        if (not isinstance(item, dict) or not isinstance(item.get('turn'), (list, tuple))
+                or len(item['turn']) != 2 or not isinstance(item['turn'][0], str)):
+            raise ValueError('A saved prior user turn is invalid.')
+        values.append({'turn_id': item.get('id'), 'user': item['turn'][0]})
+    return values
+
+
 def build(row):
     """Assemble completed generator evidence using only saved comparison state."""
     data = _mapping(row.data_json)
     details = data.get('_comparison') or {}
-    reduced = details.get('judge_input_version') == 3
-    if reduced:
+    version = details.get('judge_input_version')
+    reduced = version == 3
+    black_box = version == 4
+    last_prompt = None
+    if reduced or black_box:
         from backend.workspace import comparison_last_prompt as last_prompt
-        materials = last_prompt.Materials()
+        materials = last_prompt.Materials() if reduced else None
     ids = details.get('run_ids')
     if (details.get('kind') != 'comparison' or not isinstance(ids, list) or len(ids) != 2
             or any(not isinstance(uid, str) for uid in ids) or len(set(ids)) != 2):
@@ -249,7 +350,7 @@ def build(row):
         if (item.get('prepared_artifact_id') != entry['artifact_id']
                 or item.get('source_hash') != entry['source_hash']):
             raise ValueError('Captured uploaded text has a different accepted source identity.')
-    if not reduced:
+    if not reduced and not black_box:
         starting = data.get('_comparison_start')
         if not isinstance(starting, dict):
             raise ValueError('The comparison has no saved starting context.')
@@ -275,6 +376,15 @@ def build(row):
         result = _mapping(generator.result_json)
         if not isinstance(result.get('response'), str) or not result['response'].strip():
             raise ValueError('The saved generator final response is missing.')
+        if black_box:
+            from backend.workspace.external_generators import is_external_generator
+            files = (_external_generated_files(generator, result)
+                     if is_external_generator(generator)
+                     else _compact_generated_files(_generated_files(generator, result), last_prompt))
+            results.append({'generator_run_id': uid, 'final_response': result['response'],
+                            'output': _black_box_output(generator, result),
+                            'generated_files': files})
+            continue
         candidate_id = result.get('candidate_id')
         output = None
         if candidate_id:
@@ -312,5 +422,10 @@ def build(row):
         return {'format_version': 3, 'user_request': data['query'],
                 'user_uploaded_documents': [last_prompt.compact_document(item) for item in uploads],
                 'shared_materials': shared, 'results': results}
+    if black_box:
+        return {'format_version': 4, 'user_request': data['query'],
+                'prior_user_turns': _prior_user_turns(data),
+                'user_uploaded_documents': [last_prompt.compact_document(item) for item in uploads],
+                'results': results}
     return {'user_request': data['query'], 'user_uploaded_documents': copy.deepcopy(uploads),
             'earlier_conversation_and_starting_output': prior, 'results': results}

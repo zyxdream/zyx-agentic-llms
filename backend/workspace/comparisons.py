@@ -392,9 +392,10 @@ def submit(user_id, incoming):
                 'date': datetime.now(timezone.utc).date().isoformat()}
     run_ids = ['wf_' + uuid.uuid4().hex for _ in selected]
     external_links = {run_ids[1]: external_generators.CHATGPT_WEB_KEY} if external_selected else {}
+    judge_version = 4 if external_selected else 3
     accepted['_comparison'] = {'kind': 'comparison', 'models': selected, 'run_ids': run_ids,
                                'prior_run_ids': prior_ids, 'judges': judge_selection,
-                               'judge_input_version': 3}
+                               'judge_input_version': judge_version}
     if external_selected:
         accepted['_comparison']['external_generator'] = external_generators.CHATGPT_WEB_KEY
         accepted['_comparison']['external_generators'] = external_links
@@ -412,13 +413,13 @@ def submit(user_id, incoming):
             generator_data.pop('model_settings', None)
             generator_data['model_selection'] = external_generators.model_snapshot()
             generator_link = {'kind': 'generator', 'comparison_id': comparison.id,
-                              'prior_run_ids': prior_ids, 'judge_input_version': 3,
+                              'prior_run_ids': prior_ids, 'judge_input_version': judge_version,
                               'generator_kind': external_generators.CHATGPT_WEB_KEY}
         else:
             table, selection = settings[index]
             generator_data.update(model_settings=table, model_selection=selection)
             generator_link = {'kind': 'generator', 'comparison_id': comparison.id,
-                              'prior_run_ids': prior_ids, 'judge_input_version': 3}
+                              'prior_run_ids': prior_ids, 'judge_input_version': judge_version}
         generator_data.pop('_comparison_start')
         generator_data.pop('_comparison_uploads', None)
         generator_data['_comparison'] = generator_link

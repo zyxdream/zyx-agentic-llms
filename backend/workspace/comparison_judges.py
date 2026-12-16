@@ -98,7 +98,7 @@ def _error(step, message, **details):
     step.summary_json = service.encode({'message': message, **details})
 
 
-def _add_call(row, evidence, scope, reverse=False):
+def _add_call(row, evidence, scope, reverse=False, fallback=None):
     from backend.ai import comparison_judge as provider
     call_id = scope + ('-reversed' if reverse else '-original')
     existing = AgentStep.query.filter_by(run_id=row.id, call_id=call_id, name='judge_comparison').first()
@@ -107,7 +107,10 @@ def _add_call(row, evidence, scope, reverse=False):
     selection = json.loads(row.data_json)['judge_selection']
     prepared = provider.prepare(evidence, selection, scope=scope, reverse=reverse)
     step = _step(row, 'model', 'judge_comparison', call_id=call_id)
-    step.arguments_json = service.encode({'scope': scope, 'reverse': reverse, 'prepared': prepared})
+    arguments = {'scope': scope, 'reverse': reverse, 'prepared': prepared}
+    if fallback is not None:
+        arguments['fallback'] = copy.deepcopy(fallback)
+    step.arguments_json = service.encode(arguments)
     if prepared['tokens'] > prepared['budget']:
         _error(step, 'This comparison exceeds the judge input limit.',
                tokens=prepared['tokens'], budget=prepared['budget'])
@@ -119,7 +122,67 @@ def _has_output(evidence):
                for result in evidence['results'])
 
 
+def _is_black_box(evidence):
+    return isinstance(evidence, dict) and evidence.get('format_version') == 4
+
+
+def _response_fallback_metadata(evidence):
+    omitted = []
+    for label, result in zip(('A', 'B'), evidence.get('results', [])):
+        output = result.get('output')
+        files = result.get('generated_files') or []
+        names = []
+        for item in files:
+            if isinstance(item, dict):
+                name = item.get('filename') or item.get('name') or 'generated file'
+                names.append(str(name))
+        entry = {
+            'label': label,
+            'generator_run_id': result.get('generator_run_id'),
+            'output_omitted': output is not None,
+            'generated_files_omitted': names,
+        }
+        if isinstance(output, dict) and isinstance(output.get('title'), str) and output['title'].strip():
+            entry['output_title'] = output['title'].strip()
+        omitted.append(entry)
+    return {
+        'used': True,
+        'compared_scope': 'response',
+        'reason': 'combined_deliverable_exceeds_judge_limit',
+        'message': ('The complete deliverable package was too large for the judge context window. '
+                    'Only the final responses from both models were compared; outputs and generated '
+                    'files were omitted.'),
+        'omitted': omitted,
+    }
+
+
+def _response_fallback(row, evidence, combined):
+    previous = json.loads(combined.summary_json or '{}')
+    metadata = _response_fallback_metadata(evidence)
+    combined.state = 'superseded'
+    summary = {'message': metadata['message'], 'fallback': copy.deepcopy(metadata)}
+    for key in ('tokens', 'budget'):
+        if key in previous:
+            summary[key] = previous[key]
+    combined.summary_json = service.encode(summary)
+    return _add_call(row, evidence, 'response', fallback=metadata)
+
+
+def _first_call(row, evidence):
+    if _is_black_box(evidence):
+        combined = _add_call(row, evidence, 'combined')
+        if combined.state == 'failed':
+            return _response_fallback(row, evidence, combined)
+        return combined
+    first = _add_call(row, evidence, 'combined' if _has_output(evidence) else 'response')
+    if first.state == 'failed' and json.loads(first.arguments_json)['scope'] == 'combined':
+        _split(row, evidence, first)
+    return first
+
+
 def _split(row, evidence, combined):
+    if _is_black_box(evidence):
+        raise ValueError('Black-box comparisons use the response-only fallback, not response/output splitting.')
     combined.state = 'superseded'
     combined.summary_json = service.encode({'message':
         'The combined input exceeds the judge limit; comparing responses and Outputs separately.'})
@@ -146,9 +209,7 @@ def _input(row):
         kind='judge_input', content_json=json.dumps(evidence, ensure_ascii=False), created_at=service.now()))
     step.state, step.updated_at = 'ready', service.now()
     step.result_json = service.encode({'saved': True})
-    first = _add_call(row, evidence, 'combined' if _has_output(evidence) else 'response')
-    if first.state == 'failed' and json.loads(first.arguments_json)['scope'] == 'combined':
-        _split(row, evidence, first)
+    _first_call(row, evidence)
     db.session.commit()
     return evidence
 
@@ -182,8 +243,17 @@ def _continue(row):
         row.dispatch_pending = False
         row.expected_task_id = None
         row.error_message = 'Some judge comparisons failed. Retry resumes only failed work.' if errors else None
-    row.result_json = service.encode({'results': [json.loads(step.result_json) for step in calls(row)
-                                                if step.state == 'ready']})
+    fallback = None
+    for step in calls(row):
+        args = json.loads(step.arguments_json)
+        if isinstance(args.get('fallback'), dict):
+            fallback = copy.deepcopy(args['fallback'])
+            break
+    payload = {'results': [json.loads(step.result_json) for step in calls(row)
+                           if step.state == 'ready']}
+    if fallback is not None:
+        payload['fallback'] = fallback
+    row.result_json = service.encode(payload)
     db.session.commit()
     from backend.workspace import comparisons
     comparisons.refresh(comparisons.comparison_for(row))
@@ -234,7 +304,10 @@ def advance(self, judge_id):
                 comparisons.lock_comparison(row)
                 row = locked_workflow(row.id, token)
                 if args['scope'] == 'combined' and not args['reverse']:
-                    _split(row, evidence, step)
+                    if _is_black_box(evidence):
+                        _response_fallback(row, evidence, step)
+                    else:
+                        _split(row, evidence, step)
                 else:
                     _error(step, 'This comparison exceeds the judge input limit.',
                            tokens=exc.tokens, budget=exc.budget)
@@ -254,7 +327,8 @@ def advance(self, judge_id):
                     _error(step, 'The judge returned an invalid answer. Retry this comparison.')
                 else:
                     if _should_reverse(row, args, result):
-                        _add_call(row, evidence, args['scope'], reverse=True)
+                        _add_call(row, evidence, args['scope'], reverse=True,
+                                  fallback=args.get('fallback'))
             return _continue(row)
     except service.WorkflowStopped:
         db.session.rollback()
@@ -363,9 +437,7 @@ def rerun(row, run_id):
     db.session.add(AgentArtifact(id=str(uuid.uuid4()), run_id=fresh.id, step_id=assembly.id,
         kind='judge_input', content_json=saved.content_json, created_at=now))
     evidence = json.loads(saved.content_json)
-    first = _add_call(fresh, evidence, 'combined' if _has_output(evidence) else 'response')
-    if first.state == 'failed' and json.loads(first.arguments_json)['scope'] == 'combined':
-        _split(fresh, evidence, first)
+    _first_call(fresh, evidence)
     accepted = json.loads(comparison.data_json)
     accepted['_comparison']['judge_ids'].append(fresh.id)
     comparison.data_json = service.encode(accepted)
@@ -406,6 +478,7 @@ def retry(row):
 def status(row):
     results, failed, views = [], [], []
     by_scope = {}
+    fallback = None
     for step in calls(row):
         args = json.loads(step.arguments_json)
         prepared = args['prepared']
@@ -416,6 +489,10 @@ def status(row):
             'state': step.state, 'mapping': prepared['mapping'], 'tokens': prepared['tokens'],
             'budget': prepared['budget'], 'result': result, 'error': error,
             'failure_type': summary.get('failure_type')})
+        if isinstance(args.get('fallback'), dict):
+            views[-1]['fallback'] = copy.deepcopy(args['fallback'])
+            if fallback is None:
+                fallback = copy.deepcopy(args['fallback'])
         if 'input_token_breakdown' in prepared:
             views[-1]['input_token_breakdown'] = prepared['input_token_breakdown']
         if step.state == 'ready':
@@ -434,9 +511,13 @@ def status(row):
         if len(pair) == 2 and (pair[0].get('preferred_generator_run_id') or pair[0]['choice']) != (
                 pair[1].get('preferred_generator_run_id') or pair[1]['choice']):
             scope_disagreement = True
-    return {'run_id': row.id, 'model': json.loads(row.data_json)['judge_selection'],
-            'rerun_of': json.loads(row.data_json)['_comparison'].get('rerun_of'),
-            'status': row.status, 'ready': row.status not in ('pending', *service.ACTIVE),
-            'successful': row.status == 'completed', 'partial': bool(results) and bool(failed),
-            'calls': views, 'results': results, 'error': row.error_message,
-            'order_disagreement': disagreements, 'response_output_disagreement': scope_disagreement}
+    value = {'run_id': row.id, 'model': json.loads(row.data_json)['judge_selection'],
+             'rerun_of': json.loads(row.data_json)['_comparison'].get('rerun_of'),
+             'status': row.status, 'ready': row.status not in ('pending', *service.ACTIVE),
+             'successful': row.status == 'completed', 'partial': bool(results) and bool(failed),
+             'calls': views, 'results': results, 'error': row.error_message,
+             'order_disagreement': disagreements, 'response_output_disagreement': scope_disagreement}
+    if fallback is not None:
+        value['fallback'] = fallback
+        value['compared_scope'] = fallback.get('compared_scope')
+    return value

@@ -113,6 +113,16 @@ When an external comparison completes both generators, Generator A is adopted
 automatically under the same publication locks, recording
 `selection.automatic=true` and leaving the ChatGPT result advisory only; normal
 LLM-vs-LLM comparisons continue to require explicit selection or discard.
+External comparisons save `judge_input_version=4`: judge input is symmetric and
+black-box, containing the current user request, prior user turns, shared accepted
+uploads and each candidate's final response, normalized output draft/Canvas and
+verified generated files. It omits internal completion prompts, tool steps and
+working material. The judge first evaluates the full combined deliverable package;
+if that exceeds the context budget or provider limit, it falls back once to a
+response-only comparison and records which outputs/generated files were omitted
+in `fallback` metadata exposed on judge status. It never splits response and output
+scopes for version 4. If even response-only comparison overflows, the judge fails
+with explicit size/limit information.
 
 One saved SQL run owns the conversation's active request. Two additional runs
 hold their own settings, steps, leases, reading notes, drafts and files. The
@@ -159,15 +169,18 @@ chosen S1 work during S3. A new comparison freezes these allowed earlier runs in
 other generator in the current comparison remain inaccessible; later adoption
 does not expand an already admitted comparison's access.
 
-Judge input is frozen before provider calls. New comparisons save
-the judge-facing fields in the explicit reading order: instructions, user request,
-shared uploaded text, then each model's last prompt, final response, Output and
-files. Shared supporting contents follow both model sections. Candidate fields
-must not be alphabetically sorted; final responses and Outputs stay adjacent.
+Judge input is frozen before provider calls. New internal-model comparisons save
+`judge_input_version=3` with judge-facing fields in the explicit reading order:
+instructions, user request, shared uploaded text, then each model's last prompt,
+final response, Output and files. Shared supporting contents follow both model
+sections. External `chatgpt-web` comparisons save `judge_input_version=4` with
+only user request, prior user turns, shared uploaded text, and each candidate's
+final response, normalized output and generated files. Candidate fields must not
+be alphabetically sorted; final responses and Outputs stay adjacent.
 This order is verified in HTTP request bodies emitted by the openai Python
 library for streaming and non-streaming calls and all comparison scopes.
 
-New comparisons save
+Internal comparisons save
 `_comparison.judge_input_version=3` at admission. Their generators capture the
 actual provider request only when a decision proposes `complete_task`, including
 any correction request used to obtain a tool call. An immutable
