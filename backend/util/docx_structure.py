@@ -154,6 +154,7 @@ class WordStructure:
         items = []
         for index, paragraph in enumerate(root.iter(f'{{{W}}}p'), 1):
             text, runs, references = [], [], []
+            hyperlinks = {}
             offset = 0
             for run in paragraph.iter(f'{{{W}}}r'):
                 # A text-box paragraph is parsed independently, not also as part
@@ -189,6 +190,8 @@ class WordStructure:
                 link = None
                 if hyperlink is not None:
                     link = attributes(hyperlink)
+                    # Distinct adjacent links can reuse the same relationship.
+                    link['index'] = hyperlinks.setdefault(hyperlink, len(hyperlinks))
                     link['relationship'] = relationships.get(hyperlink.get(f'{{{R}}}id'))
                 props = run.find('w:rPr', NS)
                 runs.append({'start': start, 'end': offset, 'revisions': revisions,

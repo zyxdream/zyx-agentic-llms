@@ -11,7 +11,9 @@ from backend.models import AgentArtifact, WorkspaceRun
 from backend.workspace import (chatgpt_browser, comparison_judge_input as inputs,
                                comparison_judges, comparisons, external_generators,
                                external_inputs, routes, state as workspace_state)
+from tests.test_attachment_structure import word_file
 from tests.test_comparison_generators import finish, give_draft
+from tests.test_comparison_judge_input import add_file
 from tests.test_comparison_judges import fake_provider
 from tests.test_workspace_api import client, new_chat
 
@@ -60,8 +62,7 @@ def external_advance(generator, monkeypatch, *, response='ChatGPT answer', draft
             path.write_bytes(content)
             generated.append({'filename': filename, 'path': str(path), 'file_size': len(content),
                               'sha256': __import__('hashlib').sha256(content).hexdigest(),
-                              'text': content.decode(), 'extraction': {'status': 'ready', 'gaps': []},
-                              'source_format': 'markdown'})
+                              'extraction': {'status': 'ready', 'gaps': []}})
         return chatgpt_browser.TurnResult(response=response, output_draft=draft,
             generated_files=generated, chatgpt_conversation_url=url)
     monkeypatch.setattr(chatgpt_browser, 'run_turn', run_turn)
@@ -167,6 +168,72 @@ def test_black_box_generated_file_artifact_integrity_is_checked(black_box, monke
     db.session.commit()
     with pytest.raises(ValueError, match='unavailable or changed'):
         inputs.build(c.row)
+
+
+def test_judge_receives_links_in_both_deliverable_packages(black_box, monkeypatch):
+    c = black_box
+    a, b = start(c)
+    finish(a, monkeypatch, '[A response](https://a.example/response)')
+    give_draft(a, '[A Output](https://a.example/output)')
+
+    def docx(side):
+        body = '''<w:p><w:r><w:t>See </w:t></w:r>
+          <w:hyperlink r:id="rId1"><w:r><w:t xml:space="preserve">Court </w:t></w:r>
+          <w:r><w:rPr><w:b/></w:rPr><w:t>opinion</w:t></w:r></w:hyperlink>
+          <w:hyperlink r:id="rId1"><w:r><w:t>Separate link</w:t></w:r></w:hyperlink>
+          <w:r><w:t> or </w:t></w:r>
+          <w:hyperlink r:id="rId2"><w:r><w:t>Court opinion</w:t></w:r></w:hyperlink>
+          <w:hyperlink r:id="rId3"><w:r><w:t>Invalid URL</w:t></w:r></w:hyperlink>
+          <w:hyperlink r:id="rId4"><w:r><w:t>Wrong relationship type</w:t></w:r></w:hyperlink>
+          <w:hyperlink r:id="rId5"><w:r><w:t>Non-web link</w:t></w:r></w:hyperlink></w:p>'''
+        relationships = f'''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" TargetMode="External" Type="hyperlink" Target="https://{side}.example/a%20b?x=1&amp;y=2#page"/>
+          <Relationship Id="rId2" TargetMode="External" Type="hyperlink" Target="http://{side}.example/other"/>
+          <Relationship Id="rId3" TargetMode="External" Type="hyperlink" Target="https://bad.example:oops"/>
+          <Relationship Id="rId4" TargetMode="External" Type="image" Target="https://bad.example/image"/>
+          <Relationship Id="rId5" TargetMode="External" Type="hyperlink" Target="file:///private/document"/>
+          <Relationship Id="rId6" TargetMode="External" Type="hyperlink" Target="https://bad.example/unused"/>
+          </Relationships>'''
+        return word_file(c.tmp_path, body, extras={'word/_rels/document.xml.rels': relationships}).read_bytes()
+
+    storage = c.tmp_path / 'storage'
+    storage.mkdir(exist_ok=True)
+    (storage / 'a.docx').write_bytes(docx('a'))
+    (storage / 'a.md').write_text('[A file](https://a.example/file)')
+    add_file(a, storage / 'a.docx', 100)
+    add_file(a, storage / 'a.md', 101)
+    external_advance(b, monkeypatch, response='[B response](https://b.example/response)',
+        draft={'format_version': 2, 'source_format': 'markdown', 'title': 'Canvas',
+               'markdown': '[B Output](https://b.example/output)'},
+        files=[('b.docx', docx('b')), ('b.md', b'[B file](https://b.example/file)')])
+
+    requests = []
+
+    def invoke(prepared, selection):
+        requests.append(prepared['prompt']['input'][1]['content'])
+        return {'choice': 'A', 'difference_tier': 'moderately_different',
+                'explanation': 'Compared both deliverables.', 'remaining_issues': []}
+
+    monkeypatch.setattr(comparison_judge, 'invoke', invoke)
+    (judge,) = comparison_judges.judges(c.row)
+    drain(judge)
+    assert judge.status == 'completed'
+    (prompt,) = requests
+    _, *candidates = prompt.split('\n\nCANDIDATE ')
+    assert len(candidates) == 2
+    for side, candidate in zip(('a', 'b'), candidates):
+        payload = json.loads(candidate.split('\n', 1)[1])
+        assert payload['FINAL RESPONSE — evaluated deliverable'] == f'[{side.upper()} response](https://{side}.example/response)'
+        assert payload['OUTPUT DOCUMENT — evaluated deliverable']['markdown'] == f'[{side.upper()} Output](https://{side}.example/output)'
+        docx_file, markdown_file = payload['GENERATED FILES — evaluated deliverables and recorded checks']
+        first_url = f'https://{side}.example/a%20b?x=1&y=2#page'
+        assert docx_file['hyperlinks'] == [
+            {'text': 'Court opinion', 'url': first_url},
+            {'text': 'Separate link', 'url': first_url},
+            {'text': 'Court opinion', 'url': f'http://{side}.example/other'},
+        ]
+        assert markdown_file['text'] == f'[{side.upper()} file](https://{side}.example/file)'
+    assert 'https://bad.example' not in prompt and 'file:///private' not in prompt
 
 
 def test_black_box_prompt_order_scope_and_token_breakdown():

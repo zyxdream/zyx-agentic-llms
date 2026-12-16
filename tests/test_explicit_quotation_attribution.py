@@ -141,7 +141,9 @@ def test_legacy_inferred_link_projection_is_read_only_and_reaches_review(ops, mo
     assert warnings and warnings[0]['research_id']
     rendered = review.render({**current, 'results': [{'review_item_id': item['review_item_id'],
         'status': 'unresolved', 'finding': 'Attribution review remains open.'} for item in current['review_items']]})
-    assert 'inferred' in rendered and 'attribution unresolved' in rendered
+    assert 'Some quotations could not be reliably attributed to a cited authority.' in rendered
+    assert '| unresolved | Attribution review remains open. |' in rendered
+    assert warnings[0]['reported_attribution'] == 'inferred'
     assert db.session.get(AgentArtifact, uid).content_json == before
 
 

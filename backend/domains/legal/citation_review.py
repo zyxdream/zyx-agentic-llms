@@ -335,30 +335,23 @@ def _cell(value):
 def render(coverage):
     if not coverage['review_scope_ids']:
         return ''
-    lines = ['\n\n### Citation review coverage',
-        'Assessed means a finding was recorded, not that the citation passed every check. '
-        'These outcomes refer to the audited source versions; they do not certify a later rewrite. '
-        'Reporting every identified item does not prove citation discovery was exhaustive.']
+    lines = ['\n\n### Citation review coverage', '']
     if coverage['review_limitations']:
-        lines.append('**Citation discovery is incomplete.** The table accounts for identified items only; '
-                     'additional citations may remain unidentified.')
-        for gap in coverage['review_limitations']:
-            for target in gap['targets']:
-                lines.append('- ' + _cell(target.get('filename')) + ': selected source characters '
-                             + str(target['start']) + '–' + str(target['end']) + '; discovery incomplete.')
-    for warning in coverage.get('extraction_warnings', []):
-        counts = warning['quotation_locations']
-        lines.append('- Latest extraction observation, attributed quotations: ' + str(counts['resolved']) + ' located in the document, '
-                     + str(counts['unresolved']) + ' unlocated, ' + str(counts['partial'])
-                     + ' partial/unavailable; comparison against authorities remains a separate check.')
-        if warning['metadata_warnings']:
-            lines.append('- Some reported case names remain unconfirmed in the inspected excerpts; resolved citation locations are retained.')
-        for limitation in warning['quotation_limitations']:
-            lines.append('- Quotation extraction limitation: ' + _cell(limitation))
+        lines.append('- Citation discovery was incomplete. Additional citations may remain unidentified.')
+    warnings = coverage.get('extraction_warnings', [])
+    if any(warning.get('metadata_warnings') for warning in warnings):
+        lines.append('- Some case names could not be confirmed in the excerpts reviewed.')
+    quote_locations = [warning.get('quotation_locations', {}) for warning in warnings]
+    if any(counts.get('unresolved') or counts.get('partial') for counts in quote_locations):
+        lines.append('- Some quotations could not be located in full in the original text.')
+    if any(warning.get('unattributed_quotations') for warning in warnings):
+        lines.append('- Some quotations could not be reliably attributed to a cited authority.')
     if not coverage['review_items']:
-        lines.append('No citation uses were identified in the declared audit scope. This is not proof that none exist.')
+        lines.extend(['', 'No citations were identified in the material reviewed.'])
         return '\n'.join(lines)
-    lines += ['', '| Source | Citation | Status | Finding / remaining work |', '| --- | --- | --- | --- |']
+    lines += ['', '“Assessed” means a finding was recorded for the cited source version. '
+              'It does not mean the citation passed every check.', '',
+              '| Source | Citation | Status | Finding / remaining work |', '| --- | --- | --- | --- |']
     outcomes = {r['review_item_id']: r for r in coverage['results']}
     for item in coverage['review_items']:
         location = item['source_location']
@@ -367,8 +360,8 @@ def render(coverage):
             source += ' — exact location unconfirmed'
         elif location.get('page') is not None:
             source += ', PDF p. ' + str(location['page'])
-        else:
-            source += ', ' + (location.get('location') or f"characters {location['start']}–{location['end']}")
+        elif location.get('location'):
+            source += ', ' + location['location']
         value = outcomes[item['review_item_id']]
         citation = item['citation']
         if item.get('case_name') and item['case_name'] not in citation:

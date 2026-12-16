@@ -70,7 +70,7 @@ def test_failed_and_partial_quotes_do_not_erase_citation(ops, monkeypatch):
     result = research.lookup(ops, lookup_args(text, mode='audit'))
     assert len(result['review_items']) == 1 and not result['review_items'][0]['location_uncertain']
     assert result['extraction']['quotation_locations'] == {'resolved': 1, 'unresolved': 1, 'partial': 2}
-    assert result['extraction']['quotation_limitations']
+    assert 'The quotation continues outside the supplied scope.' in result['extraction']['quotation_limitations']
     missing = next(q for q in result['extraction']['quotations'] if q['location_status'] == 'unresolved')
     assert missing['quotation_as_written'] is None and missing['reported_quotation'] == 'An invented quotation'
     assert missing['diagnostic']['original_reason'] == 'no_match'
@@ -80,7 +80,9 @@ def test_failed_and_partial_quotes_do_not_erase_citation(ops, monkeypatch):
     assert result['coverage_summary']['complete']
     rendered = review.render({**result, 'results': [{'review_item_id': result['review_items'][0]['review_item_id'],
         'status': 'unresolved', 'finding': 'Quotation comparison remains open.'}]})
-    assert '1 unlocated' in rendered and 'outside the supplied scope' in rendered
+    assert 'Some quotations could not be located in full in the original text.' in rendered
+    assert 'outside the supplied scope' not in rendered
+    assert '| unresolved | Quotation comparison remains open. |' in rendered
 
 
 def test_unattributed_quote_is_retained_even_when_no_citation_identified(ops, monkeypatch):

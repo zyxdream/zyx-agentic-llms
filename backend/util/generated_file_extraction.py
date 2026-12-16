@@ -5,6 +5,7 @@ readable formats keep explicit extraction gaps instead of claiming complete text
 """
 import copy
 from pathlib import Path
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from backend.util.python_execution import MAX_OUTPUT_BYTES
@@ -12,6 +13,45 @@ from backend.util.python_execution import MAX_OUTPUT_BYTES
 
 def _pick(value, fields):
     return {key: copy.deepcopy(value[key]) for key in fields if key in value}
+
+
+def _web_destination(relationship):
+    kind = relationship.get('Type', '')
+    url = relationship.get('Target')
+    if (relationship.get('TargetMode') != 'External' or kind.rsplit('/', 1)[-1] != 'hyperlink'
+            or not url or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)):
+        return None
+    try:
+        parsed = urlsplit(url)
+        # Accessing port rejects invalid or out-of-range port numbers.
+        if parsed.scheme in ('http', 'https') and parsed.hostname and parsed.port != 0:
+            return url
+    except ValueError:
+        pass
+    return None
+
+
+def _docx_hyperlinks(manifest):
+    """Pair visible link text with its saved target, without following the link."""
+    result = []
+    for block in manifest['blocks']:
+        text = manifest['text'][block['start']:block['end']]
+        labels = {}
+        for run in block.get('runs', []):
+            link = run.get('hyperlink') or {}
+            relationship = link.get('relationship')
+            if not relationship or any(change['kind'] in ('del', 'moveFrom') for change in run['revisions']):
+                continue
+            start, end = run['start'], run['end']
+            if not 0 <= start < end <= len(text):
+                continue
+            if url := _web_destination(relationship):
+                labels.setdefault((link['index'], url), []).append(text[start:end])
+        for (_, url), parts in labels.items():
+            label = ''.join(parts)
+            if label.strip():
+                result.append({'text': label, 'url': url})
+    return result
 
 
 def extract_generated_file(path, filename, *, max_bytes=MAX_OUTPUT_BYTES):
@@ -34,6 +74,8 @@ def extract_generated_file(path, filename, *, max_bytes=MAX_OUTPUT_BYTES):
     elif suffix in ('.docx', '.txt'):
         # These parser branches are local and do not invoke OCR or a provider.
         manifest = parse_attachment(path, filename)
+        if suffix == '.docx':
+            manifest['hyperlinks'] = _docx_hyperlinks(manifest)
     elif suffix in ('.json', '.md', '.tsv'):
         text = path.read_bytes().decode('utf-8-sig')
         manifest = manifest_from_blocks([{'text': text}], separator='', preserve_empty=True)
@@ -69,4 +111,4 @@ def extract_generated_file(path, filename, *, max_bytes=MAX_OUTPUT_BYTES):
     if len(manifest['text'].encode('utf-8')) > max_bytes:
         raise ValueError('Extracted text exceeds the local output-size limit.')
     return _pick(manifest, ('text', 'blocks', 'structure', 'extraction', 'spreadsheet',
-                            'source_format', 'parsed_hash', 'serialization'))
+                            'source_format', 'parsed_hash', 'serialization', 'hyperlinks'))

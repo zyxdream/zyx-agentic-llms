@@ -400,17 +400,33 @@ def completion_text(row, snapshot):
         return ''
     from backend.util import prepared_retrieval
     available = prepared_retrieval.authorized_artifacts(snapshot)
-    lines = ['\n\n### Document reading coverage',
-             'Original-text presentation is not proof of comprehension or complete verification.']
+    documents = {}
     for uid, session in found:
         value = report(row, uid, session)
         for doc in value['documents']:
             if available[doc['file_id']]['entry']['artifact_id'] != doc['prepared_artifact_id']:
                 raise service.WorkflowStopped('The reading source version changed.')
-            state = ('requested text presented' if doc['requested_text_presented'] else 'requested text remains unpresented') if doc['requested_ranges'] else ('no extracted text available' if not doc['characters'] else 'selective reading; no full-document coverage claimed')
-            lines.append(f"- {doc['filename']}: {state}; extraction {doc['extraction']['status']} ({doc['extraction']['gap_count']} gaps).")
+            documents.setdefault(doc['file_id'], []).append(doc)
+
+    lines = []
+    for readings in documents.values():
+        doc = readings[0]
+        limitations = []
+        if not doc['characters']:
+            limitations.append('No extracted text was available.')
+        else:
+            if any(item['requested_text_presented'] is False for item in readings):
+                limitations.append('Some requested text remained unread.')
+            if all(item['coverage_mode'] == 'selective' for item in readings):
+                limitations.append('Only selected passages were in scope.')
+            if doc['extraction']['status'] == 'partial':
+                limitations.append('Some original content could not be extracted.')
+            elif doc['extraction']['status'] == 'unverified':
+                limitations.append('Extraction completeness could not be verified.')
+        if limitations:
+            lines.append(f"- {doc['filename']}: {' '.join(limitations)}")
+
     _, notes = latest_notes(row)
-    if notes['revision'] == 0:
-        lines.append('- No purpose-specific notes were recorded.')
-    lines.extend('- Outstanding: ' + q for q in notes['open_questions'])
-    return '\n'.join(lines)
+    questions = dict.fromkeys(' '.join(q.split()) for q in notes['open_questions'])
+    lines.extend('- Outstanding: ' + question for question in questions if question)
+    return '\n'.join(['\n\n### Document reading coverage', '', *lines]) if lines else ''

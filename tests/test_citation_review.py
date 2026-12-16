@@ -15,7 +15,9 @@ from backend.domains.legal import authority_research as research, authority_sour
 from backend.util import workspace_service as service
 from tests.test_agent_controller import agent, operation, last_result, state, tick, choose
 from tests.test_authority_research import ops, lookup_args, target, record, case_result, read_args
+from tests.test_comparison_generators import comparison, start as start_comparison
 from tests.test_document_preparation import app
+from tests.test_workspace_api import client
 
 
 REAVES='649 F.3d 862'
@@ -169,7 +171,8 @@ def test_unlocated_provider_reference_remains_unresolved_and_discovery_gap_visib
         review.preflight(ops.row,args([{'review_item_id':item['review_item_id'],'status':'assessed',
             'finding':'An identity lead exists.','evidence_ids':[found['research_id']]}]).citation_review_results)
     value=review.preflight(ops.row,args(outcomes([item])).citation_review_results)
-    assert 'discovery is incomplete' in review.render(value) and 'exact location unconfirmed' in review.render(value)
+    text = review.render(value)
+    assert 'Additional citations may remain unidentified.' in text and 'exact location unconfirmed' in text
 
 
 def test_identification_failure_discloses_incompleteness_even_with_no_items(ops,monkeypatch):
@@ -177,7 +180,9 @@ def test_identification_failure_discloses_incompleteness_even_with_no_items(ops,
     found=research.lookup(ops,lookup_args('Some selected source text.',mode='audit'))
     assert found['review_items']==[] and found['review_limitations']
     value=review.preflight(ops.row,[])
-    assert 'discovery is incomplete' in review.render(value) and 'not proof that none exist' in review.render(value)
+    text = review.render(value)
+    assert 'Additional citations may remain unidentified.' in text
+    assert 'No citations were identified in the material reviewed.' in text
 
 
 @pytest.mark.parametrize('problem',['duplicate','unknown','missing_evidence','foreign_evidence','generated_evidence','blank_finding'])
@@ -238,7 +243,49 @@ def test_table_escapes_source_text_and_does_not_invent_verification(ops,monkeypa
     rows=outcomes(found['review_items']);rows[0]['finding']='Unchecked | [link](https://example.test)\nnew line'
     table=review.render(review.preflight(ops.row,args(rows).citation_review_results))
     assert r'\|' in table and r'\[link\]' in table
-    assert 'not that the citation passed every check' in table
+    assert 'It does not mean the citation passed every check.' in table
+
+
+@pytest.mark.parametrize('entry_point', ['agent', 'comparison'])
+def test_completion_summarizes_repeated_citation_diagnostics(request, monkeypatch, entry_point):
+    fixture = request.getfixturevalue(entry_point)
+    row = fixture if entry_point == 'agent' else start_comparison(fixture)[0]
+    found = operation_audit(row, monkeypatch)
+    coverage = review.for_run(row)
+    coverage['review_limitations'] = [
+        {'review_scope_id': scope_id, 'targets': [{'filename': 'Motion.pdf', 'start': 26, 'end': 33}],
+         'details': ['Intermediate window failed.']}
+        for scope_id in coverage['review_scope_ids']
+    ]
+    warning = {'quotation_locations': {'resolved': 8, 'unresolved': 2, 'partial': 1},
+               'metadata_warnings': [{'reason': 'case_name_unconfirmed_in_excerpt'}],
+               'quotation_limitations': ['The supplied extraction covers paragraph 59 only.',
+                                         'Quotation quotation_123: original-text location is unresolved.'],
+               'unattributed_quotations': [{'quotation_id': 'quotation_123'}]}
+    coverage['extraction_warnings'] = [warning, copy.deepcopy(warning)]
+    monkeypatch.setattr(review, 'for_run', lambda _: coverage)
+    results = outcomes(coverage['review_items'])
+    results[0].update(status='assessed', finding='The opinion supports this finding.',
+                      evidence_ids=[found['research_id']])
+    assert operation(row, monkeypatch, 'complete_task', {'response': 'Key findings first.',
+        'candidate_id': None, 'citation_review_results': results}) == {'completed': True}
+
+    if entry_point == 'agent':
+        saved = state(row)
+        response = saved['chat_history'][-1][1]
+        audit_result = saved['chat_history_meta'][-1]['citation_review']
+    else:
+        saved = json.loads(row.result_json)
+        response, audit_result = saved['response'], saved['citation_review']
+    assert response.startswith('Key findings first.')
+    for limitation in ('Citation discovery was incomplete', 'case names could not be confirmed',
+                       'quotations could not be located in full', 'quotations could not be reliably attributed'):
+        assert response.count(limitation) == 1
+    for diagnostic in ('paragraph 59 only', 'quotation_123', '26–33', 'Latest extraction observation'):
+        assert diagnostic not in response
+    assert '| assessed | The opinion supports this finding.' in response
+    assert '| unresolved | Opinion/application not checked.' in response
+    assert audit_result['extraction_warnings'] == coverage['extraction_warnings']
 
 
 def test_retry_keeps_audit_items_and_completion_publishes_once(agent,monkeypatch):

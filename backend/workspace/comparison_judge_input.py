@@ -245,10 +245,10 @@ def _black_box_output(generator, result):
     return output or None
 
 
-def _compact_generated_files(files, last_prompt):
-    return [{**last_prompt.compact_document(item),
-             **_pick(item, ('file_id', 'execution_id', 'filename', 'file_size', 'sha256', 'verification'))}
-            for item in files]
+def _compact_generated_file(item):
+    from backend.workspace.comparison_last_prompt import compact_document
+    return {**compact_document(item),
+            **_pick(item, ('execution_id', 'file_size', 'sha256', 'verification', 'hyperlinks'))}
 
 
 def _external_generated_files(generator, result):
@@ -256,7 +256,6 @@ def _external_generated_files(generator, result):
     from backend.util.agent_python import stored_file
     from backend.util.generated_file_extraction import extract_generated_file
     from backend.util.workspace_service import WorkflowStopped
-    from backend.workspace import comparison_last_prompt as last_prompt
 
     selected = result.get('generated_files') or []
     if not isinstance(selected, list) or any(not isinstance(item, dict) for item in selected):
@@ -301,8 +300,7 @@ def _external_generated_files(generator, result):
             **readable,
             'coverage': 'Readable content of the exact saved external download; extraction gaps apply.',
         }
-        files.append({**last_prompt.compact_document(value),
-                      **_pick(value, ('file_size', 'sha256', 'verification'))})
+        files.append(value)
     return files
 
 
@@ -380,10 +378,10 @@ def build(row):
             from backend.workspace.external_generators import is_external_generator
             files = (_external_generated_files(generator, result)
                      if is_external_generator(generator)
-                     else _compact_generated_files(_generated_files(generator, result), last_prompt))
+                     else _generated_files(generator, result))
             results.append({'generator_run_id': uid, 'final_response': result['response'],
                             'output': _black_box_output(generator, result),
-                            'generated_files': files})
+                            'generated_files': [_compact_generated_file(item) for item in files]})
             continue
         candidate_id = result.get('candidate_id')
         output = None
@@ -404,9 +402,7 @@ def build(row):
             results.append({'generator_run_id': uid,
                 'last_prompt': last_prompt.render(generator, captured, uploads, materials),
                 'final_response': result['response'], 'output': output,
-                'generated_files': [{**last_prompt.compact_document(item),
-                    **_pick(item, ('file_id', 'execution_id', 'filename', 'file_size', 'sha256', 'verification'))}
-                    for item in files]})
+                'generated_files': [_compact_generated_file(item) for item in files]})
             continue
         clarifications, excerpts, external, generated = _step_materials(generator, uploads, candidate_id)
         results.append({'generator_run_id': uid, 'clarifications': clarifications,

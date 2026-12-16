@@ -307,10 +307,10 @@ def test_cursor_session_authorization_and_partial_completion(agent, monkeypatch)
     assert unknown['error']
     snapshot = json.loads(agent.data_json)['document_snapshot']
     text = reading.completion_text(agent, snapshot)
-    assert 'no full-document coverage claimed' in text
+    assert 'Only selected passages were in scope.' in text
     full = execute(agent, monkeypatch, 'read_documents', start(file_id(agent)))
     # The tool has returned text, but no subsequent controller call has consumed it.
-    assert 'remains unpresented' in reading.completion_text(agent, snapshot)
+    assert 'Some requested text remained unread.' in reading.completion_text(agent, snapshot)
     source_session = db.session.get(AgentArtifact, full['reading_id'])
     stale = json.loads(source_session.content_json)
     stale['documents'][0]['prepared_artifact_id'] = 'stale'
@@ -359,7 +359,32 @@ def test_metadata_heavy_report_preserves_full_scope_and_gap_disclosure(agent, mo
     session['documents'][0]['extraction'] = {'status': 'partial', 'gap_count': 2}
     artifact.content_json = json.dumps(session)
     db.session.commit()
-    assert 'extraction partial (2 gaps)' in reading.completion_text(agent, json.loads(agent.data_json)['document_snapshot'])
+    assert 'Some original content could not be extracted.' in reading.completion_text(
+        agent, json.loads(agent.data_json)['document_snapshot'])
+
+
+def test_completion_reading_limits_group_sessions_and_questions(agent, monkeypatch):
+    uid = file_id(agent)
+    for mode in ('selective', 'selective', 'full'):
+        execute(agent, monkeypatch, 'read_documents', start(uid, mode))
+    snapshot = json.loads(agent.data_json)['document_snapshot']
+    sessions = reading.sessions(agent)
+    filename = sessions[0][1]['documents'][0]['filename']
+    for reading_id, session in sessions:
+        session['documents'][0]['extraction'] = {'status': 'unverified', 'gap_count': 2}
+        db.session.get(AgentArtifact, reading_id).content_json = json.dumps(session)
+    db.session.commit()
+    monkeypatch.setattr(reading, 'latest_notes', lambda _: (None, {
+        'revision': 1, 'entry_ids': [], 'open_questions': [
+            'Which version applies?', ' Which  version applies? ', 'Is the exhibit available?'],
+    }))
+    completion = reading.completion_text(agent, snapshot)
+    assert completion.count(f'- {filename}:') == 1
+    assert 'Some requested text remained unread.' in completion
+    assert 'Extraction completeness could not be verified.' in completion
+    assert completion.count('Which version applies?') == 1
+    assert 'Is the exhibit available?' in completion
+    assert 'requested text presented' not in completion and '2 gaps' not in completion
 
 
 def test_native_table_cell_references_survive_reading(agent, monkeypatch):
