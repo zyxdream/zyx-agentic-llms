@@ -35,7 +35,8 @@ COMPOSER_SELECTOR = ('#prompt-textarea, [data-testid="composer-input"], '
 SEND_BUTTON_SELECTOR = ('button[data-testid="send-button"], button[aria-label="Send prompt"], '
                         'button[aria-label*="Send message"], button[aria-label="Send"]')
 STOP_BUTTON_SELECTOR = ('button[data-testid="stop-button"], button[aria-label="Stop streaming"], '
-                        'button[aria-label*="Stop generating"], button[aria-label*="Stop streaming"]')
+                        'button[aria-label*="Stop generating"], button[aria-label*="Stop streaming"], '
+                        'button[aria-label="Stop"]')
 LOGIN_SELECTOR = ('button:has-text("Log in"), a:has-text("Log in"), '
                   'button:has-text("Sign up"), a:has-text("Sign up"), '
                   '[data-testid="login-button"]')
@@ -43,10 +44,18 @@ CHALLENGE_SELECTOR = ('iframe[src*="challenges.cloudflare.com"], #challenge-form
                       '[data-testid*="challenge"]')
 ATTACH_BUTTON_SELECTOR = ('button[aria-label*="Attach"], button[data-testid="attach-files-button"], '
                           'button[aria-label*="Upload"]')
+ATTACH_MENU_SELECTOR = 'button[aria-label="Add files and more"]'
+ATTACH_MENU_UPLOAD_SELECTOR = 'text="Add photos & files"'
 FILE_INPUT_SELECTOR = 'input[type="file"]'
+DOCUMENT_FILE_INPUT_SELECTOR = 'input[type="file"][aria-label="Attach files"]'
 UPLOAD_PROGRESS_SELECTOR = ('[data-testid*="upload-progress"], [data-testid*="upload-spinner"], '
                             '[aria-label*="Uploading"]')
-ASSISTANT_SELECTOR = '[data-message-author-role="assistant"]'
+ASSISTANT_SELECTOR = ('[data-message-author-role="assistant"], '
+                      '[data-markdown-text-style="assistant-message"]')
+RESPONSE_CONTAINER_SELECTOR = 'xpath=ancestor-or-self::*[@data-response-annotation-target][1]'
+FILE_PREVIEW_SELECTOR = 'button[aria-label^="Open preview of "]'
+FILE_PREVIEW_DOWNLOAD_SELECTOR = 'button[aria-label="Download"]'
+FILE_PREVIEW_CLOSE_SELECTOR = 'button[aria-label="Close viewer"]'
 ERROR_SELECTOR = ('[data-testid="conversation-turn-error"], [data-testid="error-message"], '
                   '[role="alert"]:has-text("went wrong"), [role="alert"]:has-text("Error"), '
                   '[role="alert"]:has-text("failed"), [role="alert"]:has-text("limit")')
@@ -562,8 +571,26 @@ class ChatGPTPage:
         names = [str(item.get('filename') or Path(path).name) for item, path in zip(files, paths)]
         baseline_text = self._body_text()
         try:
-            inputs = self.page.locator(FILE_INPUT_SELECTOR)
-            if inputs.count() > 0:
+            inputs = self.page.locator(DOCUMENT_FILE_INPUT_SELECTOR)
+            if inputs.count() == 0:
+                inputs = self.page.locator(FILE_INPUT_SELECTOR)
+            menu = self._visible_selector(ATTACH_MENU_SELECTOR)
+            if menu is not None:
+                # A visible server-rendered input may precede working upload
+                # handlers. Opening the menu confirms that the UI is interactive.
+                def open_upload_menu():
+                    item = self._visible_selector(ATTACH_MENU_UPLOAD_SELECTOR)
+                    if item is None:
+                        menu.click(timeout=self.action_timeout_ms)
+                    return self._visible_selector(ATTACH_MENU_UPLOAD_SELECTOR)
+
+                item = self._poll(open_upload_menu, self.action_timeout_ms)
+                if item is None:
+                    raise ChatGPTBrowserError('upload_failed', 'ChatGPT attachment menu did not open.')
+                with self.page.expect_file_chooser(timeout=self.action_timeout_ms) as chooser_info:
+                    item.click(timeout=self.action_timeout_ms)
+                chooser_info.value.set_files(paths, timeout=self.action_timeout_ms)
+            elif inputs.count() > 0:
                 target = inputs.nth(0)
                 multiple = target.get_attribute('multiple')
                 if len(paths) > 1 and multiple is None:
@@ -597,7 +624,15 @@ class ChatGPTPage:
                 _state_error(state)
             self._raise_if_uploading_error()
             body = self._body_text()
-            present = all(body.count(name) >= baseline_text.count(name) + count
+            def occurrences(text, name):
+                # ChatGPT can rename a repeated upload to "name(2).pdf".
+                path = Path(name)
+                pattern = (r'(?<![\w.-])' + re.escape(path.stem)
+                           + r'(?:\s*\([1-9]\d*\))?' + re.escape(path.suffix)
+                           + r'(?![\w.-])')
+                return len(re.findall(pattern, text))
+
+            present = all(occurrences(body, name) >= occurrences(baseline_text, name) + count
                           for name, count in required.items())
             uploading = self._visible_selector(UPLOAD_PROGRESS_SELECTOR) is not None
             now = time.monotonic()
@@ -788,7 +823,10 @@ class ChatGPTPage:
         if count <= 0:
             return []
         latest = messages.nth(count - 1)
-        anchors = latest.locator('a[href]')
+        # Current ChatGPT places native file cards beside the Markdown body.
+        container = latest.locator(RESPONSE_CONTAINER_SELECTOR)
+        scope = container.nth(0) if container.count() else latest
+        anchors = scope.locator('a[href]')
         try:
             anchor_count = anchors.count()
         except Exception:
@@ -812,6 +850,11 @@ class ChatGPTPage:
             if not suggested and text and any(text.lower().endswith(ext) for ext in DOWNLOAD_EXTENSIONS):
                 suggested = text
             candidates.append((anchor, href, suggested, text))
+        previews = scope.locator(FILE_PREVIEW_SELECTOR)
+        for index in range(previews.count()):
+            preview = previews.nth(index)
+            label = preview.get_attribute('aria-label') or ''
+            candidates.append((preview, None, label.removeprefix('Open preview of '), label))
         if len(candidates) > MAX_DOWNLOADS:
             raise ChatGPTBrowserError('download_failed',
                 f'ChatGPT exposed more than {MAX_DOWNLOADS} downloadable files for this turn.')
@@ -819,9 +862,28 @@ class ChatGPTPage:
         timeout = self._ms(timeout_ms)
         for anchor, href, suggested, text in candidates:
             try:
+                control = anchor
+                if href is None:
+                    def open_preview():
+                        control = self._visible_selector(FILE_PREVIEW_DOWNLOAD_SELECTOR)
+                        if control is not None:
+                            return control
+                        if self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR) is None:
+                            anchor.click(timeout=self.action_timeout_ms)
+                        return self._visible_selector(FILE_PREVIEW_DOWNLOAD_SELECTOR)
+
+                    control = self._poll(open_preview, self.action_timeout_ms)
+                    if control is None:
+                        raise ChatGPTBrowserError('download_failed', 'ChatGPT file preview has no Download control.')
                 with self.page.expect_download(timeout=timeout) as download_info:
-                    anchor.click(timeout=self.action_timeout_ms)
+                    control.click(timeout=self.action_timeout_ms)
                 download = download_info.value
+                if href is None:
+                    close = self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR)
+                    if close is not None:
+                        close.click(timeout=self.action_timeout_ms)
+                        self._poll(lambda: self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR) is None,
+                                   self.action_timeout_ms)
             except Exception as exc:
                 raise ChatGPTBrowserError('download_failed',
                     f'Could not download a ChatGPT generated file: {_brief(exc)}',

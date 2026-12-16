@@ -453,6 +453,83 @@ def test_chatgpt_page_upload_files_direct_input_and_chip_confirmation(monkeypatc
     assert input_node.attrs['_uploads'] == ['/x/a/Contract.pdf', '/x/b/Exhibit.docx']
 
 
+def test_chatgpt_page_upload_uses_document_input_instead_of_camera(monkeypatch):
+    body = []
+    camera = Node(attrs={'accept': 'image/*'})
+    documents = Node(attrs={'multiple': ''},
+                     on_set_files=lambda paths: body.append('Contract.pdf ready'))
+    page = StubPage(locators={
+        browser.FILE_INPUT_SELECTOR: [camera, documents],
+        browser.DOCUMENT_FILE_INPUT_SELECTOR: [documents],
+        'body': [Node(text=lambda: body[-1] if body else '')],
+    })
+    wrapper = browser.ChatGPTPage(page, 200)
+    monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
+    wrapper.upload_files([{'staged_path': '/x/Contract.pdf', 'filename': 'Contract.pdf'}],
+                         timeout_ms=1000)
+    assert documents.attrs['_uploads'] == ['/x/Contract.pdf']
+    assert '_uploads' not in camera.attrs
+
+
+@pytest.mark.parametrize('displayed', ['Contract(2).pdf', 'Contract (2).pdf'])
+def test_chatgpt_page_upload_accepts_duplicate_filename_after_existing_attachment(monkeypatch, displayed):
+    body = ['Contract(1).pdf']
+    documents = Node(attrs={'multiple': ''},
+                     on_set_files=lambda paths: body.append('Contract(1).pdf and ' + displayed))
+    page = StubPage(locators={browser.FILE_INPUT_SELECTOR: [documents],
+                             'body': [Node(text=lambda: body[-1])]})
+    wrapper = browser.ChatGPTPage(page, 200)
+    monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
+    wrapper.upload_files([{'staged_path': '/x/Contract.pdf', 'filename': 'Contract.pdf'}],
+                         timeout_ms=1000)
+
+
+def test_chatgpt_page_upload_does_not_accept_different_filename(monkeypatch):
+    body = []
+    documents = Node(attrs={'multiple': ''},
+                     on_set_files=lambda paths: body.append('OtherContract(2).pdf'))
+    page = StubPage(locators={browser.FILE_INPUT_SELECTOR: [documents],
+                             'body': [Node(text=lambda: body[-1] if body else '')]})
+    wrapper = browser.ChatGPTPage(page, 200)
+    monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
+    with pytest.raises(browser.ChatGPTBrowserError, match='did not confirm'):
+        wrapper.upload_files([{'staged_path': '/x/Contract.pdf', 'filename': 'Contract.pdf'}],
+                             timeout_ms=20)
+
+
+def test_chatgpt_page_upload_waits_for_functioning_attachment_menu(monkeypatch):
+    body = []
+    upload_item = Node(visible=False)
+    menu = Node(on_click=lambda: setattr(upload_item, 'visible', menu.clicks >= 2))
+    documents = Node(attrs={'multiple': ''})
+    page = StubPage(locators={browser.ATTACH_MENU_SELECTOR: [menu],
+                             browser.ATTACH_MENU_UPLOAD_SELECTOR: [upload_item],
+                             browser.DOCUMENT_FILE_INPUT_SELECTOR: [documents],
+                             'body': [Node(text=lambda: body[-1] if body else '')]})
+
+    class Chooser:
+        def set_files(self, paths, timeout=None):
+            assert paths == ['/x/Contract.pdf']
+            body.append('Contract.pdf ready')
+
+        @property
+        def value(self):
+            return self
+
+    @contextmanager
+    def chooser(timeout=None):
+        yield Chooser()
+
+    monkeypatch.setattr(page, 'expect_file_chooser', chooser, raising=False)
+    wrapper = browser.ChatGPTPage(page, 200)
+    monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
+    wrapper.upload_files([{'staged_path': '/x/Contract.pdf', 'filename': 'Contract.pdf'}],
+                         timeout_ms=1000)
+    assert menu.clicks == 2
+    assert upload_item.clicks == 1
+    assert '_uploads' not in documents.attrs
+
+
 def test_chatgpt_page_upload_files_sequential_when_input_is_not_multiple(monkeypatch):
     uploads = []
     def record_upload(paths):
@@ -643,6 +720,33 @@ def test_chatgpt_page_downloads_generated_files_with_extraction_and_collision(tm
     assert files[2]['extraction']['gaps'][0]['code'] == 'unsupported_generated_file'
     assert all(Path(item['path']).is_file() and directory in Path(item['path']).parents for item in files)
     assert [anchor.clicks for anchor in anchors] == [1, 1, 0, 1]
+
+
+def test_chatgpt_page_downloads_native_file_card_beside_response(tmp_path):
+    download_button = Node(visible=False)
+    close_button = Node(visible=False)
+
+    def open_preview():
+        download_button.visible = close_button.visible = True
+
+    def close_preview():
+        download_button.visible = close_button.visible = False
+
+    preview = Node(attrs={'aria-label': 'Open preview of register.md'}, on_click=open_preview)
+    close_button.on_click = close_preview
+    container = Node(children={browser.FILE_PREVIEW_SELECTOR: [preview]})
+    latest = Node(children={browser.RESPONSE_CONTAINER_SELECTOR: [container]})
+    earlier = Node(children={browser.FILE_PREVIEW_SELECTOR: [Node()]})
+    page = DownloadPage([FakeDownload('register.md', b'# Complete risk register')], locators={
+        browser.ASSISTANT_SELECTOR: [earlier, latest],
+        browser.FILE_PREVIEW_DOWNLOAD_SELECTOR: [download_button],
+        browser.FILE_PREVIEW_CLOSE_SELECTOR: [close_button],
+    })
+    files = browser.ChatGPTPage(page, 100).download_generated_files(tmp_path / 'downloads')
+    assert len(files) == 1
+    assert files[0]['text'] == '# Complete risk register'
+    assert preview.clicks == download_button.clicks == close_button.clicks == 1
+    assert not download_button.visible
 
 
 def test_chatgpt_page_download_failure_and_empty_download_are_reported(tmp_path):
