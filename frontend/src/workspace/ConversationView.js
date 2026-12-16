@@ -5,7 +5,7 @@ import {renderDocumentMarkdown} from './documentMarkdown';
 import {promptAttachments} from './promptAttachments';
 import GeneratedFiles from './GeneratedFiles';
 import ComparisonView from './ComparisonView';
-import {draftMarkdown, modelLabel} from './comparisonOutput';
+import {draftMarkdown, isExternalComparison, modelLabel} from './comparisonOutput';
 
 function Elapsed({startedAt, fallback}) {
   const [now, setNow] = useState(() => Date.now());
@@ -43,12 +43,13 @@ export default function ConversationView({content, run, comparisons = {}, active
     <div className="history">{content.history.map(turn => {
       const comparisonId = comparisonIdFor(turn);
       const comparison = comparisons[comparisonId];
+      const productComparison = isExternalComparison(comparison) || isExternalComparison({models: turn.metadata?.comparison_models});
       const chosen = comparison?.generators?.find(generator =>
         generator.run_id === comparison.selection?.generator_run_id);
       const chosenMarkdown = draftMarkdown(chosen?.value?.text);
       return <article className="conversation-turn" key={turn.id}>
       <div className="user-bubble"><h3 className="sr-only">You</h3><p className="user-message">{turn.query}</p>{promptAttachments(turn.metadata).length > 0 && <div className="message-attachments" aria-label="Message attachments">{promptAttachments(turn.metadata).map((file, index) => <button key={`${file.id}:${index}`} title={file.name} disabled={!file.id} onClick={() => onOpenAttachment(file.id)}>{file.name}</button>)}</div>}</div>
-      {comparisonId && <details className="comparison-history"><summary>Comparing models{chosen ? ` · Final Output: ${modelLabel(models, chosen.model)}` : ''}</summary>
+      {comparisonId && <details className="comparison-history"><summary>{productComparison ? 'Comparing products' : 'Comparing models'}{chosen ? ` · Final Output: ${modelLabel(models, chosen.model)}` : ''}</summary>
         {comparison?.comparison
           ? <ComparisonView run={comparison} models={models} readOnly onOpenOutput={generator => onOpenOutput(generator, comparisonId)}/>
           : <p role="status">{comparison?.loadError ? 'Saved comparison details could not be loaded.' : 'Loading saved comparison…'}</p>}

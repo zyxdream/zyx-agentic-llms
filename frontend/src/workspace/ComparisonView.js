@@ -84,9 +84,9 @@ export default function ComparisonView({
   const selected = run.selection?.kind === 'adopted' ? run.selection.generator_run_id : '';
   const externalNoSelection = externalComparison && completed.length === 2 && run.generators_completed
     && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection;
-  return <section className="comparison-view" aria-label="Model comparison">
+  return <section className="comparison-view" aria-label={externalComparison ? 'Product comparison' : 'Model comparison'}>
     <div className="comparison-heading">
-      <div><h3>Comparing models</h3><p className="comparison-overall">{STATUS[run.status] || run.status}</p></div>
+      <div><h3>{externalComparison ? 'Comparing products' : 'Comparing models'}</h3><p className="comparison-overall">{STATUS[run.status] || run.status}</p></div>
       {!readOnly && !run.ready && <button type="button" className="subtle-button" disabled={controlBusy} onClick={onStop}>Stop comparison</button>}
     </div>
     {judges.some(judge => (judge.order_disagreement || []).length > 0) && <section className="comparison-disagreement" aria-label="Judge disagreement">

@@ -2,6 +2,7 @@ import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import axios from 'axios';
 import Workspace from './Workspace';
+let mockPreparedDocuments = [];
 jest.mock('axios', () => Object.assign(jest.fn(), {
   get: jest.fn(),
   post: jest.fn()
@@ -11,13 +12,13 @@ jest.mock('../auth/useSetHeaders', () => ({
 }));
 jest.mock('../upload/useDocumentPreparation', () => ({
   useDocumentPreparation: () => ({
-    documents: [],
+    documents: mockPreparedDocuments,
     excludedIds: new Set(),
     blocked: false,
     transferring: 0,
     clearExclusions: jest.fn(),
     refresh: async () => ({
-      documents: []
+      documents: mockPreparedDocuments
     })
   })
 }));
@@ -72,6 +73,7 @@ beforeEach(() => {
   window.history.replaceState({}, '', '/');
   localStorage.clear();
   sessionStorage.clear();
+  mockPreparedDocuments = [];
   axios.mockImplementation(async ({
     url,
     method,
@@ -338,7 +340,7 @@ test('submits a comparison, renders both generators and stops through the compar
   render(<Workspace />);
   await screen.findByRole('heading', {name: 'Review'});
   fireEvent.click(await screen.findByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'}));
-  fireEvent.click(screen.getByRole('option', {name: /Compare two models/}));
+  fireEvent.click(screen.getByRole('option', {name: 'Compare models'}));
   fireEvent.click(screen.getAllByRole('button', {name: 'Model: Select model'})[0]);
   fireEvent.click(screen.getByRole('option', {name: /OpenAI GPT-6.1 Sol/}));
   fireEvent.click(screen.getByRole('button', {name: 'Model: Select model'}));
@@ -362,7 +364,10 @@ test('submits a comparison, renders both generators and stops through the compar
   await screen.findByText(/Cancelled/);
 });
 
-test('submits an external ChatGPT (Web) comparison with multiple judges', async () => {
+test('switches comparison modes with a staged attachment and submits a product comparison', async () => {
+  sessionStorage.setItem('workspace.model', 'deepseek-flash');
+  mockPreparedDocuments = [{document_id: 'source-1', filename: 'source.pdf', scope: 'chat',
+    status: 'ready', committed: false, generation: 1, artifact_id: 'prepared-1'}];
   const normal = axios.getMockImplementation();
   const running = comparison({generators: [
     comparison().generators[0],
@@ -378,24 +383,62 @@ test('submits an external ChatGPT (Web) comparison with multiple judges', async 
   });
   render(<Workspace />);
   await screen.findByRole('heading', {name: 'Review'});
-  fireEvent.click(await screen.findByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'}));
-  fireEvent.click(screen.getByRole('option', {name: /Compare two models/}));
-  fireEvent.click(screen.getAllByRole('button', {name: 'Model: Select model'})[0]);
+  const prompt = 'Compare our draft with ChatGPT';
+  fireEvent.change(await screen.findByRole('textbox', {name: 'Message'}), {target: {value: prompt}});
+  fireEvent.click(await screen.findByRole('button', {name: 'Model: DeepSeek V4.1 Flash'}));
+  fireEvent.click(screen.getByRole('option', {name: 'Compare products'}));
+  const productPicker = screen.getByRole('region', {name: 'Compare products'});
+  fireEvent.click(within(productPicker).getByRole('button', {name: 'Model: DeepSeek V4.1 Flash'}));
   fireEvent.click(screen.getByRole('option', {name: /OpenAI GPT-6.1 Sol/}));
-  fireEvent.click(screen.getByRole('button', {name: 'Model: Select model'}));
-  fireEvent.click(screen.getByRole('option', {name: /ChatGPT \(Web\)/}));
-  expect(screen.getByText(/ChatGPT \(Web\) runs in your dedicated Chrome window/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('checkbox', {name: /OpenAI GPT-6.1 Sol/}));
   fireEvent.click(screen.getByRole('checkbox', {name: /DeepSeek V4.1 Flash/}));
-  fireEvent.change(screen.getByLabelText('Message'), {target: {value: 'Compare our draft with ChatGPT'}});
+  expect(screen.getByRole('button', {name: 'Send', exact: true})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', {name: 'Product: Select product'}));
+  fireEvent.click(screen.getByRole('option', {name: /ChatGPT \(Web\)/}));
+  expect(screen.getByText(/ChatGPT \(Web\) runs in your dedicated Chrome window/)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', {name: 'Model: Compare products'}));
+  fireEvent.click(screen.getByRole('option', {name: 'Compare models'}));
+  const modelPicker = screen.getByRole('region', {name: 'Compare models'});
+  expect(within(modelPicker).getAllByRole('button', {name: 'Model: Select model'})).toHaveLength(2);
+  fireEvent.click(within(modelPicker).getAllByRole('button', {name: 'Model: Select model'})[0]);
+  fireEvent.click(screen.getByRole('option', {name: /DeepSeek V4.1 Flash/}));
+  fireEvent.click(screen.getByRole('button', {name: 'Model: Compare models'}));
+  fireEvent.click(screen.getByRole('option', {name: 'Compare products'}));
+  expect(screen.getByLabelText('Message')).toHaveValue(prompt);
+  expect(screen.getByRole('button', {name: /^source\.pdf/})).toBeVisible();
+  expect(screen.getByRole('checkbox', {name: /DeepSeek V4.1 Flash/})).toBeChecked();
+  expect(screen.getByRole('button', {name: 'Product: ChatGPT (Web)'})).toBeVisible();
+  expect(screen.getByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'})).toBeVisible();
   fireEvent.click(screen.getByRole('button', {name: 'Send', exact: true}));
-  await waitFor(() => expect(axios.mock.calls.map(call => call[0])
-    .some(call => call.method === 'post' && call.url.endsWith('/comparisons'))).toBe(true));
+  await screen.findByRole('heading', {name: 'Comparing products'});
   const submitted = axios.mock.calls.map(call => call[0])
     .filter(call => call.method === 'post' && call.url.endsWith('/comparisons')).at(-1);
   expect(submitted.data.generator_models).toEqual(['openai-sol', 'chatgpt-web']);
   expect(submitted.data.judge_models).toEqual(['openai-sol', 'deepseek-flash']);
-  expect(sessionStorage.getItem('workspace.generatorB')).toBe('chatgpt-web');
+  expect(submitted.data.query).toBe(prompt);
+  expect(submitted.data.promptAttachments).toEqual([{file_id: 'source-1', filename: 'source.pdf'}]);
+  expect(sessionStorage.getItem('workspace.comparison.models.a')).toBe('deepseek-flash');
+  expect(sessionStorage.getItem('workspace.comparison.products.b')).toBe('chatgpt-web');
+});
+
+test.each([
+  ['openai-sol', 'Compare models', 'Model: OpenAI GPT-6.1 Sol'],
+  ['chatgpt-web', 'Compare products', 'Product: ChatGPT (Web)'],
+])('restores the legacy comparison with Result B %s into its own mode', async (legacyB, label, resultB) => {
+  sessionStorage.setItem('workspace.mode', 'compare');
+  sessionStorage.setItem('workspace.generatorA', 'deepseek-flash');
+  sessionStorage.setItem('workspace.generatorB', legacyB);
+  sessionStorage.setItem('workspace.judges', JSON.stringify(['openai-sol']));
+  const normal = axios.getMockImplementation();
+  axios.mockImplementation(async request => request.url.endsWith('/models')
+    ? {data: {default: 'openai-sol', models: catalog, judge_models: judges, external_generators: externalGenerators}}
+    : normal(request));
+  render(<Workspace />);
+  const picker = await screen.findByRole('region', {name: label});
+  expect(await within(picker).findByRole('button', {name: resultB})).toBeVisible();
+  expect(within(picker).getByRole('button', {name: 'Model: DeepSeek V4.1 Flash'})).toBeVisible();
+  expect(within(picker).getByRole('checkbox', {name: 'OpenAI GPT-6.1 Sol'})).toBeChecked();
 });
 
 test('shows external auto-adoption, Canvas output and downloadable ChatGPT files', async () => {
@@ -421,6 +464,7 @@ test('shows external auto-adoption, Canvas output and downloadable ChatGPT files
   });
   render(<Workspace />);
   expect(await screen.findByText('Final Output: OpenAI GPT-6.1 Sol')).toBeInTheDocument();
+  expect(screen.getByRole('region', {name: 'Product comparison'})).toBeVisible();
   expect(screen.getByText(/Result A was adopted automatically/)).toBeInTheDocument();
   expect(screen.queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
   expect(screen.getByText('ChatGPT response.')).toBeInTheDocument();
@@ -736,12 +780,15 @@ function savedHistoryTurn(detail, version) {
   return {id: `turn_${version}`, run_id: detail.run_id, query: `Prompt ${version}`,
     response: `Chosen response ${version}`, metadata: {adopted_comparison_id: detail.run_id,
       adopted_generator_run_id: detail.selection.generator_run_id, candidate_id: `draft_${version}`,
-      output_run_id: detail.selection.generator_run_id, draft_version: version}};
+      output_run_id: detail.selection.generator_run_id, draft_version: version,
+      comparison_models: detail.generators.map(generator => generator.model.key)}};
 }
 
 test.each([false, true])('preserves all chosen comparisons in their turns with a later active comparison: %s', async active => {
   const normal = axios.getMockImplementation();
   const first = savedHistoryComparison('wf_first', 2), second = savedHistoryComparison('wf_second', 3);
+  second.generators[1].model = chatgptSnapshot;
+  second.selection.automatic = true;
   const latest = active ? comparison({run_id: 'wf_live'}) : null;
   axios.mockImplementation(async request => {
     if (request.url.endsWith('/models')) return {data: {models: catalog, judge_models: judges}};
@@ -756,7 +803,10 @@ test.each([false, true])('preserves all chosen comparisons in their turns with a
   const {container} = render(<Workspace />);
   await screen.findByText('Saved judge explanation 2');
   await screen.findByText('Saved judge explanation 3');
-  expect(screen.getAllByRole('region', {name: 'Model comparison', hidden: true})).toHaveLength(active ? 3 : 2);
+  expect(screen.getAllByRole('region', {name: 'Model comparison', hidden: true})).toHaveLength(active ? 2 : 1);
+  expect(screen.getAllByRole('region', {name: 'Product comparison', hidden: true})).toHaveLength(1);
+  expect(screen.getByText('Comparing models · Final Output: OpenAI GPT-6.1 Sol')).toBeVisible();
+  expect(screen.getByText('Comparing products · Final Output: OpenAI GPT-6.1 Sol')).toBeVisible();
   const turns = container.querySelectorAll('.history > .conversation-turn');
   for (const [index, version] of [2, 3].entries()) {
     const block = turns[index].querySelector('.comparison-view');
