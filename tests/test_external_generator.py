@@ -10,7 +10,8 @@ import pytest
 from backend.database import db
 from backend.models import (AgentArtifact, AgentStep, ConversationTurn, ExternalAgentSession,
                             WorkspaceRun)
-from backend.workspace import (chatgpt_browser, comparisons, external_generators, external_inputs,
+from backend.util.workspace_service import WorkflowStopped
+from backend.workspace import (chatgpt_browser, comparison_judges, comparisons, external_generators, external_inputs,
                                state as workspace_state)
 from tests.test_comparison_generators import finish, give_draft
 from tests.test_workspace_api import client, new_chat
@@ -293,6 +294,115 @@ def test_cancellation_during_browser_turn_fences_late_result_and_cleans_files(
     assert ConversationTurn.query.count() == 0
     assert not list((tmp_path / 'storage').rglob('late.md'))
     assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 0
+
+
+def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capture(
+        external_comparison, monkeypatch, tmp_path):
+    c = external_comparison
+    comparisons.stop(c.row, 'Use the judged comparison fixture.', cancelled=True)
+    c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
+    monkeypatch.setattr(comparison_judges.advance, 'apply_async', lambda **kwargs: None)
+    admitted = c.client.post(c.url + '/comparisons', json={
+        **c.data, 'run_id': 'wf_capture_retry', 'judge_models': ['openai-sol']})
+    assert admitted.status_code == 202, admitted.json
+    c.row = db.session.get(WorkspaceRun, admitted.json['run_id'])
+    a, b = start(c)
+    finish(a, monkeypatch, 'A preserved')
+    workspace_result = db.session.get(WorkspaceRun, a.id).result_json
+    on_send = []
+    stage_calls = []
+    capture_calls = []
+    url = 'https://chatgpt.com/c/recover-file'
+
+    @contextmanager
+    def stage(row, *, already_uploaded_file_ids, root_dir):
+        stage_calls.append(root_dir)
+        yield {'query': c.data['query'], 'files': [{'file_id': 'doc-1'}]}
+
+    def failed_after_send(*, checkpoint, download_dir, **kwargs):
+        checkpoint({'send_started': True, 'prompt_sha256': 'saved-digest'})
+        on_send.append(db.session.get(WorkspaceRun, b.id).lease_token)
+        checkpoint({'conversation_url': url, 'user_key': 'message:user'})
+        checkpoint({'assistant_key': 'message:assistant', 'response': 'B saved answer',
+                    'output_draft': None, 'expected_files': ['file:one']})
+        download_dir.mkdir(parents=True)
+        (download_dir / 'partial.md').write_bytes(b'incomplete')
+        raise chatgpt_browser.ChatGPTBrowserError('download_failed', 'The viewer did not download the file.')
+
+    def resume(*, state, download_dir, checkpoint, guard, timeout_seconds):
+        capture_calls.append(state)
+        with pytest.raises(WorkflowStopped):
+            external_generators._save_capture_state(b.id, on_send[0], {'user_key': 'message:wrong'})
+        db.session.rollback()
+        download_dir.mkdir(parents=True)
+        path = download_dir / 'report.md'
+        content = b'# Recovered file'
+        path.write_bytes(content)
+        return chatgpt_browser.TurnResult(response=state['response'], output_draft=state['output_draft'],
+            generated_files=[{'filename': path.name, 'path': str(path), 'file_size': len(content),
+                              'sha256': hashlib.sha256(content).hexdigest()}],
+            chatgpt_conversation_url=url, capture_outcome='captured')
+
+    monkeypatch.setattr(external_inputs, 'stage_turn_inputs', stage)
+    monkeypatch.setattr(chatgpt_browser, 'run_turn', failed_after_send)
+    monkeypatch.setattr(chatgpt_browser, 'resume_capture', resume)
+    assert advance_external(b) == {'failed': True}
+    failed = db.session.get(WorkspaceRun, b.id)
+    public = external_generators.status(failed)
+    assert public['retry_mode'] == 'capture'
+    assert public['value']['capture_outcome'] == 'capture_failed'
+    assert 'chatgpt_conversation_url' not in public['value'] and 'capture_state' not in public
+    assert comparison_judges.judges(c.row)[0].status == 'pending'
+    summaries = c.client.get(c.url).json['comparisons']
+    assert next(item for item in summaries if item['run_id'] == c.row.id)['download_retry_available']
+    assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 0
+    assert not list((tmp_path / 'storage').rglob('partial.md'))
+
+    endpoint = f'/api/workspace/comparisons/{c.row.id}/generators/{b.id}/retry'
+    assert c.client.post(endpoint).status_code == 200
+    assert c.client.post(endpoint).status_code == 400
+    assert advance_external(b) == {'completed': True}
+    assert len(on_send) == len(stage_calls) == len(capture_calls) == 1
+    assert capture_calls[0]['expected_files'] == ['file:one']
+    assert capture_calls[0]['user_key'] == 'message:user'
+    assert json.loads(db.session.get(WorkspaceRun, b.id).result_json)['capture_outcome'] == 'captured'
+    assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 1
+    assert db.session.get(WorkspaceRun, a.id).result_json == workspace_result
+    assert comparison_judges.judges(c.row)[0].status == 'running'
+    assert json.loads(ExternalAgentSession.query.one().uploaded_file_ids_json) == ['doc-1']
+
+
+def test_unconfirmed_send_is_never_dispatched_again(external_comparison, monkeypatch):
+    c = external_comparison
+    _, b = start(c)
+
+    def uncertain(**options):
+        options['checkpoint']({'send_started': True, 'prompt_sha256': 'saved-digest'})
+        raise chatgpt_browser.ChatGPTBrowserError('submission_unconfirmed', 'No confirmed user message.')
+
+    monkeypatch.setattr(chatgpt_browser, 'run_turn', uncertain)
+    assert advance_external(b) == {'failed': True}
+    failed = db.session.get(WorkspaceRun, b.id)
+    assert external_generators.status(failed)['retry_mode'] == 'blocked'
+    endpoint = f'/api/workspace/comparisons/{c.row.id}/generators/{b.id}/retry'
+    assert c.client.post(endpoint).status_code == 400
+    assert external_generators.capture_state(failed)['send_started'] is True
+
+
+def test_cancelled_worker_cannot_update_the_capture_checkpoint(external_comparison, monkeypatch):
+    c = external_comparison
+    _, b = start(c)
+
+    def cancel_after_send(**options):
+        options['checkpoint']({'send_started': True, 'user_key': 'message:original'})
+        comparisons.stop(db.session.get(WorkspaceRun, c.row.id), 'Cancelled', cancelled=True)
+        options['checkpoint']({'user_key': 'message:late'})
+
+    monkeypatch.setattr(chatgpt_browser, 'run_turn', cancel_after_send)
+    assert advance_external(b) == {'stopped': True}
+    saved = db.session.get(WorkspaceRun, b.id)
+    assert saved.status == 'cancelled'
+    assert external_generators.capture_state(saved)['user_key'] == 'message:original'
 
 
 def test_auto_adoption_output_conflict_does_not_publish_and_requires_decision(

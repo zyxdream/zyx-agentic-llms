@@ -50,6 +50,8 @@ def comparison_for(row):
 
 def summaries(rows, limit=20):
     """Compact saved-comparison records, newest first, for conversation reload."""
+    from backend.workspace.external_generators import retry_mode
+
     by_id = {row.id: row for row in rows}
     values = []
     for row in rows:
@@ -63,6 +65,12 @@ def summaries(rows, limit=20):
         entry = {'run_id': row.id, 'status': row.status, 'phase': row.phase,
                  'models': value.get('models', []), 'created_at': row.created_at.isoformat(),
                  'selection': value.get('selection'), 'decision_required': decision_required}
+        if (row.status == 'failed' and has_external_generator(row) and not value.get('selection')
+                and any(
+                generator.status == 'failed' and is_external_generator(generator)
+                and retry_mode(generator) == 'capture'
+                for uid in run_ids if (generator := by_id.get(uid)) is not None)):
+            entry['download_retry_available'] = True
         values.append(entry)
         if len(values) == limit:
             break
@@ -692,7 +700,7 @@ def stop(row, message=None, *, cancelled=False):
             current_app.logger.warning('Could not revoke comparison task; SQL ownership already invalidated')
 
 
-def stop_generator(row, message=None, *, cancelled=False, error_code=None):
+def stop_generator(row, message=None, *, cancelled=False, error_code=None, lease_token=None):
     """Fail/cancel only one generator while preserving a completed sibling."""
     comparison = comparison_for(row)
     if comparison is None or not is_generator(row):
@@ -700,6 +708,10 @@ def stop_generator(row, message=None, *, cancelled=False, error_code=None):
     lock_comparison(comparison)
     WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
     row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if lease_token is not None and (row.lease_token != lease_token or not row.lease_until
+                                    or row.lease_until <= service.now()):
+        db.session.rollback()
+        return
     if row.status not in service.ACTIVE:
         db.session.commit()
         return
@@ -711,7 +723,10 @@ def stop_generator(row, message=None, *, cancelled=False, error_code=None):
     if error_code:
         result['error_code'] = error_code
     if is_external_generator(row):
+        from backend.workspace.external_generators import capture_state
         result.update(external_generator='chatgpt-web')
+        if (capture_state(row) or {}).get('user_key') and not cancelled:
+            result['capture_outcome'] = 'capture_failed'
     row.result_json = service.encode(result)
     row.lease_token = row.lease_until = None
     row.dispatch_pending = False
@@ -740,6 +755,10 @@ def retry_generator(row):
     row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if comparison.status == 'cancelled' or row.status != 'failed':
         raise ValueError('Only a failed generator in a non-cancelled comparison can be retried.')
+    if is_external_generator(row):
+        from backend.workspace.external_generators import retry_mode
+        if retry_mode(row) == 'blocked':
+            raise ValueError('Workspace cannot safely retry because it could not verify the submitted ChatGPT turn.')
     active = WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first()
     if active is not None and active.id != comparison.id:
         raise ValueError('Another request is active in this conversation.')

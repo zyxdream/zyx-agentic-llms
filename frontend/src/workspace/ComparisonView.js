@@ -131,7 +131,8 @@ export default function ComparisonView({
         <span className={`comparison-status status-${generator.status}`}>{STATUS[generator.status] || generator.status}</span>
       </header>
       {selected === generator.run_id && <p className="comparison-final" role="status">{run.selection?.automatic ? 'Final Output adopted automatically' : 'Final Output chosen'}</p>}
-      {!readOnly && generator.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>Retry {modelLabel(models, generator.model)}</button>}
+      {!readOnly && generator.status === 'failed' && generator.retry_mode !== 'blocked' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>{generator.retry_mode === 'capture' ? 'Retry download' : `Retry ${modelLabel(models, generator.model)}`}</button>}
+      {generator.status === 'failed' && generator.retry_mode === 'blocked' && <p className="comparison-error" role="alert">Workspace could not verify the submitted ChatGPT turn. This comparison cannot be retried safely.</p>}
       {!readOnly && generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
       {generator.status === 'completed' && generator.value && <details className="comparison-result">
         <summary>{modelLabel(models, generator.model)} result</summary>

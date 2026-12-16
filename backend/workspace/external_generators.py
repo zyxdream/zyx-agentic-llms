@@ -27,6 +27,7 @@ from backend.workspace.execution import (TASK_OPTIONS, claim_workflow, locked_wo
 CHATGPT_WEB_KEY = 'chatgpt-web'
 CHATGPT_WEB_LABEL = 'ChatGPT (Web)'
 TURN_STEP_NAME = 'chatgpt_web_turn'
+CAPTURE_KEY = 'chatgpt_capture'
 
 
 def model_snapshot():
@@ -101,6 +102,37 @@ def _ensure_step(row):
     return step
 
 
+def capture_state(row):
+    return (json.loads(row.payload_json or '{}')).get(CAPTURE_KEY)
+
+
+def retry_mode(row):
+    state = capture_state(row)
+    if state is not None:
+        if state.get('user_key') and state.get('conversation_url'):
+            return 'capture'
+        return 'blocked' if state.get('send_started') else 'send'
+    # Older failures have no send fence. Only phases known to precede Send can be replayed.
+    value = json.loads(row.result_json or '{}')
+    return 'send' if value.get('error_code') in {
+        'upload_failed', 'external_input_failed', 'profile_busy', 'browser_unavailable',
+    } else 'blocked'
+
+
+def _save_capture_state(generator_id, token, changes):
+    from backend.workspace import comparisons
+    row = db.session.get(WorkspaceRun, generator_id)
+    if row is None:
+        raise service.WorkflowStopped('External generator not found.')
+    comparisons.lock_comparison(row)
+    row = locked_workflow(generator_id, token)
+    payload = json.loads(row.payload_json or '{}')
+    payload[CAPTURE_KEY] = {**payload.get(CAPTURE_KEY, {}), **changes}
+    row.payload_json = service.encode(payload)
+    row.last_progress_at = row.updated_at = service.now()
+    db.session.commit()
+
+
 def _start_attempt(generator_id, token):
     from backend.workspace import comparisons
     row = db.session.get(WorkspaceRun, generator_id)
@@ -113,8 +145,12 @@ def _start_attempt(generator_id, token):
     step.state = 'running'
     step.updated_at = now
     step.result_json = None
+    payload = json.loads(row.payload_json or '{}')
+    capture = payload.setdefault(CAPTURE_KEY, {'send_started': False})
+    row.payload_json = service.encode(payload)
     step.summary_json = service.encode({'live': {
-        'kind': 'external_agent', 'text': 'Running ChatGPT (Web)…',
+        'kind': 'external_agent',
+        'text': 'Capturing files from the saved ChatGPT turn…' if capture.get('send_started') else 'Running ChatGPT (Web)…',
         'updated_at': now.isoformat()}})
     row.status = 'running'
     row.phase = 'external'
@@ -122,7 +158,7 @@ def _start_attempt(generator_id, token):
     row.last_progress_at = row.updated_at = now
     conversation_url, uploaded_ids = session_state(row.chat_thread_id)
     db.session.commit()
-    return row.id, step.id, conversation_url, uploaded_ids
+    return row.id, step.id, conversation_url, uploaded_ids, capture
 
 
 def _persist_downloads(row, files, attempt_root):
@@ -195,7 +231,7 @@ def _cleanup_prepared(prepared):
             pass
 
 
-def _save_completion(generator_id, token, step_id, conversation_url, uploaded_ids,
+def _save_completion(generator_id, token, step_id, uploaded_ids,
                      staged_ids, result, prepared):
     from backend.workspace import comparisons
     row = db.session.get(WorkspaceRun, generator_id)
@@ -225,6 +261,7 @@ def _save_completion(generator_id, token, step_id, conversation_url, uploaded_id
         'candidate_id': None,
         'output_files': [],
         'generated_files': artifacts,
+        'capture_outcome': result.capture_outcome or ('captured' if artifacts else 'no_output_found'),
         'chatgpt_conversation_url': result.chatgpt_conversation_url,
         'uploaded_file_ids': cumulative,
         'external_generator': CHATGPT_WEB_KEY,
@@ -253,7 +290,7 @@ def _fail_owned(generator_id, token, message, *, code=None):
         return False
     from backend.workspace import comparisons
     comparisons.stop_generator(row, str(message or 'ChatGPT (Web) failed. Retry this comparison.'),
-                               error_code=code)
+                               error_code=code, lease_token=token)
     return True
 
 
@@ -300,26 +337,37 @@ def advance(self, generator_id):
     prepared = []
     try:
         with service.execution(generator_id, token):
-            generator_id, step_id, conversation_url, uploaded_ids = _start_attempt(generator_id, token)
+            generator_id, step_id, conversation_url, uploaded_ids, capture = _start_attempt(generator_id, token)
             row = db.session.get(WorkspaceRun, generator_id)
             from backend.util.agent_python import storage_root
             attempt_root = Path(tempfile.mkdtemp(prefix='chatgpt-turn-', dir=str(storage_root())))
             os.chmod(attempt_root, 0o700)
             try:
-                with external_inputs.stage_turn_inputs(
-                        row, already_uploaded_file_ids=uploaded_ids,
-                        root_dir=attempt_root / 'staged') as staged:
-                    staged_files = staged['files']
-                    staged_ids = [item['file_id'] for item in staged_files]
-                    result = chatgpt_browser.run_turn(
-                        prompt=staged['query'],
-                        files=staged_files,
-                        conversation_url=conversation_url,
-                        download_dir=attempt_root / 'downloads',
-                        timeout_seconds=_turn_timeout_seconds(row))
+                def checkpoint(changes):
+                    if changes.get('send_started'):
+                        changes = {**changes, 'uploaded_ids': uploaded_ids, 'staged_ids': staged_ids}
+                    _save_capture_state(generator_id, token, changes)
+
+                options = {'download_dir': attempt_root / 'downloads',
+                           'timeout_seconds': _turn_timeout_seconds(row), 'checkpoint': checkpoint,
+                           'guard': service.before_call}
+                if capture.get('send_started'):
+                    if not capture.get('user_key') or not capture.get('conversation_url'):
+                        raise chatgpt_browser.ChatGPTBrowserError('submission_unconfirmed',
+                            'Workspace could not verify which ChatGPT turn accepted the prompt.')
+                    uploaded_ids = capture['uploaded_ids']
+                    staged_ids = capture['staged_ids']
+                    result = chatgpt_browser.resume_capture(state=capture, **options)
+                else:
+                    with external_inputs.stage_turn_inputs(
+                            row, already_uploaded_file_ids=uploaded_ids,
+                            root_dir=attempt_root / 'staged') as staged:
+                        staged_files = staged['files']
+                        staged_ids = [item['file_id'] for item in staged_files]
+                        result = chatgpt_browser.run_turn(prompt=staged['query'], files=staged_files,
+                                                          conversation_url=conversation_url, **options)
                 prepared = _persist_downloads(row, result.generated_files, attempt_root)
-                _save_completion(generator_id, token, step_id, conversation_url,
-                                 uploaded_ids, staged_ids, result, prepared)
+                _save_completion(generator_id, token, step_id, uploaded_ids, staged_ids, result, prepared)
             except Exception:
                 _cleanup_prepared(prepared)
                 raise
@@ -403,7 +451,14 @@ def status(row):
     elif row.status == 'cancelled':
         label = 'Request cancelled'
     elif step is not None and step.state in ('running', 'queued'):
-        label = 'Running ChatGPT (Web)' if step.state == 'running' else 'Waiting for ChatGPT (Web)'
+        capture = capture_state(row) or {}
+        label = 'Running ChatGPT (Web)'
+        if capture.get('assistant_key'):
+            label = 'Capturing files from the saved ChatGPT turn'
+        elif capture.get('user_key'):
+            label = 'Waiting for the confirmed ChatGPT response'
+        if step.state == 'queued':
+            label = 'Waiting for ChatGPT (Web)'
     else:
         label = 'Waiting for ChatGPT (Web)'
     value = json.loads(row.result_json) if row.result_json else None
@@ -431,4 +486,5 @@ def status(row):
         'info': info,
         'value': value,
         'model': json.loads(row.data_json).get('model_selection') or model_snapshot(),
+        'retry_mode': retry_mode(row) if row.status == 'failed' else None,
     }

@@ -109,6 +109,10 @@ Result A. Its worker stages only not-yet-uploaded accepted files, runs the
 dedicated Chrome driver in parallel with the internal agent, verifies and stores
 downloaded deliverables as app-owned artifacts, and updates a conversation-scoped
 `external_agent_sessions` row (provider, URL, uploaded file IDs; no cookies).
+The worker records a private checkpoint before Send and binds capture to the
+confirmed user message and final assistant response. A failed capture leaves the
+ChatGPT generator incomplete and keeps the judge waiting. Workspace restores
+recoverable failed downloads on conversation reload.
 When an external comparison completes both generators, Generator A is adopted
 automatically under the same publication locks, recording
 `selection.automatic=true` and leaving the ChatGPT result advisory only; normal
@@ -287,6 +291,9 @@ Backend actions:
   is not completion.
 - `POST /api/workspace/comparisons/<id>/generators/<run_id>/retry`: retry a failed
   generator, preserving its completed steps and the other generator's result.
+  For a confirmed ChatGPT turn, **Retry download** reopens that turn and verifies
+  its files without sending or uploading again. Workspace blocks Retry when it
+  cannot safely associate a possibly submitted prompt with a ChatGPT turn.
   No automatic restart of a terminal failed generator occurs. Source/Output
   changes or another active conversation request reject retry.
 - `POST /api/workspace/comparisons/<id>/cancel`: invalidate all unfinished runs

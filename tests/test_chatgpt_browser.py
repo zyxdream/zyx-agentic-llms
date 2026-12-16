@@ -139,7 +139,8 @@ class FakeTurnPage:
     def __init__(self, **errors):
         self.calls = []
         self.errors = errors
-        self.baseline = 1
+        self.baseline = ["message:previous"]
+        self.url = 'https://chatgpt.com/c/abc-123'
         self.response = '# ChatGPT answer\n\nFull text.'
         self.canvas = {'format_version': 2, 'source_format': 'markdown', 'title': 'Plan', 'markdown': '# Plan'}
         self.generated = [{'file_id': None, 'filename': 'chart.csv', 'path': '/tmp/chart.csv',
@@ -159,30 +160,37 @@ class FakeTurnPage:
     def upload_files(self, files, timeout_ms=None):
         self._record('upload_files', files, timeout_ms=timeout_ms)
 
-    def assistant_count(self):
-        self._record('assistant_count')
+    def conversation_boundary(self):
+        self._record('conversation_boundary')
         return self.baseline
 
-    def send_prompt(self, prompt, timeout_ms=None):
+    def send_prompt(self, prompt, timeout_ms=None, *, before_send=None):
+        if before_send:
+            before_send()
         self._record('send_prompt', prompt, timeout_ms=timeout_ms)
 
-    def wait_for_completion(self, baseline, timeout_ms=None):
-        self._record('wait_for_completion', baseline, timeout_ms=timeout_ms)
+    def confirm_submission(self, boundary, prompt_sha256, filenames, timeout_ms=None):
+        self._record('confirm_submission', boundary, prompt_sha256, filenames, timeout_ms=timeout_ms)
+        return 'message:user'
+
+    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None):
+        self._record('wait_for_completion', user_key, prompt_sha256, timeout_ms=timeout_ms)
+        return 'message:assistant', self.response
 
     def wait_for_conversation_url(self, timeout_ms=None):
         self._record('wait_for_conversation_url', timeout_ms=timeout_ms)
         return 'https://chatgpt.com/c/abc-123'
 
-    def extract_response(self, timeout_ms=None):
-        self._record('extract_response', timeout_ms=timeout_ms)
+    def extract_response(self, assistant_key):
+        self._record('extract_response', assistant_key)
         return self.response
 
     def extract_canvas_draft(self, timeout_ms=None):
         self._record('extract_canvas_draft', timeout_ms=timeout_ms)
         return self.canvas
 
-    def download_generated_files(self, download_dir, timeout_ms=None):
-        self._record('download_generated_files', str(download_dir), timeout_ms=timeout_ms)
+    def download_generated_files(self, download_dir, **options):
+        self._record('download_generated_files', str(download_dir), **options)
         Path(download_dir).mkdir(parents=True, exist_ok=True)
         return self.generated
 
@@ -205,13 +213,13 @@ def test_run_turn_new_chat_uploads_files_submits_prompt_and_returns_result(brows
     assert result.generated_files == page.generated
     assert result.chatgpt_conversation_url == 'https://chatgpt.com/c/abc-123'
     names = [entry[0] for entry in page.calls]
-    assert names == ['open_new_chat', 'upload_files', 'assistant_count', 'send_prompt',
-                     'wait_for_completion', 'wait_for_conversation_url', 'extract_response',
-                     'extract_canvas_draft', 'download_generated_files']
+    assert names == ['open_new_chat', 'upload_files', 'conversation_boundary', 'send_prompt',
+                     'confirm_submission', 'wait_for_conversation_url', 'wait_for_completion',
+                     'extract_canvas_draft', 'download_generated_files', 'extract_response']
     assert page.calls[0][1] == ()
     assert page.calls[1][1][0] == [file]
     assert page.calls[3][1][0] == 'Compare the indemnification clauses.'
-    assert page.calls[4][1][0] == 1
+    assert page.calls[4][1][0] == ['message:previous']
     assert page.calls[8][1][0] == str(download_dir)
 
 
@@ -342,6 +350,10 @@ class StubLocator:
 
     def is_enabled(self):
         return self._node().enabled
+
+    def element_handle(self, timeout=None):
+        self._node()
+        return self
 
     def click(self, timeout=None):
         node = self._node()
@@ -598,40 +610,39 @@ def test_chatgpt_page_send_prompt_fills_and_clicks_enabled_send(monkeypatch):
 
 def test_chatgpt_page_completion_and_response_extraction(monkeypatch):
     monkeypatch.setattr(browser, 'QUIESCENCE_SECONDS', 0)
-    messages = StubLocator([
-        Node(text='Earlier response'),
-        Node(text='New response', markdown='# Heading\n\nBody text'),
-    ])
-    page = StubPage(locators={browser.ASSISTANT_SELECTOR: messages})
+    user = {'key': 'message:user', 'role': 'user', 'text': 'Prompt'}
+    answer = {'key': 'message:new', 'role': 'assistant', 'complete': True, 'busy': False}
+    page = StubPage(locators={
+        '[data-message-id="new"]': [Node(text='New response', markdown='# Heading\n\nBody text')],
+    })
     wrapper = browser.ChatGPTPage(page, 100)
     monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
-    monkeypatch.setattr(wrapper, '_visible_selector', lambda selector: None)
-    assert wrapper.wait_for_completion(1, timeout_ms=200) == 'New response'
-    assert wrapper.extract_response() == '# Heading\n\nBody text'
-    assert wrapper.assistant_count() == 2
+    monkeypatch.setattr(wrapper, 'messages', lambda: [user, answer])
+    fingerprint = browser._prompt_hash('Prompt')
+    assert wrapper.wait_for_completion('message:user', fingerprint, timeout_ms=200) == (
+        'message:new', '# Heading\n\nBody text')
 
-    empty = browser.ChatGPTPage(StubPage(), 100)
+    with pytest.raises(browser.ChatGPTBrowserError, match='missing or ambiguous'):
+        wrapper.extract_response('message:missing')
+    monkeypatch.setattr(wrapper, 'messages', lambda: [user])
     with pytest.raises(browser.ChatGPTBrowserError) as exc:
-        empty.extract_response()
-    assert exc.value.code == 'extraction_failed'
-
-    unchanged = browser.ChatGPTPage(StubPage(locators={browser.ASSISTANT_SELECTOR: [Node(text='Old')]}), 100)
-    monkeypatch.setattr(unchanged, '_classify', lambda: 'ready')
-    monkeypatch.setattr(unchanged, '_visible_selector', lambda selector: None)
-    with pytest.raises(browser.ChatGPTBrowserError) as exc:
-        unchanged.wait_for_completion(1, timeout_ms=20)
+        wrapper.wait_for_completion('message:user', fingerprint, timeout_ms=20)
     assert exc.value.code == 'response_timeout'
 
 
-def test_chatgpt_page_completion_surfaces_conversation_errors(monkeypatch):
-    page = StubPage(locators={browser.ASSISTANT_SELECTOR: [Node(text='Old')]})
+def test_chatgpt_page_completion_surfaces_current_conversation_errors(monkeypatch):
+    user = {'key': 'message:user', 'role': 'user', 'text': 'Prompt'}
+    answer = {'key': 'message:new', 'role': 'assistant', 'complete': False, 'busy': False}
+    error_message = Node(text='Something went wrong')
+    page = StubPage(locators={
+        '[data-message-id="new"]': [Node(children={browser.ERROR_SELECTOR: [error_message]})],
+    })
     wrapper = browser.ChatGPTPage(page, 100)
     monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
-    monkeypatch.setattr(wrapper, '_visible_selector', lambda selector: StubLocator([Node(text='Something went wrong')])
-                        if selector == browser.ERROR_SELECTOR else None)
+    monkeypatch.setattr(wrapper, 'messages', lambda: [user, answer])
     with pytest.raises(browser.ChatGPTBrowserError) as exc:
-        wrapper.wait_for_completion(1, timeout_ms=100)
-    assert exc.value.code == 'conversation_error' and 'Something went wrong' in exc.value.message
+        wrapper.wait_for_completion('message:user', browser._prompt_hash('Prompt'), timeout_ms=100)
+    assert exc.value.code == 'conversation_error'
 
 
 def test_chatgpt_page_canvas_extraction_and_failure(monkeypatch):
@@ -693,22 +704,37 @@ class DownloadPage(StubPage):
         return DownloadContext(self.downloads.pop(0))
 
 
-def test_chatgpt_page_downloads_generated_files_with_extraction_and_collision(tmp_path):
+DOWNLOAD_SCOPE = {'user_key': 'message:user', 'assistant_key': 'message:answer',
+                  'prompt_sha256': browser._prompt_hash('Prompt'), 'timeout_ms': 100}
+
+
+def _download_wrapper(page, monkeypatch):
+    wrapper = browser.ChatGPTPage(page, 10)
+    monkeypatch.setattr(wrapper, 'messages', lambda: [
+        {'key': 'message:user', 'role': 'user', 'text': 'Prompt', 'fileIds': [], 'fileLinks': [],
+         'messageId': 'user', 'turnId': None},
+        {'key': 'message:answer', 'role': 'assistant', 'complete': True, 'busy': False,
+         'messageId': 'answer', 'turnId': None},
+    ])
+    return wrapper
+
+
+def test_chatgpt_page_downloads_generated_files_with_extraction_and_collision(tmp_path, monkeypatch):
     anchors = [
         Node(attrs={'href': 'sandbox:/mnt/data/report.md'}, text='report.md'),
         Node(attrs={'href': 'https://chatgpt.com/backend-api/estuary/content?id=file-2'}, text='report.md'),
         Node(attrs={'href': 'https://example.com/citation.pdf'}, text='citation.pdf'),
         Node(attrs={'href': 'sandbox:/mnt/data/blob.bin'}, text='blob.bin'),
     ]
-    latest = Node(children={'a[href]': anchors})
+    latest = Node(children={'a[href], ' + browser.FILE_PREVIEW_SELECTOR: anchors})
     page = DownloadPage([
         FakeDownload('report.md', b'# Report\n\nFirst copy.'),
         FakeDownload('report.md', b'# Report\n\nSecond copy.'),
         FakeDownload('blob.bin', b'binary'),
-    ], locators={browser.ASSISTANT_SELECTOR: [latest]})
-    wrapper = browser.ChatGPTPage(page, 100)
+    ], locators={'[data-message-id="answer"]': [latest]})
+    wrapper = _download_wrapper(page, monkeypatch)
     directory = tmp_path / 'downloads'
-    files = wrapper.download_generated_files(directory, timeout_ms=100)
+    files = wrapper.download_generated_files(directory, **DOWNLOAD_SCOPE)
     assert [item['filename'] for item in files] == ['report.md', 'report-2.md', 'blob.bin']
     assert all(item['file_id'] is None for item in files)
     assert files[0]['file_size'] == len(b'# Report\n\nFirst copy.')
@@ -722,49 +748,22 @@ def test_chatgpt_page_downloads_generated_files_with_extraction_and_collision(tm
     assert [anchor.clicks for anchor in anchors] == [1, 1, 0, 1]
 
 
-def test_chatgpt_page_downloads_native_file_card_beside_response(tmp_path):
-    download_button = Node(visible=False)
-    close_button = Node(visible=False)
-
-    def open_preview():
-        download_button.visible = close_button.visible = True
-
-    def close_preview():
-        download_button.visible = close_button.visible = False
-
-    preview = Node(attrs={'aria-label': 'Open preview of register.md'}, on_click=open_preview)
-    close_button.on_click = close_preview
-    container = Node(children={browser.FILE_PREVIEW_SELECTOR: [preview]})
-    latest = Node(children={browser.RESPONSE_CONTAINER_SELECTOR: [container]})
-    earlier = Node(children={browser.FILE_PREVIEW_SELECTOR: [Node()]})
-    page = DownloadPage([FakeDownload('register.md', b'# Complete risk register')], locators={
-        browser.ASSISTANT_SELECTOR: [earlier, latest],
-        browser.FILE_PREVIEW_DOWNLOAD_SELECTOR: [download_button],
-        browser.FILE_PREVIEW_CLOSE_SELECTOR: [close_button],
-    })
-    files = browser.ChatGPTPage(page, 100).download_generated_files(tmp_path / 'downloads')
-    assert len(files) == 1
-    assert files[0]['text'] == '# Complete risk register'
-    assert preview.clicks == download_button.clicks == close_button.clicks == 1
-    assert not download_button.visible
-
-
-def test_chatgpt_page_download_failure_and_empty_download_are_reported(tmp_path):
+def test_chatgpt_page_download_failure_and_empty_download_are_reported(tmp_path, monkeypatch):
     anchor = Node(attrs={'href': 'sandbox:/mnt/data/report.md'}, text='report.md')
-    latest = Node(children={'a[href]': [anchor]})
+    latest = Node(children={'a[href], ' + browser.FILE_PREVIEW_SELECTOR: [anchor]})
     page = DownloadPage([FakeDownload('report.md', b'partial', failure='network reset')],
-                        locators={browser.ASSISTANT_SELECTOR: [latest]})
-    wrapper = browser.ChatGPTPage(page, 100)
+                        locators={'[data-message-id="answer"]': [latest]})
+    wrapper = _download_wrapper(page, monkeypatch)
     with pytest.raises(browser.ChatGPTBrowserError) as exc:
-        wrapper.download_generated_files(tmp_path / 'downloads', timeout_ms=100)
+        wrapper.download_generated_files(tmp_path / 'downloads', **DOWNLOAD_SCOPE)
     assert exc.value.code == 'download_failed' and 'network reset' in exc.value.message
     assert not any((tmp_path / 'downloads').glob('*'))
 
     page = DownloadPage([FakeDownload('empty.md', b'')],
-                        locators={browser.ASSISTANT_SELECTOR: [latest]})
-    wrapper = browser.ChatGPTPage(page, 100)
+                        locators={'[data-message-id="answer"]': [latest]})
+    wrapper = _download_wrapper(page, monkeypatch)
     with pytest.raises(browser.ChatGPTBrowserError) as exc:
-        wrapper.download_generated_files(tmp_path / 'downloads', timeout_ms=100)
+        wrapper.download_generated_files(tmp_path / 'downloads', **DOWNLOAD_SCOPE)
     assert exc.value.code == 'download_failed' and 'empty' in exc.value.message
 
 

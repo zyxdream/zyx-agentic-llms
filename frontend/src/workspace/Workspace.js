@@ -242,11 +242,11 @@ export default function Workspace({
           setContent(v);
           setRun(v.active_run);
           setError('');
-          // A completed comparison releases the active slot, so reload it from
-          // its saved record rather than from canonical chat history.
+          // A finished comparison releases the active slot. Reload the saved
+          // result or a ChatGPT turn that still has a download to recover.
           const saved = !v.active_run && (v.pending_comparison_id
             ? (v.comparisons || []).find(item => item.run_id === v.pending_comparison_id)
-            : (v.comparisons || []).find(item => item.status === 'completed'));
+            : (v.comparisons || []).find(item => item.status === 'completed' || item.download_retry_available));
           if (saved) {
             try {
               const restored = await api('get', `comparisons/${saved.run_id}`);

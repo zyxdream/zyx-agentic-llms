@@ -8,11 +8,12 @@ and returns the response, Canvas draft, verified downloads and conversation URL.
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from celery.exceptions import SoftTimeLimitExceeded
 from flask import current_app, has_app_context
@@ -53,9 +54,16 @@ UPLOAD_PROGRESS_SELECTOR = ('[data-testid*="upload-progress"], [data-testid*="up
 ASSISTANT_SELECTOR = ('[data-message-author-role="assistant"], '
                       '[data-markdown-text-style="assistant-message"]')
 RESPONSE_CONTAINER_SELECTOR = 'xpath=ancestor-or-self::*[@data-response-annotation-target][1]'
+TURN_CONTAINER_SELECTOR = ('xpath=ancestor-or-self::*[@data-turn-id '
+                           'or starts-with(@data-testid, "conversation-turn-")][1]')
 FILE_PREVIEW_SELECTOR = 'button[aria-label^="Open preview of "]'
 FILE_PREVIEW_DOWNLOAD_SELECTOR = 'button[aria-label="Download"]'
 FILE_PREVIEW_CLOSE_SELECTOR = 'button[aria-label="Close viewer"]'
+FILE_VIEWER_SELECTOR = ('dialog, [role="dialog"], [aria-label="File preview"], '
+                        '[data-testid="file-preview"], [data-testid="file-viewer"]')
+OUTPUTS_PANEL_SELECTOR = '[data-testid="outputs-panel"], [aria-label="Outputs"]:not(button)'
+OUTPUTS_TOGGLE_SELECTOR = 'button[aria-controls][aria-label="Outputs"], button[aria-controls]:text-is("Outputs")'
+FILE_ID_ATTRIBUTES = ('data-file-id', 'data-attachment-id')
 ERROR_SELECTOR = ('[data-testid="conversation-turn-error"], [data-testid="error-message"], '
                   '[role="alert"]:has-text("went wrong"), [role="alert"]:has-text("Error"), '
                   '[role="alert"]:has-text("failed"), [role="alert"]:has-text("limit")')
@@ -179,6 +187,47 @@ MARKDOWN_JS = r"""(el) => {
   return norm(renderContainer(el));
 }"""
 
+MESSAGES_JS = r"""() => {
+  const root = document.querySelector('main') || document;
+  const selector = '[data-message-author-role], [data-turn="user"], [data-turn="assistant"], [data-markdown-text-style="assistant-message"]';
+  const rows = [];
+  const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'
+    && !node.closest('[hidden], [aria-hidden="true"]');
+  for (const node of root.querySelectorAll(selector)) {
+    if (!visible(node)) continue;
+    if (node.matches('[data-turn]') && !node.matches('[data-message-author-role]')
+        && node.querySelector('[data-message-author-role], [data-markdown-text-style="assistant-message"]')) continue;
+    const turn = node.closest('[data-turn-id], [data-testid^="conversation-turn-"], [data-turn]');
+    const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn')
+      || node.closest('[data-message-author-role]')?.getAttribute('data-message-author-role') || 'assistant';
+    if (role !== 'user' && role !== 'assistant') continue;
+    const authored = node.matches('[data-message-author-role]') ? node
+      : node.querySelector('[data-message-author-role="' + role + '"]') || node.closest('[data-message-author-role]');
+    const messageId = authored?.getAttribute('data-message-id');
+    const turnId = turn?.getAttribute('data-turn-id');
+    const key = messageId ? 'message:' + messageId : turnId ? 'turn:' + turnId : null;
+    const boundary = turn || authored || node;
+    if (rows.some(row => row.boundary === boundary && row.role === role &&
+        (row.key === key || !messageId || !row.key?.startsWith('message:')))) continue;
+    const body = (authored || node).querySelector('[data-message-content], .whitespace-pre-wrap') || authored || node;
+    const files = role === 'user' ? [...boundary.querySelectorAll(
+      '[data-file-id], [data-attachment-id], [data-testid*="attachment"], [data-testid="file-chip"], button[aria-label], [title]'
+    )].filter(visible) : [];
+    rows.push({boundary, key, role, turnId, messageId, text: role === 'user' ? body.innerText : '',
+      filenames: files.flatMap(file => [file.getAttribute('data-filename'), file.getAttribute('aria-label'),
+        file.getAttribute('title'), file.innerText]).filter(Boolean),
+      fileIds: files.flatMap(file => [file.getAttribute('data-file-id'), file.getAttribute('data-attachment-id')]).filter(Boolean),
+      fileLinks: role === 'user' ? [...boundary.querySelectorAll('a[href]')].filter(visible)
+        .map(link => link.getAttribute('href')) : [],
+      complete: boundary.matches('[data-message-complete="true"]') || [...boundary.querySelectorAll(
+        '[data-message-complete="true"], [data-testid="copy-turn-action-button"], button[aria-label="Copy response"], button[aria-label="Good response"], button[aria-label="Bad response"]'
+      )].some(visible),
+      busy: boundary.matches('[aria-busy="true"]') || !!boundary.querySelector('[aria-busy="true"]')
+    });
+  }
+  return rows.map(({boundary, ...row}) => row);
+}"""
+
 
 class ChatGPTBrowserError(RuntimeError):
     def __init__(self, code, message, *, retryable=False, details=None):
@@ -199,6 +248,7 @@ class TurnResult:
     output_draft: dict | None
     generated_files: list[dict]
     chatgpt_conversation_url: str
+    capture_outcome: str | None = None
 
     def as_dict(self):
         return {
@@ -206,7 +256,18 @@ class TurnResult:
             'output_draft': self.output_draft,
             'generated_files': self.generated_files,
             'chatgpt_conversation_url': self.chatgpt_conversation_url,
+            'capture_outcome': self.capture_outcome,
         }
+
+
+@dataclass
+class DownloadCandidate:
+    identity: str
+    name: str
+    locator: object
+    preview: bool
+    file_id: str | None = None
+    href: str = ''
 
 
 def _setting(name, default):
@@ -323,23 +384,62 @@ def _unique_path(directory, filename):
 
 def is_download_candidate(href, download_attr, text=''):
     """Decide whether an assistant-message anchor is a downloadable deliverable."""
-    if download_attr is not None:
-        return True
     href = (href or '').strip()
     if not href:
         return False
-    lower = href.lower()
-    if lower.startswith('sandbox:') or '/mnt/data/' in lower:
-        return True
-    parsed = urlparse(href)
-    host = (parsed.hostname or '').lower()
-    if host in {'chatgpt.com', 'www.chatgpt.com', ''}:
-        path = (parsed.path or '').lower()
-        if any(path.endswith(extension) for extension in DOWNLOAD_EXTENSIONS):
-            return True
-        if '/backend-api/' in path and any(token in path for token in ('/content', '/attachment', '/file')):
-            return True
-    return False
+    try:
+        parsed = urlparse(href)
+    except ValueError:
+        return False
+    path = unquote(parsed.path).lower()
+    if parsed.scheme == 'sandbox':
+        return not parsed.netloc and path.startswith('/mnt/data/') and '..' not in path.split('/')
+    if parsed.scheme == 'blob':
+        return download_attr is not None and href.startswith(('blob:https://chatgpt.com/', 'blob:https://www.chatgpt.com/'))
+    if (parsed.scheme not in ('', 'https') or
+            ((parsed.netloc or parsed.scheme) and parsed.hostname not in ('chatgpt.com', 'www.chatgpt.com'))):
+        return False
+    if parsed.username or parsed.password or '..' in path.split('/'):
+        return False
+    return (download_attr is not None or path.startswith('/mnt/data/')
+            or (path.startswith('/backend-api/') and any(token in path for token in ('/content', '/attachment', '/file'))))
+
+
+def _prompt_hash(text):
+    return hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
+
+
+def _filename_pattern(name):
+    path = Path(name)
+    return (r'(?<![\w.-])' + re.escape(path.stem) + r'(?:\s*\([1-9]\d*\))?'
+            + re.escape(path.suffix) + r'(?![\w.-])')
+
+
+def _matches_attachment_names(message, filenames):
+    return all(any(re.search(_filename_pattern(name), label) for label in message['filenames'])
+               for name in filenames)
+
+
+def _file_id(element=None, href=''):
+    if element is not None:
+        for attribute in FILE_ID_ATTRIBUTES:
+            value = element.get_attribute(attribute)
+            if value:
+                return value
+    if href:
+        try:
+            parsed = urlparse(href)
+        except ValueError:
+            return None
+        if parsed.path.startswith('/backend-api/'):
+            identifiers = parse_qs(parsed.query)
+            for key in ('id', 'file_id'):
+                if identifiers.get(key):
+                    return identifiers[key][0]
+            match = re.search(r'/files/([^/]+)', parsed.path)
+            if match:
+                return match.group(1)
+    return None
 
 
 @contextmanager
@@ -542,16 +642,42 @@ class ChatGPTPage:
         if actual != expected:
             raise ChatGPTBrowserError('navigation_failed',
                 'The saved ChatGPT conversation did not open.')
-        loaded = self._poll(lambda: self.page.locator(ASSISTANT_SELECTOR).count() > 0, timeout)
+        loaded = self._poll(lambda: self.page.locator(
+            '[data-message-author-role="user"], [data-turn="user"], ' + ASSISTANT_SELECTOR).count() > 0, timeout)
         if not loaded:
             raise ChatGPTBrowserError('navigation_failed',
                 'The saved ChatGPT conversation has no loaded messages.')
 
-    def assistant_count(self):
-        try:
-            return self.page.locator(ASSISTANT_SELECTOR).count()
-        except Exception:
-            return 0
+    def messages(self):
+        return self.page.evaluate(MESSAGES_JS)
+
+    def conversation_boundary(self):
+        return [message['key'] for message in self.messages()]
+
+    def confirm_submission(self, boundary, prompt_sha256, filenames, timeout_ms=None):
+        def match():
+            state = self._classify()
+            if state in {'login_required', 'human_verification_required'}:
+                _state_error(state)
+            if not _try_conversation_url(self.url):
+                return None
+            messages = self.messages()
+            if [message['key'] for message in messages[:len(boundary)]] != boundary:
+                return None
+            users = [message for message in messages[len(boundary):] if message['role'] == 'user']
+            if len(users) != 1:
+                return None
+            user = users[0]
+            if (user['key'] and user['key'] not in boundary and _prompt_hash(user['text']) == prompt_sha256
+                    and _matches_attachment_names(user, filenames)):
+                return user['key']
+            return None
+
+        key = self._poll(match, timeout_ms)
+        if not key:
+            raise ChatGPTBrowserError('submission_unconfirmed',
+                'Workspace could not verify which ChatGPT turn accepted the prompt.')
+        return key
 
     def _raise_if_uploading_error(self):
         locator = self.page.locator('[role="alert"]')
@@ -625,12 +751,7 @@ class ChatGPTPage:
             self._raise_if_uploading_error()
             body = self._body_text()
             def occurrences(text, name):
-                # ChatGPT can rename a repeated upload to "name(2).pdf".
-                path = Path(name)
-                pattern = (r'(?<![\w.-])' + re.escape(path.stem)
-                           + r'(?:\s*\([1-9]\d*\))?' + re.escape(path.suffix)
-                           + r'(?![\w.-])')
-                return len(re.findall(pattern, text))
+                return len(re.findall(_filename_pattern(name), text))
 
             present = all(occurrences(body, name) >= occurrences(baseline_text, name) + count
                           for name, count in required.items())
@@ -648,7 +769,7 @@ class ChatGPTPage:
                     'ChatGPT did not confirm all attachments finished uploading: ' + ', '.join(names))
             self._sleep(min(POLL_MS, max(1, int((deadline - now) * 1000))))
 
-    def send_prompt(self, prompt, timeout_ms=None):
+    def send_prompt(self, prompt, timeout_ms=None, *, before_send=None):
         composer = self._visible_selector(COMPOSER_SELECTOR)
         if composer is None:
             state = self.wait_for_ready_state(250)
@@ -666,7 +787,7 @@ class ChatGPTPage:
             entered = (composer.inner_text() or '').strip()
         except Exception:
             entered = ''
-        if not entered:
+        if not entered or _prompt_hash(entered) != _prompt_hash(prompt):
             raise ChatGPTBrowserError('send_failed', 'ChatGPT did not accept the prompt text.')
 
         def ready_send():
@@ -682,62 +803,79 @@ class ChatGPTPage:
         if button is None:
             raise ChatGPTBrowserError('send_failed',
                 'The ChatGPT send button did not become available after entering the prompt.')
+        if before_send is not None:
+            before_send()
         try:
             button.click(timeout=self.action_timeout_ms)
         except Exception as exc:
             raise ChatGPTBrowserError('send_failed', f'Could not submit the prompt: {_brief(exc)}') from exc
-        try:
-            still_present = (composer.inner_text() or '').strip()
-        except Exception:
-            still_present = ''
-        if still_present and still_present == entered:
-            # A send click should clear the composer; wait briefly in case the UI updates asynchronously.
-            cleared = self._poll(lambda: (composer.inner_text() or '').strip() != entered, 1000)
-            if not cleared:
-                raise ChatGPTBrowserError('send_failed', 'ChatGPT did not submit the prompt.')
 
-    def wait_for_completion(self, baseline_count, timeout_ms=None):
+    def _message_locator(self, key):
+        kind, _, identifier = key.partition(':')
+        attribute = {'message': 'data-message-id', 'turn': 'data-turn-id'}.get(kind)
+        if not attribute or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,160}', identifier):
+            raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT message identity is invalid.')
+        locator = self.page.locator(f'[{attribute}={json.dumps(identifier)}]')
+        if locator.count() != 1:
+            raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT message is missing or ambiguous.')
+        return locator
+
+    def _response_scope(self, key):
+        message = self._message_locator(key)
+        turn = message.locator(TURN_CONTAINER_SELECTOR)
+        if turn.count() == 1:
+            return turn
+        scope = message.locator(RESPONSE_CONTAINER_SELECTOR)
+        return scope if scope.count() == 1 else message
+
+    def _turn_messages(self, user_key, prompt_sha256):
+        messages = self.messages()
+        matches = [index for index, message in enumerate(messages)
+                   if message['role'] == 'user' and message['key'] == user_key]
+        if len(matches) != 1:
+            return None, []
+        user = messages[matches[0]]
+        if _prompt_hash(user['text']) != prompt_sha256:
+            raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT user message has changed.')
+        assistants = []
+        for message in messages[matches[0] + 1:]:
+            if message['role'] == 'user':
+                break
+            assistants.append(message)
+        return user, assistants
+
+    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None):
         deadline = time.monotonic() + self._ms(timeout_ms) / 1000
-        last_text = None
+        last_answer = None
         last_change = time.monotonic()
         while True:
             state = self._classify()
             if state in {'login_required', 'human_verification_required'}:
                 _state_error(state)
-            error = self._visible_selector(ERROR_SELECTOR)
-            if error is not None:
-                try:
-                    text = (error.inner_text() or '').strip()
-                except Exception:
-                    text = ''
-                if text:
-                    raise ChatGPTBrowserError('conversation_error',
-                        f'ChatGPT reported an error: {text[:300]}')
+            user, assistants = self._turn_messages(user_key, prompt_sha256)
             stop_visible = self._visible_selector(STOP_BUTTON_SELECTOR) is not None
-            messages = self.page.locator(ASSISTANT_SELECTOR)
-            try:
-                count = messages.count()
-            except Exception:
-                count = baseline_count
-            if count > baseline_count and not stop_visible:
-                try:
-                    text = (messages.nth(count - 1).inner_text() or '').strip()
-                except Exception:
-                    text = ''
-                if text:
-                    now = time.monotonic()
-                    if text != last_text:
-                        last_text = text
-                        last_change = now
-                    elif now - last_change >= QUIESCENCE_SECONDS:
-                        return text
-            else:
-                last_text = None
+            candidate = assistants[-1] if assistants else None
+            if candidate and candidate['key'] and not stop_visible:
+                error = self._visible(self._response_scope(candidate['key']).locator(ERROR_SELECTOR))
+                if error is not None:
+                    raise ChatGPTBrowserError('conversation_error', 'ChatGPT reported an error for the saved turn.')
+            answer = None
+            if candidate and candidate['key'] and candidate['complete'] and not candidate['busy'] and not stop_visible:
+                if assistant_key and candidate['key'] != assistant_key:
+                    raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT assistant response has changed.')
+                answer = (candidate['key'], self.extract_response(candidate['key']))
+            now = time.monotonic()
+            if answer != last_answer:
+                last_answer = answer
+                last_change = now
+            elif answer and now - last_change >= QUIESCENCE_SECONDS:
+                return answer
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ChatGPTBrowserError('response_timeout',
-                    'ChatGPT did not finish responding before the turn deadline.')
-            self._sleep(min(500, max(1, int(remaining * 1000))))
+                if not user or assistant_key:
+                    raise ChatGPTBrowserError('turn_unconfirmed', 'Workspace could not verify the saved ChatGPT response.')
+                raise ChatGPTBrowserError('response_timeout', 'ChatGPT did not finish the confirmed turn before the deadline.')
+            self._sleep(min(POLL_MS, max(1, int(remaining * 1000))))
 
     def _element_markdown(self, element):
         try:
@@ -751,20 +889,10 @@ class ChatGPTPage:
                 markdown = ''
         return (markdown or '').strip()
 
-    def extract_response(self, timeout_ms=None):
-        messages = self.page.locator(ASSISTANT_SELECTOR)
-        try:
-            count = messages.count()
-        except Exception:
-            count = 0
-        if count <= 0:
-            raise ChatGPTBrowserError('extraction_failed',
-                'ChatGPT returned no assistant response to save.')
-        markdown = self._element_markdown(messages.nth(count - 1))
-        if not markdown:
-            raise ChatGPTBrowserError('extraction_failed',
-                'ChatGPT returned an empty response that could not be read.')
-        return markdown
+    def extract_response(self, assistant_key):
+        message = self._message_locator(assistant_key)
+        body = self._visible(message.locator('[data-markdown-text-style="assistant-message"], .markdown'))
+        return self._element_markdown(body if body is not None else message)
 
     def extract_canvas_draft(self, timeout_ms=None):
         panel = self._visible_selector(CANVAS_PANEL_SELECTOR)
@@ -810,86 +938,188 @@ class ChatGPTPage:
                 'ChatGPT did not return a conversation URL after sending the prompt.')
         return result
 
-    def download_generated_files(self, download_dir, timeout_ms=None):
+    def _file_candidates(self, user_key, assistant_key, prompt_sha256):
+        state = self._classify()
+        if state in {'login_required', 'human_verification_required'}:
+            _state_error(state)
+        user, assistants = self._turn_messages(user_key, prompt_sha256)
+        if user is None or not assistants or assistants[-1]['key'] != assistant_key:
+            raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response is no longer available.')
+        assistant = assistants[-1]
+        scope = self._response_scope(assistant_key)
+        if self._visible_selector(STOP_BUTTON_SELECTOR) is not None or assistant['busy'] or not assistant['complete']:
+            raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response is no longer complete.')
+
+        candidates = {}
+        ambiguous = False
+        owners = {value for value in (assistant['turnId'], assistant['messageId']) if value}
+        input_ids = set(user['fileIds'])
+        input_ids.update(file_id for href in user['fileLinks'] if (file_id := _file_id(href=href)))
+        anchor = 'a[href]'
+        panel = self._visible_selector(OUTPUTS_PANEL_SELECTOR)
+        if panel is None:
+            toggle = self._visible_selector(OUTPUTS_TOGGLE_SELECTOR)
+            if toggle is not None:
+                controlled = toggle.get_attribute('aria-controls')
+                if controlled and re.fullmatch(r'[a-zA-Z0-9_.:-]{1,160}', controlled):
+                    panel = self._visible_selector(f'[id={json.dumps(controlled)}]')
+        sources = [(scope, False)]
+        if panel is not None:
+            sources.append((panel, True))
+
+        for root, from_panel in sources:
+            locator = root.locator(anchor + ', ' + FILE_PREVIEW_SELECTOR)
+            for index in range(locator.count()):
+                control = locator.nth(index)
+                if not control.is_visible():
+                    continue
+                if control.locator('xpath=ancestor-or-self::*[@data-testid="citation" or '
+                                   '@data-testid="source-link" or @data-testid="input-attachment"][1]').count():
+                    continue
+                if not from_panel and assistant['messageId']:
+                    authored = control.locator('xpath=ancestor::*[@data-message-author-role][1]')
+                    if authored.count() and authored.get_attribute('data-message-id') != assistant['messageId']:
+                        continue
+                href = control.get_attribute('href') or ''
+                label = control.get_attribute('aria-label') or ''
+                preview = label.startswith('Open preview of ')
+                download_attr = control.get_attribute('download')
+                if not preview and not is_download_candidate(href, download_attr):
+                    continue
+                provider_id = _file_id(control, href)
+                if provider_id in input_ids:
+                    continue
+                if from_panel and 'file:' + str(provider_id) not in candidates:
+                    entry = control.locator(
+                        'xpath=ancestor-or-self::*[@data-source-turn-id or @data-source-message-id or @data-turn-id or @data-message-id][1]')
+                    if not entry.count() or not any(entry.get_attribute(attr) in owners for attr in (
+                            'data-source-turn-id', 'data-source-message-id', 'data-turn-id', 'data-message-id')):
+                        continue
+                if preview:
+                    name = label.removeprefix('Open preview of ').strip()
+                else:
+                    label = control.inner_text().strip()
+                    name = download_attr if download_attr and download_attr.lower() != 'true' else ''
+                    if not name and any(label.lower().endswith(ext) for ext in DOWNLOAD_EXTENSIONS):
+                        name = label
+                if provider_id:
+                    identity = 'file:' + provider_id
+                else:
+                    # A unique native card label can be re-found inside the exact saved answer.
+                    # Hash the link identity so signed URLs are never saved in the checkpoint.
+                    identity = ('preview:' if preview else 'link:') + hashlib.sha256(
+                        (name if preview else href).encode()).hexdigest()
+                if identity in candidates:
+                    ambiguous |= preview and not provider_id
+                    continue
+                candidates[identity] = DownloadCandidate(identity, name, control, preview, provider_id, href)
+                if len(candidates) > MAX_DOWNLOADS:
+                    return candidates, ambiguous
+        return candidates, ambiguous
+
+    def _open_outputs(self):
+        toggle = self._visible_selector(OUTPUTS_TOGGLE_SELECTOR)
+        if toggle is not None and toggle.get_attribute('aria-expanded') == 'false':
+            toggle.click(timeout=self.action_timeout_ms)
+
+    def _preview_viewer(self, candidate, card, timeout_ms):
+        if self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR) is not None:
+            raise ChatGPTBrowserError('download_failed', 'A ChatGPT file viewer was already open.')
+        card.click(timeout=timeout_ms)
+
+        def matching_viewer():
+            viewers = self.page.locator(FILE_VIEWER_SELECTOR)
+            matches = []
+            for index in range(viewers.count()):
+                viewer = viewers.nth(index)
+                if not viewer.is_visible() or self._visible(viewer.locator(FILE_PREVIEW_CLOSE_SELECTOR)) is None:
+                    continue
+                viewer_id = _file_id(viewer)
+                title = self._visible(viewer.locator('h1, h2, h3, [role="heading"], [data-testid="file-viewer-title"]'))
+                name = (viewer.get_attribute('data-filename') or (title.inner_text() if title is not None else '')
+                        or viewer.get_attribute('aria-label') or '').strip()
+                identity_matches = viewer_id == candidate.file_id if viewer_id and candidate.file_id else name == candidate.name
+                if identity_matches and (control := self._visible(viewer.locator(FILE_PREVIEW_DOWNLOAD_SELECTOR))) is not None:
+                    matches.append((viewer, control))
+            return matches[0] if len(matches) == 1 else None
+
+        result = self._poll(matching_viewer, timeout_ms)
+        if result is None:
+            raise ChatGPTBrowserError('download_failed',
+                f'Workspace could not verify a Download control for the ChatGPT file {candidate.name}.')
+        return result
+
+    def download_generated_files(self, download_dir, *, user_key, assistant_key, prompt_sha256,
+                                 expected_ids=(), remember=None, guard=None, timeout_ms=None):
         directory = Path(download_dir)
         if directory.exists() and directory.is_symlink():
             raise ChatGPTBrowserError('download_failed', 'The download directory cannot be a symlink.')
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        messages = self.page.locator(ASSISTANT_SELECTOR)
-        try:
-            count = messages.count()
-        except Exception:
-            count = 0
-        if count <= 0:
-            return []
-        latest = messages.nth(count - 1)
-        # Current ChatGPT places native file cards beside the Markdown body.
-        container = latest.locator(RESPONSE_CONTAINER_SELECTOR)
-        scope = container.nth(0) if container.count() else latest
-        anchors = scope.locator('a[href]')
-        try:
-            anchor_count = anchors.count()
-        except Exception:
-            anchor_count = 0
-        candidates = []
-        seen = set()
-        for index in range(anchor_count):
-            anchor = anchors.nth(index)
-            try:
-                href = anchor.get_attribute('href') or ''
-                download_attr = anchor.get_attribute('download')
-                text = (anchor.inner_text() or '').strip()
-            except Exception:
-                continue
-            if not is_download_candidate(href, download_attr, text):
-                continue
-            if href in seen:
-                continue
-            seen.add(href)
-            suggested = download_attr if download_attr and download_attr.lower() not in {'', 'true'} else None
-            if not suggested and text and any(text.lower().endswith(ext) for ext in DOWNLOAD_EXTENSIONS):
-                suggested = text
-            candidates.append((anchor, href, suggested, text))
-        previews = scope.locator(FILE_PREVIEW_SELECTOR)
-        for index in range(previews.count()):
-            preview = previews.nth(index)
-            label = preview.get_attribute('aria-label') or ''
-            candidates.append((preview, None, label.removeprefix('Open preview of '), label))
-        if len(candidates) > MAX_DOWNLOADS:
-            raise ChatGPTBrowserError('download_failed',
-                f'ChatGPT exposed more than {MAX_DOWNLOADS} downloadable files for this turn.')
-        generated = []
-        timeout = self._ms(timeout_ms)
-        for anchor, href, suggested, text in candidates:
-            try:
-                control = anchor
-                if href is None:
-                    def open_preview():
-                        control = self._visible_selector(FILE_PREVIEW_DOWNLOAD_SELECTOR)
-                        if control is not None:
-                            return control
-                        if self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR) is None:
-                            anchor.click(timeout=self.action_timeout_ms)
-                        return self._visible_selector(FILE_PREVIEW_DOWNLOAD_SELECTOR)
+        deadline = time.monotonic() + self._ms(timeout_ms) / 1000
+        discovery_deadline = min(deadline, time.monotonic() + self.action_timeout_ms / 1000)
+        known = set(expected_ids)
 
-                    control = self._poll(open_preview, self.action_timeout_ms)
-                    if control is None:
-                        raise ChatGPTBrowserError('download_failed', 'ChatGPT file preview has no Download control.')
+        def scan():
+            candidates, ambiguous = self._file_candidates(user_key, assistant_key, prompt_sha256)
+            if candidates.keys() - known:
+                known.update(candidates)
+                if remember is not None:
+                    remember(sorted(known))
+            if len(candidates) > MAX_DOWNLOADS:
+                raise ChatGPTBrowserError('download_failed',
+                    f'ChatGPT exposed more than {MAX_DOWNLOADS} downloadable files for this turn.')
+            if ambiguous:
+                raise ChatGPTBrowserError('download_failed',
+                    'ChatGPT showed multiple files that Workspace could not distinguish.')
+            return candidates
+
+        self._open_outputs()
+        while True:
+            candidates = scan()
+            remaining = discovery_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._sleep(min(POLL_MS, max(1, int(remaining * 1000))))
+        if known - candidates.keys():
+            raise ChatGPTBrowserError('download_missing', 'A file previously shown for this ChatGPT turn is missing.')
+
+        generated = []
+        for identity in candidates:
+            if guard is not None:
+                guard()
+            candidate = scan().get(identity)
+            if candidate is None:
+                raise ChatGPTBrowserError('download_missing', 'A file for this ChatGPT turn disappeared before download.')
+            timeout = min(self.action_timeout_ms, int((deadline - time.monotonic()) * 1000))
+            if timeout <= 0:
+                raise ChatGPTBrowserError('download_failed', 'ChatGPT file capture reached its deadline.')
+            viewer = None
+            try:
+                # Pin the matched element. A positional locator can move to a
+                # different file when ChatGPT adds or reorders cards.
+                control = candidate.locator.element_handle(timeout=timeout)
+                href = control.get_attribute('href') or ''
+                label = control.get_attribute('aria-label') or ''
+                if (href != candidate.href or _file_id(control, href) != candidate.file_id
+                        or (candidate.preview and (not label.startswith('Open preview of ')
+                            or label.removeprefix('Open preview of ').strip() != candidate.name))):
+                    raise ChatGPTBrowserError('download_failed', 'ChatGPT changed the selected file before download.')
+                if candidate.preview:
+                    viewer, control = self._preview_viewer(candidate, control, timeout)
                 with self.page.expect_download(timeout=timeout) as download_info:
-                    control.click(timeout=self.action_timeout_ms)
+                    control.click(timeout=timeout)
                 download = download_info.value
-                if href is None:
-                    close = self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR)
-                    if close is not None:
-                        close.click(timeout=self.action_timeout_ms)
-                        self._poll(lambda: self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR) is None,
-                                   self.action_timeout_ms)
+            except (ChatGPTBrowserError, SoftTimeLimitExceeded):
+                raise
             except Exception as exc:
                 raise ChatGPTBrowserError('download_failed',
                     f'Could not download a ChatGPT generated file: {_brief(exc)}',
                     details={'error': type(exc).__name__}) from exc
+            suggested = candidate.name
             suggested_name = getattr(download, 'suggested_filename', None) or suggested or 'download'
             filename = _safe_name(suggested_name)
+            if candidate.preview and not re.fullmatch(_filename_pattern(suggested), filename):
+                raise ChatGPTBrowserError('download_failed', 'The downloaded filename did not match the selected ChatGPT preview.')
             target = _unique_path(directory, filename)
             filename = target.name
             try:
@@ -930,6 +1160,13 @@ class ChatGPTPage:
                     pass
                 raise ChatGPTBrowserError('download_failed',
                     f'ChatGPT generated file {filename} exceeds the download size limit.')
+            if viewer is not None and self._visible(viewer) is not None:
+                close = self._visible(viewer.locator(FILE_PREVIEW_CLOSE_SELECTOR))
+                if close is None:
+                    raise ChatGPTBrowserError('download_failed', 'The selected ChatGPT file viewer could not be closed.')
+                close.click(timeout=timeout)
+                if not self._poll(lambda: self._visible(viewer) is None, timeout):
+                    raise ChatGPTBrowserError('download_failed', 'The selected ChatGPT file viewer stayed open.')
             digest = hashlib.sha256()
             with target.open('rb') as saved_file:
                 for block in iter(lambda: saved_file.read(1024 * 1024), b''):
@@ -950,6 +1187,9 @@ class ChatGPTPage:
                 'sha256': digest.hexdigest(),
                 **readable,
             })
+        final = scan()
+        if set(final) != set(candidates) or known != set(final):
+            raise ChatGPTBrowserError('download_failed', 'ChatGPT changed the files shown for this turn during capture.')
         return generated
 
 
@@ -978,8 +1218,79 @@ def session_status(*, cdp_url=None, timeout_seconds=None):
             'detail': 'The ChatGPT composer is not available in the dedicated browser.'}
 
 
+def _deadline(timeout_seconds):
+    overall = float(timeout_seconds if timeout_seconds is not None else _seconds_setting(
+        'CHATGPT_BROWSER_TIMEOUT_SECONDS', 600))
+    if overall <= 0:
+        raise ValueError('The ChatGPT turn timeout must be positive.')
+    deadline = time.monotonic() + overall
+
+    def remaining_ms():
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise ChatGPTBrowserError('response_timeout', 'ChatGPT capture reached its deadline.')
+        return remaining
+
+    return remaining_ms
+
+
+def _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard, *, read_canvas):
+    def save(**changes):
+        if checkpoint is not None:
+            checkpoint(changes)
+        state.update(changes)
+
+    wait_ms = remaining_ms()
+    if state.get('assistant_key'):
+        wait_ms = min(wait_ms, _action_timeout_ms())
+    assistant_key, response = page.wait_for_completion(
+        state['user_key'], state['prompt_sha256'], timeout_ms=wait_ms,
+        assistant_key=state.get('assistant_key'))
+    if 'response' in state and response != state['response']:
+        raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response content has changed.')
+    if 'response' not in state:
+        save(assistant_key=assistant_key, response=response)
+    if read_canvas:
+        draft = page.extract_canvas_draft(timeout_ms=min(remaining_ms(), _action_timeout_ms()))
+        save(output_draft=draft)
+    elif 'output_draft' not in state:
+        save(output_draft=None)
+    files = page.download_generated_files(
+        download_dir, user_key=state['user_key'], assistant_key=assistant_key,
+        prompt_sha256=state['prompt_sha256'], expected_ids=state.get('expected_files', ()),
+        remember=lambda identities: save(expected_files=identities), guard=guard, timeout_ms=remaining_ms())
+    if not response and not files:
+        raise ChatGPTBrowserError('extraction_failed', 'The completed ChatGPT turn had no readable response or downloadable files.')
+    if (_try_conversation_url(page.url) != state['conversation_url']
+            or page.extract_response(assistant_key) != response):
+        raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response changed during file capture.')
+    return TurnResult(response=response, output_draft=state['output_draft'], generated_files=files,
+                      chatgpt_conversation_url=state['conversation_url'],
+                      capture_outcome='captured' if files else 'no_output_found')
+
+
+def resume_capture(*, state, download_dir, timeout_seconds=None, cdp_url=None, checkpoint=None, guard=None):
+    """Recover files from a confirmed turn without access to the send path."""
+    canonical = validate_conversation_url(state.get('conversation_url'))
+    if not state.get('user_key') or not state.get('prompt_sha256'):
+        raise ChatGPTBrowserError('submission_unconfirmed', 'Workspace has no confirmed ChatGPT turn to reopen.')
+    remaining_ms = _deadline(timeout_seconds)
+    with _profile_lock():
+        with _open_chatgpt_page(cdp_url=cdp_url) as page:
+            page.open_conversation(canonical, timeout_ms=min(remaining_ms(), _action_timeout_ms()))
+
+            def verify_user():
+                user, _ = page._turn_messages(state['user_key'], state['prompt_sha256'])
+                return user is not None and _matches_attachment_names(user, state.get('filenames', ()))
+
+            if not page._poll(verify_user, min(remaining_ms(), _action_timeout_ms())):
+                raise ChatGPTBrowserError('turn_unconfirmed', 'Workspace could not reopen the saved ChatGPT user message.')
+            return _capture_response(page, dict(state), download_dir, remaining_ms, checkpoint, guard,
+                                     read_canvas=False)
+
+
 def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seconds=None,
-             cdp_url=None):
+             cdp_url=None, checkpoint=None, guard=None):
     """Run one ChatGPT web turn with staged files and return the extracted result."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError('A non-empty user prompt is required for a ChatGPT turn.')
@@ -1006,18 +1317,7 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
                     f'Staged attachment changed before upload: {item.get("filename") or path.name}')
         staged.append(item)
     canonical = validate_conversation_url(conversation_url) if conversation_url is not None else None
-    overall = float(timeout_seconds if timeout_seconds is not None else _seconds_setting(
-        'CHATGPT_BROWSER_TIMEOUT_SECONDS', 600))
-    if overall <= 0:
-        raise ValueError('The ChatGPT turn timeout must be positive.')
-    deadline = time.monotonic() + overall
-
-    def remaining_ms():
-        remaining = int((deadline - time.monotonic()) * 1000)
-        if remaining <= 0:
-            raise ChatGPTBrowserError('response_timeout',
-                'ChatGPT did not finish responding before the turn deadline.')
-        return remaining
+    remaining_ms = _deadline(timeout_seconds)
 
     with _profile_lock():
         with _open_chatgpt_page(cdp_url=cdp_url) as page:
@@ -1027,15 +1327,23 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
                 page.open_conversation(canonical)
             if staged:
                 page.upload_files(staged, timeout_ms=remaining_ms())
-            baseline = page.assistant_count()
-            page.send_prompt(prompt, timeout_ms=remaining_ms())
-            page.wait_for_completion(baseline, timeout_ms=remaining_ms())
+            state = {'send_started': True, 'prompt_sha256': _prompt_hash(prompt),
+                     'filenames': [item.get('filename') or Path(item['staged_path']).name for item in staged]}
+
+            def before_send():
+                state['boundary'] = page.conversation_boundary()
+                if checkpoint is not None:
+                    checkpoint(state)
+
+            page.send_prompt(prompt, timeout_ms=remaining_ms(), before_send=before_send)
+            user_key = page.confirm_submission(state['boundary'], state['prompt_sha256'], state['filenames'],
+                                               timeout_ms=min(remaining_ms(), _action_timeout_ms()))
             conversation_url_result = page.wait_for_conversation_url(
                 timeout_ms=min(remaining_ms(), _action_timeout_ms()))
-            response = page.extract_response(timeout_ms=remaining_ms())
-            output_draft = page.extract_canvas_draft(timeout_ms=min(remaining_ms(), _action_timeout_ms()))
-            generated_files = page.download_generated_files(
-                download_dir, timeout_ms=remaining_ms())
-            return TurnResult(response=response, output_draft=output_draft,
-                              generated_files=generated_files,
-                              chatgpt_conversation_url=conversation_url_result)
+            if canonical and conversation_url_result != canonical:
+                raise ChatGPTBrowserError('submission_unconfirmed', 'ChatGPT opened a different conversation after Send.')
+            confirmed = {'user_key': user_key, 'conversation_url': conversation_url_result}
+            if checkpoint is not None:
+                checkpoint(confirmed)
+            state.update(confirmed)
+            return _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard, read_canvas=True)

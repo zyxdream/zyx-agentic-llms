@@ -55,7 +55,7 @@ function renderView(overrides = {}) {
     ...overrides
   };
   const view = render(<ComparisonView {...props} />);
-  return {...props, container: view.container};
+  return {...props, container: view.container, unmount: view.unmount};
 }
 
 test('retries a failed generator and judge through their handlers', () => {
@@ -70,6 +70,25 @@ test('retries a failed generator and judge through their handlers', () => {
   expect(screen.getByText('Judge call failed.')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name: 'Retry judge'}));
   expect(props.onJudgeRetry).toHaveBeenCalledWith('wf_judge');
+});
+
+test('retries only ChatGPT capture for a confirmed turn and hides retry for an uncertain send', () => {
+  const failed = generator({
+    run_id: 'wf_chatgpt', model: {key: 'chatgpt-web', label: 'ChatGPT (Web)'},
+    status: 'failed', retry_mode: 'capture', value: {capture_outcome: 'capture_failed'}
+  });
+  const props = renderView({run: run({status: 'failed', ready: true, generators_completed: false,
+    generators: [generator(), failed]})});
+  fireEvent.click(screen.getByRole('button', {name: 'Retry download'}));
+  expect(props.onGeneratorAction).toHaveBeenCalledWith('wf_chatgpt', 'retry');
+  expect(screen.getByText('OpenAI summary.')).toBeInTheDocument();
+  expect(screen.queryByText('Judges')).not.toBeInTheDocument();
+
+  props.unmount();
+  renderView({run: run({status: 'failed', ready: true, generators_completed: false,
+    generators: [generator(), {...failed, retry_mode: 'blocked'}]})});
+  expect(screen.queryByRole('button', {name: /Retry/})).not.toBeInTheDocument();
+  expect(screen.getByText(/cannot be retried safely/)).toBeInTheDocument();
 });
 
 test('shows a scope fallback verdict and disagreement flags', () => {

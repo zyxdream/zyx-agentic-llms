@@ -476,6 +476,43 @@ test('shows external auto-adoption, Canvas output and downloadable ChatGPT files
   expect(screen.getByText('# ChatGPT Canvas')).toBeInTheDocument();
 });
 
+test('restores a failed ChatGPT download and retries through its saved comparison route', async () => {
+  const normal = axios.getMockImplementation();
+  const chatgpt = {run_id: 'wf_chatgpt', model: chatgptSnapshot, status: 'failed',
+    ready: true, value: {capture_outcome: 'capture_failed'}, retry_mode: 'capture'};
+  const workspace = {run_id: 'wf_workspace', model: snapshots['openai-sol'], status: 'completed',
+    ready: true, value: {response: 'Preserved Workspace answer.'}};
+  const failed = comparison({status: 'failed', ready: true, generators_completed: false,
+    generators: [workspace, chatgpt]});
+  const recovered = {...failed, status: 'completed', generators_completed: true,
+    selection: {kind: 'adopted', automatic: true, generator_run_id: workspace.run_id},
+    generators: [workspace, {...chatgpt, status: 'completed', retry_mode: null, value: {
+      response: 'Recovered ChatGPT answer.',
+      generated_files: [{file_id: 'gpt-file', filename: 'register.md', file_size: 12}]
+    }}]};
+  const retryPath = '/comparisons/wf_compare/generators/wf_chatgpt/retry';
+  let retried = false;
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
+      comparisons: [{run_id: 'wf_compare', status: 'failed', download_retry_available: true}]}};
+    if (request.url.endsWith(retryPath)) {
+      retried = true;
+      return {data: recovered.generators[1]};
+    }
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: retried ? recovered : failed};
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByText('Preserved Workspace answer.')).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', {name: 'Retry download'}));
+  expect(await screen.findByRole('button', {name: 'Download register.md'})).toBeInTheDocument();
+  expect(screen.getByText('Preserved Workspace answer.')).toBeInTheDocument();
+  const posts = axios.mock.calls.map(([request]) => request).filter(request => request.method === 'post');
+  expect(posts).toHaveLength(1);
+  expect(posts[0].url).toMatch(new RegExp(`${retryPath}$`));
+  expect(posts[0].data).toEqual({});
+});
+
 test('blocks external auto-adoption conflicts with discard-only recovery', async () => {
   const normal = axios.getMockImplementation();
   const finished = comparison({
