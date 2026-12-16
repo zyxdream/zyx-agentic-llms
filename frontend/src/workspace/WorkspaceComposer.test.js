@@ -14,6 +14,10 @@ const judgeModels = [
   { key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false }
 ];
 
+const externalGenerators = [
+  { key: 'chatgpt-web', label: 'ChatGPT (Web)', provider: 'chatgpt-web', model: 'chatgpt-web', available: true }
+];
+
 const preparation = {
   documents: [],
   excludedIds: new Set(),
@@ -121,6 +125,52 @@ test('allows sending a comparison with two distinct models and one judge', () =>
   });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+});
+
+test('offers ChatGPT (Web) only for Result B and allows multiple judges', () => {
+  const props = renderComposer({
+    compare: true,
+    externalGenerators,
+    generatorA: 'openai-sol',
+    generatorB: 'chatgpt-web',
+    judges: ['openai-sol', 'deepseek-flash']
+  });
+  expect(screen.getByRole('checkbox', { name: /OpenAI GPT-6.1 Sol/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /DeepSeek V4.1 Flash/ })).toBeChecked();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+  expect(screen.getByText(/ChatGPT \(Web\) runs in your dedicated Chrome window/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  expect(screen.queryByRole('option', { name: /ChatGPT \(Web\)/ })).not.toBeInTheDocument();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: 'Model: ChatGPT (Web)' }));
+  expect(screen.getByRole('option', { name: /ChatGPT \(Web\)/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('option', { name: /ChatGPT \(Web\)/ }));
+  expect(props.onGenerator).toHaveBeenCalledWith('b', 'chatgpt-web');
+  fireEvent.click(screen.getByRole('checkbox', { name: /OpenAI GPT-6.1 Sol/ }));
+  expect(props.onJudges).toHaveBeenCalledWith('openai-sol');
+});
+
+test('comparison mode can be entered with one internal plus one external generator', () => {
+  renderComposer({
+    models: [models[0]],
+    externalGenerators
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  expect(screen.getByRole('option', { name: /Compare two models/ })).toBeEnabled();
+});
+
+test('rejects ChatGPT (Web) in Result A and requires at least one judge', () => {
+  renderComposer({
+    compare: true,
+    externalGenerators,
+    generatorA: 'chatgpt-web',
+    generatorB: 'openai-sol',
+    judges: []
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose ChatGPT (Web) as Result B alongside one of our models as Result A.');
+  expect(screen.getByText('Choose at least one judge.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
 });
 
 test('reports result model and judge choices to the workspace', () => {

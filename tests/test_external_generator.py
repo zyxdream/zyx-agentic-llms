@@ -314,12 +314,48 @@ def test_auto_adoption_output_conflict_does_not_publish_and_requires_decision(
     assert row.status == 'failed'
     assert comparisons.details(row).get('selection') is None
     assert 'Output changed' in row.error_message
+    assert 'Output changed' in comparisons.status(row)['error']
     result = json.loads(row.result_json)
     assert result['auto_adoption_error']['code'] == 'comparison_output_changed'
     view = c.client.get(c.url).json
     assert view['document']['markdown'] == '# Edited while running'
     assert view['history'] == []
     assert view['pending_comparison_id'] == row.id
+
+
+def test_external_generated_file_download_is_owned_selected_and_verified(
+        external_comparison, monkeypatch, tmp_path):
+    c = external_comparison
+    c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
+    a, b = start(c)
+    content = b'# Report\n\nDownloaded body.'
+    fake_turn(monkeypatch, response='ChatGPT file', files=[('report.md', content)])
+    assert advance_external(b) == {'completed': True}
+    result = json.loads(db.session.get(WorkspaceRun, b.id).result_json)
+    file_id = result['generated_files'][0]['file_id']
+    url = f'/api/workspace/runs/{b.id}/artifacts/{file_id}/files/{file_id}'
+    downloaded = c.client.get(url)
+    assert downloaded.status_code == 200
+    assert downloaded.data == content
+    assert 'report.md' in downloaded.headers.get('Content-Disposition', '')
+    wrong_run = c.client.get(f'/api/workspace/runs/{a.id}/artifacts/{file_id}/files/{file_id}')
+    assert wrong_run.status_code == 404
+    generator = db.session.get(WorkspaceRun, b.id)
+    unselected = json.loads(generator.result_json)
+    unselected['generated_files'] = []
+    generator.result_json = json.dumps(unselected)
+    db.session.commit()
+    assert c.client.get(url).status_code == 404
+    unselected['generated_files'] = result['generated_files']
+    generator.result_json = json.dumps(unselected)
+    db.session.commit()
+    artifact = db.session.get(AgentArtifact, file_id)
+    metadata = json.loads(artifact.content_json)
+    stored = tmp_path / 'storage' / metadata['storage_key']
+    stored.write_bytes(b'tampered')
+    tampered = c.client.get(url)
+    assert tampered.status_code == 400
+    assert tampered.json['code'] == 'invalid_request'
 
 
 def test_cancel_before_external_worker_claim_returns_stale(external_comparison, monkeypatch):

@@ -45,6 +45,10 @@ const catalog = [
   {key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false}
 ];
 const judges = [...catalog];
+const externalGenerators = [
+  {key: 'chatgpt-web', label: 'ChatGPT (Web)', provider: 'chatgpt-web', model: 'chatgpt-web', available: true}
+];
+const chatgptSnapshot = {key: 'chatgpt-web', label: 'ChatGPT (Web)', provider: 'chatgpt-web', model: 'chatgpt-web', effort: null};
 const snapshots = {
   'openai-sol': {key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', model: 'gpt-6.1-sol', effort: 'high'},
   'deepseek-flash': {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', model: 'deepseek-v4.1-flash', effort: 'high'}
@@ -356,6 +360,116 @@ test('submits a comparison, renders both generators and stops through the compar
   await waitFor(() => expect(axios.mock.calls.map(call => call[0])
     .some(call => call.method === 'post' && call.url.endsWith('/comparisons/wf_compare/cancel'))).toBe(true));
   await screen.findByText(/Cancelled/);
+});
+
+test('submits an external ChatGPT (Web) comparison with multiple judges', async () => {
+  const normal = axios.getMockImplementation();
+  const running = comparison({generators: [
+    comparison().generators[0],
+    {run_id: 'wf_gen_chatgpt', model: chatgptSnapshot, status: 'running', ready: false, successful: false,
+      info: {status: 'Running ChatGPT (Web)'}, value: null}
+  ]});
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges,
+      external_generators: externalGenerators}};
+    if (request.url.endsWith('/comparisons')) return {data: running};
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: running};
+    return normal(request);
+  });
+  render(<Workspace />);
+  await screen.findByRole('heading', {name: 'Review'});
+  fireEvent.click(await screen.findByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'}));
+  fireEvent.click(screen.getByRole('option', {name: /Compare two models/}));
+  fireEvent.click(screen.getAllByRole('button', {name: 'Model: Select model'})[0]);
+  fireEvent.click(screen.getByRole('option', {name: /OpenAI GPT-6.1 Sol/}));
+  fireEvent.click(screen.getByRole('button', {name: 'Model: Select model'}));
+  fireEvent.click(screen.getByRole('option', {name: /ChatGPT \(Web\)/}));
+  expect(screen.getByText(/ChatGPT \(Web\) runs in your dedicated Chrome window/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('checkbox', {name: /OpenAI GPT-6.1 Sol/}));
+  fireEvent.click(screen.getByRole('checkbox', {name: /DeepSeek V4.1 Flash/}));
+  fireEvent.change(screen.getByLabelText('Message'), {target: {value: 'Compare our draft with ChatGPT'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Send', exact: true}));
+  await waitFor(() => expect(axios.mock.calls.map(call => call[0])
+    .some(call => call.method === 'post' && call.url.endsWith('/comparisons'))).toBe(true));
+  const submitted = axios.mock.calls.map(call => call[0])
+    .filter(call => call.method === 'post' && call.url.endsWith('/comparisons')).at(-1);
+  expect(submitted.data.generator_models).toEqual(['openai-sol', 'chatgpt-web']);
+  expect(submitted.data.judge_models).toEqual(['openai-sol', 'deepseek-flash']);
+  expect(sessionStorage.getItem('workspace.generatorB')).toBe('chatgpt-web');
+});
+
+test('shows external auto-adoption, Canvas output and downloadable ChatGPT files', async () => {
+  const normal = axios.getMockImplementation();
+  const finished = comparison({
+    run_id: 'wf_gpt', status: 'completed', phase: 'finalize', ready: true, successful: true,
+    generators_completed: true, selection: {kind: 'adopted', generator_run_id: 'wf_gen_a', automatic: true},
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'Our agent response.', text: {markdown: '# Our Output'}, output_files: []}},
+      {run_id: 'wf_gen_chatgpt', model: chatgptSnapshot, status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'ChatGPT response.',
+          text: {format_version: 2, source_format: 'markdown', title: 'Canvas', markdown: '# ChatGPT Canvas'},
+          generated_files: [{file_id: 'external-file-1', filename: 'report.md', file_size: 12, sha256: 'abc'}]}}
+    ],
+    judges: []
+  });
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges,
+      external_generators: externalGenerators}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: finished}};
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByText('Final Output: OpenAI GPT-6.1 Sol')).toBeInTheDocument();
+  expect(screen.getByText(/Result A was adopted automatically/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
+  expect(screen.getByText('ChatGPT response.')).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Download report.md'})).toBeInTheDocument();
+  expect(screen.getByLabelText('Message')).not.toBeDisabled();
+  fireEvent.click(screen.getByRole('button', {name: 'ChatGPT (Web) Output'}));
+  expect(await screen.findByRole('tab', {name: 'ChatGPT (Web) Output'})).toBeInTheDocument();
+  expect(screen.getByText('Advisory ChatGPT (Web) result. It is not adopted as Workspace Output.')).toBeInTheDocument();
+  expect(screen.getByText('# ChatGPT Canvas')).toBeInTheDocument();
+});
+
+test('blocks external auto-adoption conflicts with discard-only recovery', async () => {
+  const normal = axios.getMockImplementation();
+  const finished = comparison({
+    run_id: 'wf_compare', status: 'failed', phase: 'finalize', ready: true, successful: false,
+    generators_completed: true, selection: null, error: 'Output changed while the comparison was running.',
+    generators: [
+      {run_id: 'wf_gen_a', model: snapshots['openai-sol'], status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'A summary.', output_files: []}},
+      {run_id: 'wf_gen_chatgpt', model: chatgptSnapshot, status: 'completed', ready: true, successful: true,
+        info: {status: 'Finished'}, value: {response: 'ChatGPT summary.', generated_files: []}}
+    ],
+    judges: []
+  });
+  let discarded = false;
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/models')) return {data: {default: 'openai-sol', models: catalog, judge_models: judges,
+      external_generators: externalGenerators}};
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
+      pending_comparison_id: discarded ? null : 'wf_compare',
+      comparisons: [{run_id: 'wf_compare', status: 'failed',
+        selection: discarded ? {kind: 'discarded'} : null, decision_required: !discarded}]}};
+    if (request.url.endsWith('/comparisons/wf_compare/discard')) {
+      discarded = true;
+      return {data: {...finished, selection: {kind: 'discarded'}}};
+    }
+    if (request.url.endsWith('/comparisons/wf_compare')) {
+      return {data: discarded ? {...finished, selection: {kind: 'discarded'}} : finished};
+    }
+    return normal(request);
+  });
+  render(<Workspace />);
+  expect(await screen.findByRole('heading', {name: 'Automatic Output adoption failed'})).toBeInTheDocument();
+  expect(screen.getByText('Discard the failed comparison before sending another message.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Send', exact: true})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', {name: 'Discard comparison'}));
+  expect(await screen.findByText('Comparison discarded. Output is unchanged.')).toBeInTheDocument();
+  expect(screen.queryByText('Discard the failed comparison before sending another message.')).not.toBeInTheDocument();
 });
 
 test('sends a generator clarification to the nested comparison route', async () => {

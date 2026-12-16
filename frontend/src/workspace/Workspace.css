@@ -226,6 +226,12 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .comparison-verdict p { margin:4px 0; }
 .comparison-verdict ul { margin:4px 0 0 18px; font-size:12px; }
 .comparison-error { margin:6px 0 0; font-size:11px; color:#8a3333; }
+.comparison-fallback { margin:8px 0; padding:8px 10px; border:1px solid var(--accent); border-radius:8px; background:var(--canvas); font-size:11px; }
+.comparison-fallback p { margin:0 0 4px; }
+.comparison-fallback p:last-child { margin-bottom:0; }
+.comparison-card-files { margin-top:8px; }
+.comparison-card-files .generated-file-name { display:inline; }
+.comparison-auto-adopted { color:var(--accent); }
 @media (max-width: 700px) { .comparison-generators,.comparison-fields { grid-template-columns:1fr; } }
 .composer-notice { font-size:12px; color:var(--muted); margin:0 0 8px; }
 .composer-notice button { border:0; background:transparent; padding:0; text-decoration:underline; color:var(--accent); font-size:inherit; }

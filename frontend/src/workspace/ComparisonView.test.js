@@ -232,6 +232,100 @@ test('shows different degrees when the same model is preferred in both orders', 
   expect(rows[1]).toHaveTextContent('Moderately different');
 });
 
+const chatgptSnapshot = {key: 'chatgpt-web', label: 'ChatGPT (Web)', provider: 'chatgpt-web', model: 'chatgpt-web', effort: null};
+
+function externalRun(overrides = {}) {
+  const chatgpt = generator({
+    run_id: 'wf_gen_chatgpt', model: chatgptSnapshot,
+    value: {response: 'ChatGPT response.', text: {format_version: 2, source_format: 'markdown', markdown: '# ChatGPT Canvas'},
+      generated_files: [{file_id: 'external-file-1', filename: 'report.md', file_size: 12, sha256: 'abc'}]}
+  });
+  return run({
+    run_id: 'wf_gpt_compare', generators: [generator(), chatgpt],
+    status: 'completed', ready: true, generators_completed: true,
+    ...overrides
+  });
+}
+
+test('external comparisons require discard instead of manual Output adoption after auto-adoption failure', () => {
+  const discard = jest.fn(), select = jest.fn();
+  renderView({
+    onDiscard: discard, onSelect: select,
+    run: externalRun({status: 'failed', selection: null, error: 'Output changed while the comparison was running.'})
+  });
+  expect(screen.getByRole('heading', {name: 'Automatic Output adoption failed'})).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('Output changed while the comparison was running.');
+  expect(screen.queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Discard comparison'}));
+  expect(discard).toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+});
+
+test('external comparisons show automatic adoption and advisory ChatGPT deliverables', () => {
+  const open = jest.fn();
+  renderView({
+    onOpenOutput: open,
+    run: externalRun({
+      selection: {kind: 'adopted', generator_run_id: 'wf_gen_a', automatic: true}
+    })
+  });
+  expect(screen.getByText('Final Output: OpenAI GPT-6.1 Sol')).toBeInTheDocument();
+  expect(screen.getByText(/Result A was adopted automatically\. ChatGPT \(Web\) results remain advisory/)).toBeInTheDocument();
+  expect(screen.getByText('Final Output adopted automatically')).toBeInTheDocument();
+  expect(screen.queryByText('Final Output chosen')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: 'Use this Output'})).not.toBeInTheDocument();
+  expect(screen.queryByText('Choose the final Output')).not.toBeInTheDocument();
+  expect(screen.getByText('ChatGPT response.')).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Download report.md'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'ChatGPT (Web) Output'}));
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({run_id: 'wf_gen_chatgpt'}));
+});
+
+test('surfaces response-only fallback omissions and all judge errors', () => {
+  const fallback = {
+    used: true, compared_scope: 'response', reason: 'combined_deliverable_exceeds_judge_limit',
+    message: 'The complete deliverable package was too large for the judge context window. Only the final responses from both models were compared.',
+    omitted: [
+      {label: 'A', generator_run_id: 'wf_gen_a', output_omitted: true, output_title: 'Chosen', generated_files_omitted: []},
+      {label: 'B', generator_run_id: 'wf_gen_chatgpt', output_omitted: true, output_title: 'ChatGPT Canvas',
+        generated_files_omitted: ['report.md']}
+    ]
+  };
+  renderView({
+    run: externalRun({
+      selection: {kind: 'adopted', generator_run_id: 'wf_gen_a', automatic: true},
+      judges: [
+        judge({
+          fallback, compared_scope: 'response',
+          calls: [
+            {call_id: 'combined-original', scope: 'combined', state: 'superseded',
+              mapping: {A: 'wf_gen_a', B: 'wf_gen_chatgpt'},
+              error: 'The complete deliverable package was too large for the judge context window.'},
+            {call_id: 'response-original', scope: 'response', state: 'ready', mapping: {A: 'wf_gen_a', B: 'wf_gen_chatgpt'},
+              fallback, tokens: 50, budget: 100,
+              result: {choice: 'A', difference_tier: 'very_similar', explanation: 'Responses compared.', remaining_issues: []}}
+          ]
+        }),
+        judge({
+          run_id: 'wf_judge_failed', model: {key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash'}, status: 'failed',
+          error: 'Some judge comparisons failed. Retry resumes only failed work.',
+          calls: [{call_id: 'response-original', scope: 'response', state: 'failed',
+            mapping: {A: 'wf_gen_a', B: 'wf_gen_chatgpt'}, error: 'This comparison exceeds the judge input limit.',
+            failure_type: 'context_budget_exceeded'}]
+        })
+      ]
+    })
+  });
+  expect(screen.getByText(/Only the final responses from both models were compared/)).toBeInTheDocument();
+  expect(screen.getByText(/Omitted: OpenAI GPT-6.1 Sol — Output “Chosen” · ChatGPT \(Web\) — Output “ChatGPT Canvas”; files: report\.md/)).toBeInTheDocument();
+  expect(screen.getByText('Superseded')).toBeInTheDocument();
+  expect(screen.getAllByText(/final responses only/i)).not.toHaveLength(0);
+  expect(screen.getByText(/Some judge comparisons failed/)).toBeInTheDocument();
+  expect(screen.getByText(/This comparison exceeds the judge input limit/)).toBeInTheDocument();
+  expect(screen.getAllByRole('button', {name: 'Retry judge'})).toHaveLength(1);
+});
+
 test('identifies a judge rerun while preserving the earlier verdict', () => {
   renderView({run: run({judges: [
     judge({calls: [{scope: 'combined', state: 'ready', mapping: {A: 'wf_gen_a', B: 'wf_gen_b'},

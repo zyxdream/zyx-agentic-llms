@@ -14,7 +14,7 @@ import {Icon, Modal} from './WorkspaceUI';
 import {renderDocumentMarkdown} from './documentMarkdown';
 import {useProjectNavigation} from './useProjectNavigation';
 import {workspaceApi as api, readChoice, rememberChoice} from './workspaceApi';
-import {comparisonOutputTab, modelLabel} from './comparisonOutput';
+import {comparisonOutputTab, isExternalComparison, modelLabel} from './comparisonOutput';
 const terminal = v => ['completed', 'failed', 'cancelled'].includes(v?.status);
 const RUN_POLL_MS = 3000;
 const temporaryProgressError = e => e?.response?.status === 503;
@@ -26,6 +26,7 @@ export default function Workspace({
     [run, setRun] = useState(null),
     [query, setQuery] = useState('');
   const [models, setModels] = useState([]),
+    [externalGenerators, setExternalGenerators] = useState([]),
     [model, setModel] = useState(() => readChoice('workspace.model') || '');
   const [judgeModels, setJudgeModels] = useState([]);
   const [compare, setCompare] = useState(() => readChoice('workspace.mode') === 'compare');
@@ -82,6 +83,7 @@ export default function Workspace({
   const nav = useProjectNavigation({beforeNavigate, onError:fail});
   const {project,chat} = nav;
   const panelKey = chat || `project:${project}`;
+  const comparisonModels = [...models, ...externalGenerators];
   const comparisonOutputs = {}, comparisonLabels = {};
   const comparisonDetails = {...savedComparisons, ...(run?.comparison ? {[run.run_id]: run} : {})};
   for (const detail of Object.values(comparisonDetails)) {
@@ -89,7 +91,7 @@ export default function Workspace({
       if (generator.status !== 'completed' || !generator.value) continue;
       const id = comparisonOutputTab(detail.run_id, generator.run_id);
       comparisonOutputs[id] = {comparisonId: detail.run_id, generator};
-      comparisonLabels[id] = `${modelLabel(models, generator.model)} Output`;
+      comparisonLabels[id] = `${modelLabel(comparisonModels, generator.model)} Output`;
     }
   }
   const panelLabel = tab => comparisonLabels[tab] || (tab === 'output' ? 'Output' : tab === 'attachments' ? 'Attachments' : 'Project documents');
@@ -133,16 +135,17 @@ export default function Workspace({
       if (!alive) return;
       const entries = value?.models || [];
       setModels(entries);
+      setExternalGenerators(value?.external_generators || []);
       setJudgeModels(value?.judge_models || []);
       setModel(current => entries.some(item => item.key === current) ? current : value?.default || '');
     }).catch(() => { /* the composer keeps the default until the catalog loads */ });
     return () => { alive = false; };
   }, []);
   useEffect(() => {
-    if (!models.length) return;
+    if (!models.length && !externalGenerators.length) return;
     setGeneratorA(current => models.some(item => item.key === current && item.available) ? current : '');
-    setGeneratorB(current => models.some(item => item.key === current && item.available) ? current : '');
-  }, [models]);
+    setGeneratorB(current => [...models, ...externalGenerators].some(item => item.key === current && item.available) ? current : '');
+  }, [models, externalGenerators]);
   useEffect(() => {
     if (!judgeModels.length) return;
     setJudges(current => current.filter(key => judgeModels.some(item => item.key === key && item.available)));
@@ -317,12 +320,16 @@ export default function Workspace({
     };
   }, [runId, runState, comparisonRun, chat, fail, noteProgressFailure, clearRecoveredProgressError]);
   const active = run && !terminal(run);
-  const pendingDecision = !!(run?.comparison && run.ready && ['completed', 'failed'].includes(run.status)
+  const undecidedComparison = !!(run?.comparison && run.ready && ['completed', 'failed'].includes(run.status)
     && run.generators_completed && !run.selection);
+  const externalComparison = !!(run?.comparison && isExternalComparison(run));
+  const pendingDecision = undecidedComparison && !externalComparison;
+  const externalDecisionBlocked = undecidedComparison && externalComparison;
+  const outputLocked = pendingDecision || externalDecisionBlocked;
   const selectionBlocked = editing && editor !== markdown;
   async function submit(e) {
     e.preventDefault();
-    if (pendingDecision) return;
+    if (outputLocked) return;
     const origin = chat;
     const stillHere = navigationGuard();
     const sequence = ++controlSequence.current;
@@ -449,7 +456,7 @@ export default function Workspace({
     showPanel(comparisonOutputTab(comparisonId, generator.run_id));
   };
   async function save() {
-    if (pendingDecision) return;
+    if (outputLocked) return;
     const origin = chat;
     const current = navigationGuard();
     const documentId = content.document_id;
@@ -546,13 +553,13 @@ export default function Workspace({
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {nav.notice && <p className="workspace-notice" role="status">{nav.notice}<button type="button" onClick={nav.clearNotice}>Dismiss</button></p>}
       {!content ? <div className="workspace-empty"><span className="empty-mark"><Icon name="document"/></span><h2>{chat ? 'Opening your conversation…' : project ? 'A fresh place to work' : 'Welcome to Workspace'}</h2><p>{chat ? 'Your saved messages and documents will be here shortly.' : 'Create or select a conversation to begin.'}</p>{project && !chat && <button className="primary-button" onClick={() => nav.createChat(project)} disabled={nav.creating[project]}><Icon name="plus"/>New conversation</button>}</div> : <>
-        <ConversationView content={content} run={run} comparisons={comparisonDetails} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={models} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction} onOpenOutput={openComparisonOutput} onSelect={selectComparison} onDiscard={discardComparison} selectionBusy={selectionBusy} selectionBlocked={selectionBlocked}/>
-        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} blocked={pendingDecision} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && activeTab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
+        <ConversationView content={content} run={run} comparisons={comparisonDetails} active={active} busy={busy} controlBusy={controlBusy} runAction={runAction} onOpenDocument={() => showPanel('output')} onOpenAttachment={openAttachment} onOpenTurnOutput={openTurnOutput} models={comparisonModels} onComparisonStop={comparisonStop} onGeneratorAction={generatorAction} onJudgeRetry={judgeRetryAction} onOpenOutput={openComparisonOutput} onSelect={selectComparison} onDiscard={discardComparison} selectionBusy={selectionBusy} selectionBlocked={selectionBlocked}/>
+        <WorkspaceComposer query={query} onQuery={value => {setQuery(value);pending.current=null;}} onSubmit={submit} onAttach={() => attachFiles('chat')} disabled={!chat} blocked={outputLocked} blockedMessage={externalDecisionBlocked ? 'Discard the failed comparison before sending another message.' : ''} busy={busy} active={active} controlBusy={controlBusy} onStop={() => run?.comparison ? comparisonStop() : runAction('cancel')} preparation={preparation} onPanel={showPanel} onRemove={removeDocument} showPreparationError={!(panelOpen && activeTab !== 'output')} model={model} models={models} onModel={chooseModel} compare={compare} onCompare={chooseComparison} judgeModels={judgeModels} externalGenerators={externalGenerators} generatorA={generatorA} generatorB={generatorB} judges={judges} onGenerator={chooseGenerator} onJudges={toggleJudge}/>
       </>}
       <WorkspaceUploads ref={uploads} project={project} chat={chat} documents={preparation.documents} policy={preparation.policy} onError={setError} onUpload={uploadFiles}/>
     </main>
     {panelOpen && <PanelDivider side="right" value={layout.right} onResize={value => layout.resize('right',value)}/> }
-    <WorkspaceInspector key={panelKey} open={panelOpen} tabs={inspectorTabs} tab={activeTab} onTab={showPanel} onCloseTab={closeTab} onClose={closePanel} labels={comparisonLabels} comparisonOutputs={comparisonOutputs} models={models} editLocked={pendingDecision} content={content} markdown={markdown} editing={editing} editor={editor} setEditor={setEditor} busy={busy} active={active} onSave={save} onEdit={() => {if (pendingDecision) return; setEditor(markdown);setBaseVersion(content.document_version);setEditing(true);}} onDiscard={() => setEditing(false)} format={format} setFormat={setFormat} onDownload={download} preparation={preparation} onAttach={attachFiles} onFolder={() => uploads.current?.folder()} sources={source} onRead={(document,view) => readSource(`sources/${document.document_id}/content`,view)} onCloseSource={view => setSource(values => ({...values,[view]:null}))} onNextSource={value => readSource(`sources/${value.id}/content?start=${value.end}`, value.view)} onRetry={document => action(() => preparation.retry(document))} onRemove={removeDocument}/>
+    <WorkspaceInspector key={panelKey} open={panelOpen} tabs={inspectorTabs} tab={activeTab} onTab={showPanel} onCloseTab={closeTab} onClose={closePanel} labels={comparisonLabels} comparisonOutputs={comparisonOutputs} models={comparisonModels} editLocked={outputLocked} editLockMessage={externalDecisionBlocked ? 'Discard the failed comparison before editing Output.' : ''} content={content} markdown={markdown} editing={editing} editor={editor} setEditor={setEditor} busy={busy} active={active} onSave={save} onEdit={() => {if (outputLocked) return; setEditor(markdown);setBaseVersion(content.document_version);setEditing(true);}} onDiscard={() => setEditing(false)} format={format} setFormat={setFormat} onDownload={download} preparation={preparation} onAttach={attachFiles} onFolder={() => uploads.current?.folder()} sources={source} onRead={(document,view) => readSource(`sources/${document.document_id}/content`,view)} onCloseSource={view => setSource(values => ({...values,[view]:null}))} onNextSource={value => readSource(`sources/${value.id}/content?start=${value.end}`, value.view)} onRetry={document => action(() => preparation.retry(document))} onRemove={removeDocument}/>
     {snapshot && <Modal title={`Output at this prompt${snapshot.draft_version ? ` · v${snapshot.draft_version}` : ''}`} onClose={() => setSnapshot(null)}>
       <p className="field-help">Read-only snapshot saved when this prompt completed{snapshot.created_at ? ` · ${new Date(snapshot.created_at).toLocaleString()}` : ''}.</p>
       <div className="snapshot-output markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(snapshot.markdown || '')}}/>

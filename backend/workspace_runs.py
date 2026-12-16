@@ -104,7 +104,9 @@ def agent_generated_file(workflow_id, artifact_id, file_id):
     from backend.util.prepared_retrieval import authorized_artifacts
     row = service.owned(workflow_id, current_user.id)
     authorized_artifacts(json.loads(row.data_json)['document_snapshot'])
-    path, filename = downloadable_file(row, artifact_id, file_id)
+    from backend.workspace.external_generators import external_generated_file
+    resolved = external_generated_file(row, artifact_id, file_id)
+    path, filename = resolved if resolved is not None else downloadable_file(row, artifact_id, file_id)
     return send_file(path, as_attachment=True, download_name=filename, conditional=True)
 
 @bp.post('/<workflow_id>/cancel')

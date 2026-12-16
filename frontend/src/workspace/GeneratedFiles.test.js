@@ -4,6 +4,7 @@ import axios from 'axios';
 import {ensureHeaders} from '../auth/useSetHeaders';
 import GeneratedFiles from './GeneratedFiles';
 import ConversationView from './ConversationView';
+import {comparisonGeneratedFiles} from './comparisonOutput';
 
 jest.mock('axios');
 jest.mock('marked', () => jest.requireActual('../../node_modules/marked/lib/marked.umd.js'));
@@ -40,6 +41,22 @@ test('two same-name selections remain distinct files and use their individual sa
   expect(axios.get.mock.calls[0][0]).toContain('exec-first/files/first');
   fireEvent.click(buttons[1]);await waitFor(() => expect(click).toHaveBeenCalledTimes(2));
   expect(axios.get.mock.calls[1][0]).toContain('execution-final/files/recalculated-file');
+});
+
+test('downloads an external ChatGPT generated file using its saved artifact identity',async () => {
+  axios.get.mockResolvedValue({data:new Blob(['report'])});
+  const generator = {run_id: 'run-chatgpt', value: {
+    output_files: [],
+    generated_files: [{file_id: 'external-file-1', filename: 'report.md', file_size: 6, sha256: 'abc'}]
+  }};
+  const files = comparisonGeneratedFiles(generator);
+  expect(files).toEqual([{file_id: 'external-file-1', execution_id: 'external-file-1',
+    filename: 'report.md', file_size: 6, sha256: 'abc'}]);
+  render(<GeneratedFiles runId="run-chatgpt" files={files}/>);
+  fireEvent.click(screen.getByRole('button', {name: 'Download report.md', exact: true}));
+  await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+  expect(axios.get).toHaveBeenCalledWith(expect.stringContaining(
+    'runs/run-chatgpt/artifacts/external-file-1/files/external-file-1'), {responseType: 'blob'});
 });
 
 test('a failed download keeps the file available to retry and does not create an object URL',async () => {

@@ -257,6 +257,31 @@ def _fail_owned(generator_id, token, message, *, code=None):
     return True
 
 
+def external_generated_file(row, artifact_id, file_id):
+    """Resolve one saved external-file artifact selected by this run's result."""
+    from backend.util.agent_python import stored_file
+    if artifact_id != file_id or not isinstance(file_id, str):
+        return None
+    artifact = AgentArtifact.query.filter_by(id=file_id, run_id=row.id, kind='external_file').first()
+    if artifact is None:
+        return None
+    try:
+        result = json.loads(row.result_json or '{}')
+    except (TypeError, ValueError):
+        result = {}
+    selected = result.get('generated_files') if isinstance(result, dict) else None
+    if not isinstance(selected, list) or not any(
+            isinstance(item, dict) and item.get('file_id') == file_id for item in selected):
+        raise service.WorkflowNotFound('Generated file not found')
+    try:
+        metadata = json.loads(artifact.content_json or '{}')
+    except (TypeError, ValueError):
+        raise service.WorkflowNotFound('Generated file not found') from None
+    if not isinstance(metadata, dict) or not isinstance(metadata.get('filename'), str):
+        raise service.WorkflowNotFound('Generated file not found')
+    return stored_file(metadata), metadata['filename']
+
+
 def _turn_timeout_seconds(row):
     remaining = max(0.0, (row.deadline - service.now()).total_seconds())
     configured = float(current_app.config.get('CHATGPT_BROWSER_TIMEOUT_SECONDS', 600))

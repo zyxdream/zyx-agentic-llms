@@ -6,7 +6,7 @@ import ComparisonOutputView from './ComparisonOutputView';
 
 const defaultLabels = {'project-documents':'Project documents',output:'Output',attachments:'Attachments'};
 
-function InspectorView({open, tab, onClose, content, markdown, editing, editor, setEditor, busy, active, onSave, onEdit, onDiscard, format, setFormat, onDownload, preparation, onAttach, onFolder, source, onRead, onCloseSource, onNextSource, onRetry, onRemove, labels = defaultLabels, comparisonOutput, models, editLocked = false}) {
+function InspectorView({open, tab, onClose, content, markdown, editing, editor, setEditor, busy, active, onSave, onEdit, onDiscard, format, setFormat, onDownload, preparation, onAttach, onFolder, source, onRead, onCloseSource, onNextSource, onRetry, onRemove, labels = defaultLabels, comparisonOutput, models, editLocked = false, editLockMessage = ''}) {
   if (!open) return null;
   const project = tab === 'project-documents';
   const title = labels[tab] || tab;
@@ -25,7 +25,7 @@ function InspectorView({open, tab, onClose, content, markdown, editing, editor, 
     <div className="inspector-scroll">
       {tab === 'output' && content && <section aria-label="Output">
         <div className="document-heading"><h2>{content.document?.title || 'Output'}</h2></div>
-        {editLocked && <p className="field-help" role="status">Finish or discard the comparison decision before editing Output.</p>}
+        {editLocked && <p className="field-help" role="status">{editLockMessage || 'Finish or discard the comparison decision before editing Output.'}</p>}
         {editing ? <><label className="sr-only" htmlFor="document-markdown">Output Markdown</label><textarea id="document-markdown" className="document-editor" aria-label="Output Markdown" value={editor} disabled={busy || editLocked} onChange={event => setEditor(event.target.value)}/><div className="document-actions"><button className="primary-button" disabled={busy || active || editLocked} onClick={onSave}>Save output</button><button onClick={onDiscard}>Discard edits</button></div><p className="field-help">Changes stay here until you save them.</p></> : <><div className="document-preview markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(markdown)}}/>{!markdown && <p className="muted">Your output will appear here.</p>}<button disabled={busy || active || editLocked} onClick={onEdit}>Edit Markdown</button></>}
         <div className="export-controls"><label>Download format<select value={format} onChange={event => setFormat(event.target.value)}>{['docx','pdf','markdown','html'].map(value => <option key={value}>{value}</option>)}</select></label><button disabled={busy || !markdown || editing} onClick={onDownload}>Download output</button></div>
       </section>}

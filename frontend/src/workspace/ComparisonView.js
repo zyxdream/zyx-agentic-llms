@@ -1,8 +1,9 @@
 import React, {useEffect, useState} from 'react';
 import AgentProgress from './AgentProgress';
+import GeneratedFiles from './GeneratedFiles';
 import RequestUserInputPanel from './RequestUserInputPanel';
 import {renderDocumentMarkdown} from './documentMarkdown';
-import {modelLabel} from './comparisonOutput';
+import {comparisonGeneratedFiles, isExternalComparison, modelLabel} from './comparisonOutput';
 
 const STATUS = {
   pending: 'Queued',
@@ -11,8 +12,20 @@ const STATUS = {
   awaiting_user_confirmation: 'Waiting for an answer',
   completed: 'Complete',
   failed: 'Failed',
-  cancelled: 'Cancelled'
+  cancelled: 'Cancelled',
+  superseded: 'Superseded'
 };
+
+function omittedSummary(fallback, generators, models) {
+  return (fallback?.omitted || []).map(item => {
+    const generator = generators.find(value => value.run_id === item.generator_run_id);
+    const label = generator ? modelLabel(models, generator.model) : `Candidate ${item.label || ''}`.trim();
+    const parts = [];
+    if (item.output_omitted) parts.push(item.output_title ? `Output “${item.output_title}”` : 'Output');
+    if ((item.generated_files_omitted || []).length) parts.push(`files: ${item.generated_files_omitted.join(', ')}`);
+    return parts.length ? `${label} — ${parts.join('; ')}` : null;
+  }).filter(Boolean);
+}
 
 function judgeLabel(judge) {
   if (judge.model && typeof judge.model === 'object') return judge.model.label || judge.model.key || judge.run_id;
@@ -39,6 +52,7 @@ function callDetail(call) {
     parts.push(`${call.tokens.toLocaleString()} / ${call.budget.toLocaleString()} input tokens`);
   }
   if (call.reverse) parts.push('reversed order');
+  if (call.fallback) parts.push('final responses only');
   return parts.join(' · ');
 }
 
@@ -62,11 +76,14 @@ export default function ComparisonView({
   const completed = generators.filter(generator => generator.status === 'completed');
   const completedIds = completed.map(generator => generator.run_id).join(',');
   const firstCompleted = completed[0]?.run_id || '';
+  const externalComparison = isExternalComparison(run);
   const [choice, setChoice] = useState('');
   useEffect(() => {
     setChoice(run.selection?.generator_run_id || firstCompleted);
   }, [run.run_id, run.selection, completedIds, firstCompleted]);
   const selected = run.selection?.kind === 'adopted' ? run.selection.generator_run_id : '';
+  const externalNoSelection = externalComparison && completed.length === 2 && run.generators_completed
+    && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection;
   return <section className="comparison-view" aria-label="Model comparison">
     <div className="comparison-heading">
       <div><h3>Comparing models</h3><p className="comparison-overall">{STATUS[run.status] || run.status}</p></div>
@@ -87,7 +104,7 @@ export default function ComparisonView({
         </tbody></table>
       </div>))}
     </section>}
-    {!readOnly && run.generators_completed && completed.length === 2 && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection && <section className="comparison-decision" aria-label="Final Output choice">
+    {!readOnly && !externalComparison && run.generators_completed && completed.length === 2 && run.ready && ['completed', 'failed'].includes(run.status) && !run.selection && <section className="comparison-decision" aria-label="Final Output choice">
       <h4>Choose the final Output</h4>
       <p className="comparison-detail">This comparison is unfinished until you choose one result.</p>
       <div className="comparison-choices">{completed.map(generator => <label key={generator.run_id} className="comparison-choice">
@@ -98,14 +115,22 @@ export default function ComparisonView({
       {selectionBlocked && <p className="comparison-error" role="status">Finish or discard your Output edits before choosing the final Output.</p>}
       <div className="dialog-actions"><button type="button" className="primary-button" disabled={selectionBusy || selectionBlocked || !choice} onClick={() => onSelect?.(choice)}>Use this Output</button><button type="button" className="subtle-button" disabled={selectionBusy} onClick={() => onDiscard?.()}>Discard comparison</button></div>
     </section>}
+    {!readOnly && externalNoSelection && <section className="comparison-decision comparison-external-conflict" aria-label="Automatic Output adoption failed">
+      <h4>Automatic Output adoption failed</h4>
+      <p className="comparison-error" role="alert">{run.error || 'Result A could not be adopted automatically. Discard this comparison before sending another message.'}</p>
+      <div className="dialog-actions"><button type="button" className="subtle-button" disabled={selectionBusy} onClick={() => onDiscard?.()}>Discard comparison</button></div>
+    </section>}
     {run.selection?.kind === 'adopted' && <p className="comparison-final" role="status">Final Output: {modelLabel(models, completed.find(generator => generator.run_id === selected)?.model || selected)}</p>}
+    {run.selection?.kind === 'adopted' && run.selection.automatic && <p className="comparison-detail comparison-auto-adopted" role="status">Result A was adopted automatically. ChatGPT (Web) results remain advisory and are not added to Workspace history.</p>}
     {run.selection?.kind === 'discarded' && <p className="comparison-final" role="status">Comparison discarded. Output is unchanged.</p>}
-    <div className="comparison-generators">{generators.map(generator => <article className={`comparison-card${selected === generator.run_id ? ' comparison-selected' : ''}`} key={generator.run_id}>
+    <div className="comparison-generators">{generators.map(generator => {
+      const generatedFiles = comparisonGeneratedFiles(generator);
+      return <article className={`comparison-card${selected === generator.run_id ? ' comparison-selected' : ''}`} key={generator.run_id}>
       <header>
         <h4>{modelLabel(models, generator.model)}</h4>
         <span className={`comparison-status status-${generator.status}`}>{STATUS[generator.status] || generator.status}</span>
       </header>
-      {selected === generator.run_id && <p className="comparison-final" role="status">Final Output chosen</p>}
+      {selected === generator.run_id && <p className="comparison-final" role="status">{run.selection?.automatic ? 'Final Output adopted automatically' : 'Final Output chosen'}</p>}
       {!readOnly && generator.status === 'failed' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>Retry {modelLabel(models, generator.model)}</button>}
       {!readOnly && generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
       {generator.status === 'completed' && generator.value && <details className="comparison-result">
@@ -113,8 +138,10 @@ export default function ComparisonView({
         <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(generator.value.response || '')}}/>
       </details>}
       {generator.status === 'completed' && generator.value && <button type="button" className="subtle-button comparison-open-output" onClick={() => onOpenOutput?.(generator)}>{modelLabel(models, generator.model)} Output</button>}
+      {generator.status === 'completed' && generatedFiles.length > 0 && <div className="comparison-card-files"><GeneratedFiles runId={generator.run_id} files={generatedFiles} scope={`${run.run_id}:${generator.run_id}:card`}/></div>}
       <AgentProgress workflowId={generator.run_id}/>
-    </article>)}</div>
+    </article>;
+    })}</div>
     {judges.length > 0 && <div className="comparison-judges">
       <h4>Judges</h4>
       {judges.map(judge => {
@@ -124,6 +151,10 @@ export default function ComparisonView({
           {judge.rerun_of && <p className="comparison-detail">Judge rerun using the same saved generator results. The earlier verdict is preserved above.</p>}
           {judge.error && <p className="comparison-error" role="alert">{judge.error}</p>}
           {judge.partial && <p className="comparison-detail">Some judge calls did not complete.</p>}
+          {judge.fallback && <section className="comparison-fallback" role="status" aria-label="Judged final responses only">
+            <p><strong>Final responses only.</strong> {judge.fallback.message}</p>
+            {omittedSummary(judge.fallback, generators, models).length > 0 && <p className="comparison-detail">Omitted: {omittedSummary(judge.fallback, generators, models).join(' · ')}</p>}
+          </section>}
           {!!calls.length && <div className="comparison-calls" aria-label="Judge calls">
             <h5>Judge calls</h5>
             {calls.map((call, index) => {
@@ -142,7 +173,8 @@ export default function ComparisonView({
                   {verdict.result.explanation && <p>{verdict.result.explanation}</p>}
                   {!!(verdict.result.remaining_issues || []).length && <ul>{verdict.result.remaining_issues.map((issue, issueIndex) => <li key={issueIndex}>{issue}</li>)}</ul>}
                 </div>}
-                {call.error && <p className="comparison-error" role="alert">{call.error}{call.failure_type ? ` (${String(call.failure_type).replaceAll('_', ' ')})` : ''}</p>}
+                {call.error && call.state !== 'superseded' && <p className="comparison-error" role="alert">{call.error}{call.failure_type ? ` (${String(call.failure_type).replaceAll('_', ' ')})` : ''}</p>}
+                {call.error && call.state === 'superseded' && <p className="comparison-detail">{call.error}</p>}
               </section>;
             })}
           </div>}

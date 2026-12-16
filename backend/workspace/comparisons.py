@@ -589,6 +589,7 @@ def status(row):
     return {'run_id': row.id, 'comparison': True, 'status': row.status, 'phase': row.phase,
             'ready': row.status not in service.ACTIVE,
             'successful': row.status == 'completed',
+            'error': row.error_message,
             'selection': details(row).get('selection'),
             'generators_completed': all(g.status == 'completed' for g in generators(row)),
             'generators': [service.status(g) for g in generators(row)],
