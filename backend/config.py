@@ -39,6 +39,13 @@ def app_settings():
         url=make_url(database_url)
         if url.drivername != 'sqlite' or not url.database or not Path(url.database).is_absolute() or not Path(url.database).resolve().is_relative_to((ROOT/'instance').resolve()):
             raise ValueError('Local Workspace database must be a SQLite file inside this project instance directory')
+    instance_dir = (ROOT / 'instance').resolve()
+    storage_dir = instance_dir / 'workspace'
+    if not E2E_MODE and (storage_override := os.getenv('ZYX_WORKSPACE_STORAGE_DIR')):
+        storage_dir = Path(storage_override)
+        if not storage_dir.is_absolute() or instance_dir not in storage_dir.resolve().parents:
+            raise ValueError('Local Workspace storage must be inside this project instance directory')
+        storage_dir = storage_dir.resolve()
     secret = os.getenv('ZYX_FLASK_SECRET_KEY')
     from backend.ai import model_settings
     model_settings.load_model_settings()
@@ -53,10 +60,10 @@ def app_settings():
         'SOURCE_SEARCH_RESPONSE_TOKENS': int(os.getenv('SOURCE_SEARCH_RESPONSE_TOKENS', '8000')),
         'DOCUMENT_READING_INPUT_TOKENS': int(os.getenv('DOCUMENT_READING_INPUT_TOKENS', '128000')),
         'READING_NOTES_BRIEF_TOKENS': int(os.getenv('READING_NOTES_BRIEF_TOKENS', '8000')),
-        'WORKSPACE_STORAGE_DIR':str(ROOT/'instance/workspace'),
-        'DOCUMENT_PREPARATION_SOURCE_DIR':str(ROOT/'instance/workspace/sources'),
-        'AGENT_PYTHON_STORAGE_DIR':str(ROOT/'instance/workspace/python'),
-        'DOCUMENT_EXPORT_STORAGE_DIR':str(ROOT/'instance/workspace/exports'),
+        'WORKSPACE_STORAGE_DIR':str(storage_dir),
+        'DOCUMENT_PREPARATION_SOURCE_DIR':str(storage_dir / 'sources'),
+        'AGENT_PYTHON_STORAGE_DIR':str(storage_dir / 'python'),
+        'DOCUMENT_EXPORT_STORAGE_DIR':str(storage_dir / 'exports'),
         'CHATGPT_BROWSER_CDP_URL': os.getenv('CHATGPT_BROWSER_CDP_URL') or 'http://127.0.0.1:9333',
         'CHATGPT_CHROME_PROFILE_DIR': os.getenv('CHATGPT_CHROME_PROFILE_DIR')
             or str(ROOT/'instance/chatgpt_chrome_profile'),
@@ -66,7 +73,7 @@ def app_settings():
         'CHATGPT_BROWSER_LOCK_PATH': os.getenv('CHATGPT_BROWSER_LOCK_PATH')
             or str(ROOT/'instance/workspace/chatgpt-browser.lock'),
         'PROMPT_LAYOUT_BENCHMARK': os.environ.get('ZYX_PROMPT_LAYOUT_BENCHMARK') == '1',
-        'WORKSPACE_DOCUMENT_EXPORT_DIR':str(ROOT/'instance/workspace/exports'),
+        'WORKSPACE_DOCUMENT_EXPORT_DIR':str(storage_dir / 'exports'),
         'PUBLIC_APP_URL':app_url,'MAX_CONTENT_LENGTH':None,
         'CORS_ALLOWED_ORIGINS':[app_url,f'http://127.0.0.1:{frontend_port}'],
         'SESSION_COOKIE_NAME':'zyx_workspace_session', 'SESSION_COOKIE_HTTPONLY':True,

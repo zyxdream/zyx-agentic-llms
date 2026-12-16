@@ -124,12 +124,17 @@ def stop():
     print('Stopped only the recorded Workspace processes.')
 
 def status():
+    from sqlalchemy.engine import make_url
+
     state=read_state()
     print('Workspace frontend:',PUBLIC['appUrl'])
     print('Workspace backend:',PUBLIC['apiOrigin'])
     print('Workspace Redis: 127.0.0.1:'+str(PUBLIC['redisPort']))
     for name,record in state.items():print(name,'running' if alive(record) else 'stopped')
-    print('Database:',ROOT/'instance/zyx-agentic-llms.db')
+    env=environment()
+    database=make_url(env.get('ZYX_DATABASE_URL','sqlite:///'+str(ROOT/'instance/zyx-agentic-llms.db')))
+    print('Configured database:',database.database if database.drivername == 'sqlite' else 'invalid SQLite URL')
+    print('Configured storage:',env.get('ZYX_WORKSPACE_STORAGE_DIR',ROOT/'instance/workspace'))
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['start','stop','status'])

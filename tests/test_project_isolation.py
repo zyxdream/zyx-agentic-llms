@@ -7,6 +7,8 @@ from backend import config
 
 def test_legacy_environment_variables_are_not_used(monkeypatch):
     monkeypatch.setattr(config,'E2E_MODE',False)
+    for name in ('ZYX_REDIS_URL', 'ZYX_CELERY_QUEUE', 'ZYX_DATABASE_URL', 'ZYX_WORKSPACE_STORAGE_DIR'):
+        monkeypatch.delenv(name, raising=False)
     for name,value in {'REDIS_URL':'redis://localhost:6379/0','DATABASE_URL':'sqlite:////tmp/other-app.db',
         'WORKSPACE_DATABASE_URL':'sqlite:////tmp/old.db','CELERY_QUEUE':'celery','COGNITO_USERPOOL_ID':'old-pool',
         'COGNITO_APP_CLIENT_ID':'old-client','FLASK_SECRET_KEY':'legacy-secret'}.items():monkeypatch.setenv(name,value)
@@ -34,6 +36,19 @@ def test_normal_configuration_rejects_other_application_redis(monkeypatch):
 def test_normal_database_must_be_inside_the_project(monkeypatch):
     monkeypatch.setattr(config,'E2E_MODE',False);monkeypatch.setenv('ZYX_DATABASE_URL','sqlite:////tmp/shared-project.db')
     with pytest.raises(ValueError,match='inside this project'):config.app_settings()
+
+
+def test_configured_storage_isolates_sources_exports_and_python(monkeypatch):
+    monkeypatch.setattr(config, 'E2E_MODE', False)
+    storage = config.ROOT / 'instance/workspace-primary'
+    monkeypatch.setenv('ZYX_WORKSPACE_STORAGE_DIR', str(storage))
+    settings = config.app_settings()
+    assert settings['DOCUMENT_PREPARATION_SOURCE_DIR'] == str(storage / 'sources')
+    assert settings['AGENT_PYTHON_STORAGE_DIR'] == str(storage / 'python')
+    assert settings['WORKSPACE_DOCUMENT_EXPORT_DIR'] == settings['DOCUMENT_EXPORT_STORAGE_DIR'] == str(storage / 'exports')
+    monkeypatch.setenv('ZYX_WORKSPACE_STORAGE_DIR', '/tmp/another-workspace')
+    with pytest.raises(ValueError, match='inside this project'):
+        config.app_settings()
 
 
 def test_launcher_discards_inherited_project_configuration(monkeypatch,tmp_path):

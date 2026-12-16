@@ -128,6 +128,7 @@ Put the generated value in `ZYX_FLASK_SECRET_KEY`. Fill the rest:
 | `WORKSPACE_LIVE_PROGRESS_CHARS` | Maximum stored live snapshot length; default `2000`. |
 | `FREE_LAW_API_TOKEN` | Optional CourtListener token; anonymous access is rate-limited. |
 | `ZYX_DATABASE_URL` | Optional absolute SQLite URL inside this project's `instance/`. |
+| `ZYX_WORKSPACE_STORAGE_DIR` | Optional absolute storage directory under `instance/`. Use a different directory for each independent database that stores uploads or generated files. |
 | `ZYX_AWS_REGION` | Optional, for cloud OCR. |
 | `AGENT_PYTHON_IMAGE` | Optional image override; defaults to the tag below. |
 
@@ -263,6 +264,28 @@ rm -f instance/redis/*
 
 A fresh database receives the migration baseline and no account. Never delete or
 upgrade a database belonging to another checkout.
+
+To preserve the local owner's history from the `0005_project_contexts`
+baseline, use the one-time transfer command with a new database and storage
+directory. It opens the original database read-only and builds the destination
+on the fresh `0006_external_agent_sessions` baseline.
+
+```sh
+.venv/bin/python -m scripts.transfer_workspace_history --dry-run \
+  --backup-root instance/evaluation-inputs --backup-root artifacts
+```
+
+Use the same backup directories for the transfer. Stop the owned Workspace
+services when no work is active, then remove `--dry-run`. Review the JSON report
+for file availability before switching `ZYX_DATABASE_URL` and
+`ZYX_WORKSPACE_STORAGE_DIR` in the ignored root `.env`. For the default
+transfer destinations, point them to the absolute paths for
+`instance/workspace-primary.db` and `instance/workspace-primary`. Use an
+unused logical database on the owned Redis instance and a separate
+`zyx-agentic-llms.dev` queue namespace. Rotate the signing key for the new
+database so the browser requires a fresh login. Keep the previous private
+configuration for rollback. Start Workspace and sign in with the existing local
+owner credentials.
 
 ## 9. Start, stop and first account
 
