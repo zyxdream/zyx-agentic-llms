@@ -97,12 +97,22 @@ array of exactly two distinct catalog keys (`openai-sol`, `deepseek-flash`,
 those three keys; omission retains generator-only execution. SubQ Snap is removed
 from new judge choices and new Snap selections are rejected. Its transport remains
 available only for already-saved requests and retries.
-`GET /api/workspace/models` includes a separate `judge_models` list without Snap.
+`GET /api/workspace/models` includes a separate `judge_models` list without Snap
+and an `external_generators` list containing `chatgpt-web` (`ChatGPT (Web)`).
 Supply a `run_id` for replay-safe
 submission. Reusing that ID with a changed generator/judge list, prompt, document
 selection or target is rejected.
 Only the server may create `_comparison` fields; ordinary run submission strips
 private input fields and cannot resubmit a comparison or generator ID.
+`chatgpt-web` is selectable only as Result B alongside one internal model as
+Result A. Its worker stages only not-yet-uploaded accepted files, runs the
+dedicated Chrome driver in parallel with the internal agent, verifies and stores
+downloaded deliverables as app-owned artifacts, and updates a conversation-scoped
+`external_agent_sessions` row (provider, URL, uploaded file IDs; no cookies).
+When an external comparison completes both generators, Generator A is adopted
+automatically under the same publication locks, recording
+`selection.automatic=true` and leaving the ChatGPT result advisory only; normal
+LLM-vs-LLM comparisons continue to require explicit selection or discard.
 
 One saved SQL run owns the conversation's active request. Two additional runs
 hold their own settings, steps, leases, reading notes, drafts and files. The

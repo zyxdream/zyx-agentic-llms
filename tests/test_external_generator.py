@@ -1,0 +1,337 @@
+"""Parallel internal-agent and ChatGPT (Web) comparison lifecycle tests."""
+import hashlib
+import json
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from backend.database import db
+from backend.models import (AgentArtifact, AgentStep, ConversationTurn, ExternalAgentSession,
+                            WorkspaceRun)
+from backend.workspace import (chatgpt_browser, comparisons, external_generators, external_inputs,
+                               state as workspace_state)
+from tests.test_comparison_generators import finish, give_draft
+from tests.test_workspace_api import client, new_chat
+
+
+@pytest.fixture
+def external_comparison(client, monkeypatch):
+    for name in ('OPENAI_API_KEY', 'DEEPSEEK_API_KEY', 'ZYX_SUBQ_KEY'):
+        monkeypatch.setenv(name, 'offline-placeholder')
+    monkeypatch.setattr(comparisons.start, 'apply_async', lambda **kwargs: None)
+    monkeypatch.setattr(external_generators.advance, 'apply_async', lambda **kwargs: None)
+    monkeypatch.setattr(workspace_state, '_enqueue_brief_update', lambda *a, **k: None)
+    chat = new_chat(client)
+    data = {'query': 'Write a comparison memo.', 'generator_models': ['openai-sol', 'chatgpt-web'],
+            'run_id': 'wf_chatgpt_cmp'}
+    url = '/api/workspace/conversations/' + chat['id']
+    response = client.post(url + '/comparisons', json=data)
+    assert response.status_code == 202, response.json
+    row = db.session.get(WorkspaceRun, response.json['run_id'])
+    return SimpleNamespace(client=client, row=row, chat=chat, url=url, data=data)
+
+
+def start(c):
+    c.row = db.session.get(WorkspaceRun, c.row.id)
+    comparisons.start.push_request(id=c.row.expected_task_id)
+    try:
+        outcome = comparisons.start.run(c.row.id)
+    finally:
+        comparisons.start.pop_request()
+    db.session.expire_all()
+    assert outcome == {'started': True}, outcome
+    c.row = db.session.get(WorkspaceRun, c.row.id)
+    return comparisons.generators(c.row)
+
+
+def advance_external(generator):
+    db.session.expire_all()
+    generator = db.session.get(WorkspaceRun, generator.id)
+    external_generators.advance.push_request(id=generator.expected_task_id)
+    try:
+        outcome = external_generators.advance.run(generator.id)
+    finally:
+        external_generators.advance.pop_request()
+    db.session.expire_all()
+    return outcome
+
+
+def fake_turn(monkeypatch, *, response='ChatGPT answer', draft=None,
+              files=(), url='https://chatgpt.com/c/gpt-conversation', error=None,
+              calls=None, on_turn=None):
+    def run_turn(**kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        if on_turn is not None:
+            on_turn(**kwargs)
+        if error is not None:
+            raise error
+        download_dir = Path(kwargs['download_dir'])
+        download_dir.mkdir(parents=True, exist_ok=True)
+        generated = []
+        for filename, content in files:
+            path = download_dir / filename
+            path.write_bytes(content)
+            generated.append({
+                'filename': filename, 'path': str(path), 'file_size': len(content),
+                'sha256': hashlib.sha256(content).hexdigest(),
+                'source_format': 'markdown' if filename.endswith('.md') else 'text',
+                'text': content.decode('utf-8'), 'extraction': {'status': 'ready', 'gaps': []},
+            })
+        return chatgpt_browser.TurnResult(
+            response=response, output_draft=draft, generated_files=generated,
+            chatgpt_conversation_url=url)
+    monkeypatch.setattr(chatgpt_browser, 'run_turn', run_turn)
+
+
+def test_external_selection_catalog_parallel_start_and_status(client, external_comparison):
+    models = client.get('/api/workspace/models').json
+    assert models['external_generators'] == [{
+        'key': 'chatgpt-web', 'label': 'ChatGPT (Web)', 'provider': 'chatgpt-web',
+        'model': 'chatgpt-web', 'effort': None, 'available': True}]
+    c = external_comparison
+    details = comparisons.details(c.row)
+    assert details['models'] == ['openai-sol', 'chatgpt-web']
+    assert details['external_generator'] == 'chatgpt-web'
+    a, b = start(c)
+    assert a.status == b.status == 'running'
+    assert a.phase == 'agent' and b.phase == 'external'
+    assert a.payload_json and b.payload_json is None
+    assert json.loads(a.data_json)['model_settings']['roles']['controller']['model'] == 'gpt-6.1-sol'
+    assert 'model_settings' not in json.loads(b.data_json)
+    assert json.loads(b.data_json)['model_selection']['label'] == 'ChatGPT (Web)'
+    assert external_generators.is_external_generator(b) and not external_generators.is_external_generator(a)
+    view = comparisons.status(c.row)
+    external = view['generators'][1]
+    assert external['model']['key'] == 'chatgpt-web' and external['status'] == 'running'
+    assert external['ready'] is False and external['value'] is None
+    assert 'ChatGPT (Web)' in external['info']['status'] or external['info']['agent']['steps'] == []
+
+
+@pytest.mark.parametrize('models', [
+    ['chatgpt-web', 'openai-sol'], ['chatgpt-web', 'chatgpt-web'],
+    ['openai-sol', 'chatgpt-web', 'deepseek-flash'],
+])
+def test_external_generator_must_be_result_b(external_comparison, models):
+    c = external_comparison
+    before = WorkspaceRun.query.count()
+    response = c.client.post(c.url + '/comparisons', json={
+        **c.data, 'run_id': 'wf_bad_external', 'generator_models': models})
+    assert response.status_code == 400
+    assert WorkspaceRun.query.count() == before
+
+
+def test_auto_adoption_publishes_a_and_preserves_chatgpt_result_and_turn_two(
+        external_comparison, monkeypatch, tmp_path):
+    c = external_comparison
+    c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
+    a, b = start(c)
+    finish(a, monkeypatch, 'A answer')
+    give_draft(a, '# A chosen draft')
+    draft = {'format_version': 2, 'source_format': 'markdown', 'title': 'ChatGPT draft',
+             'markdown': '# ChatGPT draft'}
+    calls = []
+    fake_turn(monkeypatch, response='ChatGPT answer', draft=draft,
+              files=[('report.md', b'# Report\n\nBody.')], calls=calls)
+    stage_calls = []
+    @contextmanager
+    def stage(row, *, already_uploaded_file_ids=(), root_dir=None):
+        stage_calls.append(list(already_uploaded_file_ids))
+        yield {'query': json.loads(row.data_json)['query'], 'files': [{
+            'file_id': 'doc-1', 'filename': 'Contract.pdf', 'staged_path': '/staged/Contract.pdf',
+            'file_size': 4, 'source_hash': 'a' * 64, 'prepared_artifact_id': 'prep-1'}],
+            'staging_dir': str(root_dir)}
+    monkeypatch.setattr(external_inputs, 'stage_turn_inputs', stage)
+    before = c.client.get(c.url).json
+    assert advance_external(b) == {'completed': True}
+    row = db.session.get(WorkspaceRun, c.row.id)
+    assert row.status == 'completed' and row.active_chat_thread_id is None
+    selection = comparisons.details(row)['selection']
+    assert selection['kind'] == 'adopted' and selection['generator_run_id'] == a.id
+    assert selection['automatic'] is True
+    assert selection['draft_version'] == before['document_version'] + 1
+    view = c.client.get(c.url).json
+    assert view['pending_comparison_id'] is None
+    assert view['document']['markdown'] == '# A chosen draft'
+    assert len(view['history']) == 1
+    assert view['history'][0]['response'] == 'A answer'
+    meta = view['history'][0]['metadata']
+    assert meta['auto_adopted'] is True and meta['adopted_generator_run_id'] == a.id
+    assert meta['adopted_comparison_id'] == row.id
+    b_result = json.loads(db.session.get(WorkspaceRun, b.id).result_json)
+    assert b_result['response'] == 'ChatGPT answer' and b_result['text'] == draft
+    assert b_result['chatgpt_conversation_url'] == 'https://chatgpt.com/c/gpt-conversation'
+    assert stage_calls == [[]]
+    assert calls[0]['conversation_url'] is None
+    session = ExternalAgentSession.query.filter_by(chat_thread_id=c.row.chat_thread_id).one()
+    assert session.conversation_url == 'https://chatgpt.com/c/gpt-conversation'
+    assert json.loads(session.uploaded_file_ids_json) == ['doc-1']
+    assert (tmp_path / 'storage' / 'chatgpt' / b.id).exists()
+    assert b_result['generated_files'][0]['filename'] == 'report.md'
+    artifact = db.session.get(AgentArtifact, b_result['generated_files'][0]['file_id'])
+    assert artifact.kind == 'external_file'
+    stored_key = json.loads(artifact.content_json)['storage_key']
+    assert (tmp_path / 'storage' / stored_key).read_bytes() == b'# Report\n\nBody.'
+    # Re-selecting A is idempotent; selecting the advisory ChatGPT result is not allowed.
+    again = c.client.post(f'/api/workspace/comparisons/{row.id}/select', json={'generator_run_id': a.id})
+    assert again.status_code == 200
+    assert c.client.post(f'/api/workspace/comparisons/{row.id}/select',
+                         json={'generator_run_id': b.id}).status_code == 409
+    assert len(c.client.get(c.url).json['history']) == 1
+
+
+def test_auto_adoption_works_when_chatgpt_completes_first_and_persists_cumulative_files(
+        external_comparison, monkeypatch, tmp_path):
+    c = external_comparison
+    c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
+    a, b = start(c)
+    fake_turn(monkeypatch, response='ChatGPT first', url='https://chatgpt.com/c/first')
+    @contextmanager
+    def stage1(row, *, already_uploaded_file_ids=(), root_dir=None):
+        yield {'query': json.loads(row.data_json)['query'], 'files': [{
+            'file_id': 'f1', 'filename': 'one.txt', 'staged_path': '/staged/one.txt',
+            'file_size': 3, 'source_hash': 'b' * 64, 'prepared_artifact_id': 'p1'}],
+            'staging_dir': str(root_dir)}
+    monkeypatch.setattr(external_inputs, 'stage_turn_inputs', stage1)
+    assert advance_external(b) == {'completed': True}
+    row = db.session.get(WorkspaceRun, c.row.id)
+    assert row.status == 'running' and comparisons.details(row).get('selection') is None
+    assert ConversationTurn.query.count() == 0
+    finish(a, monkeypatch, 'A after B')
+    row = db.session.get(WorkspaceRun, c.row.id)
+    assert row.status == 'completed' and row.active_chat_thread_id is None
+    view = c.client.get(c.url).json
+    assert len(view['history']) == 1 and view['history'][0]['response'] == 'A after B'
+    assert comparisons.details(row)['selection']['generator_run_id'] == a.id
+    assert comparisons.details(row)['selection']['automatic'] is True
+
+    # Turn 2: A continues from the auto-adopted Workspace Output; B resumes its saved ChatGPT thread.
+    data2 = {**c.data, 'run_id': 'wf_chatgpt_cmp_2', 'query': 'Tighten section two.'}
+    response = c.client.post(c.url + '/comparisons', json=data2)
+    assert response.status_code == 202, response.json
+    second = db.session.get(WorkspaceRun, response.json['run_id'])
+    c.row = second
+    a2, b2 = start(c)
+    turn_calls = []
+    fake_turn(monkeypatch, response='ChatGPT second', url='https://chatgpt.com/c/first', calls=turn_calls)
+    stage2_calls = []
+    @contextmanager
+    def stage2(row, *, already_uploaded_file_ids=(), root_dir=None):
+        stage2_calls.append(list(already_uploaded_file_ids))
+        yield {'query': json.loads(row.data_json)['query'], 'files': [{
+            'file_id': 'f2', 'filename': 'two.txt', 'staged_path': '/staged/two.txt',
+            'file_size': 3, 'source_hash': 'c' * 64, 'prepared_artifact_id': 'p2'}],
+            'staging_dir': str(root_dir)}
+    monkeypatch.setattr(external_inputs, 'stage_turn_inputs', stage2)
+    finish(a2, monkeypatch, 'A second')
+    assert advance_external(b2) == {'completed': True}
+    assert stage2_calls == [['f1']]
+    assert turn_calls[0]['conversation_url'] == 'https://chatgpt.com/c/first'
+    assert turn_calls[0]['prompt'] == 'Tighten section two.'
+    assert [item['file_id'] for item in turn_calls[0]['files']] == ['f2']
+    session = ExternalAgentSession.query.filter_by(chat_thread_id=second.chat_thread_id).one()
+    assert json.loads(session.uploaded_file_ids_json) == ['f1', 'f2']
+    db.session.expire_all()
+    assert db.session.get(WorkspaceRun, second.id).status == 'completed'
+    assert [turn.assistant_text for turn in ConversationTurn.query.filter_by(
+        chat_thread_id=second.chat_thread_id).order_by(ConversationTurn.position).all()] == [
+        'A after B', 'A second']
+
+
+def test_external_failure_retry_and_only_failed_generator_stops(external_comparison, monkeypatch):
+    c = external_comparison
+    a, b = start(c)
+    finish(a, monkeypatch, 'A preserved')
+    fake_turn(monkeypatch, error=chatgpt_browser.ChatGPTBrowserError(
+        'login_required', 'Sign in to ChatGPT in the dedicated Chrome window, then retry.'))
+    assert advance_external(b) == {'failed': True}
+    row = db.session.get(WorkspaceRun, c.row.id)
+    failed = db.session.get(WorkspaceRun, b.id)
+    assert row.status == 'failed' and row.active_chat_thread_id is None
+    assert failed.status == 'failed' and json.loads(failed.result_json)['error_code'] == 'login_required'
+    assert 'Sign in to ChatGPT' in failed.error_message
+    assert json.loads(db.session.get(WorkspaceRun, a.id).result_json)['response'] == 'A preserved'
+    assert comparisons.status(row)['selection'] is None
+    assert comparisons.details(row).get('selection') is None
+    assert ConversationTurn.query.count() == 0
+    assert ExternalAgentSession.query.count() == 0
+
+    retried = c.client.post(f'/api/workspace/comparisons/{row.id}/generators/{b.id}/retry')
+    assert retried.status_code == 200, retried.json
+    db.session.expire_all()
+    failed = db.session.get(WorkspaceRun, b.id)
+    assert failed.status == 'running' and failed.phase == 'external'
+    assert AgentStep.query.filter_by(run_id=b.id, name='chatgpt_web_turn').one().state == 'queued'
+    old_task = failed.expected_task_id
+    fake_turn(monkeypatch, response='ChatGPT retried', url='https://chatgpt.com/c/retried')
+    assert advance_external(failed) == {'completed': True}
+    db.session.expire_all()
+    row = db.session.get(WorkspaceRun, c.row.id)
+    assert row.status == 'completed'
+    assert comparisons.details(row)['selection']['generator_run_id'] == a.id
+    assert comparisons.details(row)['selection']['automatic'] is True
+    assert old_task and old_task != db.session.get(WorkspaceRun, b.id).expected_task_id
+
+
+def test_cancellation_during_browser_turn_fences_late_result_and_cleans_files(
+        external_comparison, monkeypatch, tmp_path):
+    c = external_comparison
+    c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
+    a, b = start(c)
+    def cancel_turn(**kwargs):
+        comparisons.stop(db.session.get(WorkspaceRun, c.row.id), 'Cancelled', cancelled=True)
+    fake_turn(monkeypatch, response='Late ChatGPT result', files=[('late.md', b'# Late')],
+              on_turn=cancel_turn)
+    assert advance_external(b) == {'stopped': True}
+    db.session.expire_all()
+    assert db.session.get(WorkspaceRun, c.row.id).status == 'cancelled'
+    assert db.session.get(WorkspaceRun, b.id).status == 'cancelled'
+    assert db.session.get(WorkspaceRun, b.id).result_json is None
+    assert ExternalAgentSession.query.count() == 0
+    assert ConversationTurn.query.count() == 0
+    assert not list((tmp_path / 'storage').rglob('late.md'))
+    assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 0
+
+
+def test_auto_adoption_output_conflict_does_not_publish_and_requires_decision(
+        external_comparison, monkeypatch, tmp_path):
+    c = external_comparison
+    c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
+    a, b = start(c)
+    finish(a, monkeypatch, 'A answer')
+    give_draft(a, '# A draft')
+    before = c.client.get(c.url).json
+    changed = c.client.patch('/api/workspace/documents/' + before['document_id'], json={
+        'draft': {**before['document'], 'markdown': '# Edited while running'},
+        'expected_version': before['document_version']})
+    assert changed.status_code == 200
+    fake_turn(monkeypatch, response='ChatGPT answer')
+    assert advance_external(b) == {'completed': True}
+    db.session.expire_all()
+    row = db.session.get(WorkspaceRun, c.row.id)
+    assert row.status == 'failed'
+    assert comparisons.details(row).get('selection') is None
+    assert 'Output changed' in row.error_message
+    result = json.loads(row.result_json)
+    assert result['auto_adoption_error']['code'] == 'comparison_output_changed'
+    view = c.client.get(c.url).json
+    assert view['document']['markdown'] == '# Edited while running'
+    assert view['history'] == []
+    assert view['pending_comparison_id'] == row.id
+
+
+def test_cancel_before_external_worker_claim_returns_stale(external_comparison, monkeypatch):
+    c = external_comparison
+    a, b = start(c)
+    task_id = b.expected_task_id
+    assert c.client.post(f'/api/workspace/comparisons/{c.row.id}/cancel').json['status'] == 'cancelled'
+    db.session.expire_all()
+    external_generators.advance.push_request(id=task_id)
+    try:
+        assert external_generators.advance.run(b.id) == {'stale': True}
+    finally:
+        external_generators.advance.pop_request()
+    assert ExternalAgentSession.query.count() == 0
+    assert AgentArtifact.query.filter_by(run_id=b.id).count() == 0

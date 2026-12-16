@@ -377,6 +377,20 @@ class AgentArtifact(db.Model):
     created_at = db.Column(db.DateTime, nullable=False)
 
 
+class ExternalAgentSession(db.Model):
+    """Conversation-scoped web-agent thread reference; never stores browser cookies."""
+    __tablename__ = 'external_agent_sessions'
+    __table_args__ = (db.UniqueConstraint('chat_thread_id', 'provider', name='uq_external_agent_session'),)
+    id = db.Column(db.Integer, primary_key=True)
+    chat_thread_id = db.Column(db.Integer, db.ForeignKey('chat_threads.id', ondelete='CASCADE'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    provider = db.Column(db.String(40), nullable=False)
+    conversation_url = db.Column(db.String(2000), nullable=True)
+    uploaded_file_ids_json = db.Column(Text().with_variant(LONGTEXT(), 'mysql'), nullable=False, default='[]')
+    created_at = db.Column(db.DateTime(timezone=True), default=func.now())
+    updated_at = db.Column(db.DateTime(timezone=True), default=func.now(), onupdate=func.now())
+
+
 class LocalAuthBootstrap(db.Model):
     """Atomic first-account creation; the singleton prevents concurrent setup races."""
     __tablename__='local_auth_bootstrap'

@@ -34,6 +34,15 @@ def is_judge(row):
     return details(row).get('kind') == 'judge'
 
 
+def is_external_generator(row):
+    from backend.workspace.external_generators import is_external_generator as _is_external
+    return _is_external(row)
+
+
+def has_external_generator(row):
+    return bool(details(row).get('external_generator') or details(row).get('external_generators'))
+
+
 def comparison_for(row):
     value = details(row)
     return db.session.get(WorkspaceRun, value.get('comparison_id')) if value.get('kind') in ('generator', 'judge') else row
@@ -97,17 +106,20 @@ def generators_completed(row):
     return len(runs) == 2 and all(run is not None and run.status == 'completed' for run in runs)
 
 
-def select(row, generator_id, user_id):
-    """Adopt one completed generator result as the conversation's final Output."""
+def _adopt_generator(row, generator_id, user_id=None, *, automatic=False, allow_running=False):
+    """Stage adoption of one completed generator result under held locks.
+
+    The caller owns the transaction and commits after this helper returns.
+    """
     from backend.util import workspace_store
     from backend.models import AgentArtifact
 
     def conflict(message, **kwargs):
         raise DecisionConflict(message, **kwargs)
 
-    lock_comparison(row)
+    service.lock_publication_chat(row.chat_thread_id)
     row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
-    if row.user_id != user_id:
+    if user_id is not None and row.user_id != user_id:
         raise service.WorkflowNotFound('Comparison not found')
     value = details(row)
     generator_id = str(generator_id or '')
@@ -116,17 +128,21 @@ def select(row, generator_id, user_id):
         if chosen.get('kind') == 'adopted' and chosen.get('generator_run_id') == generator_id:
             return row
         conflict('This comparison already has a final decision.')
-    if row.status not in ('completed', 'failed'):
+    if not allow_running and row.status not in ('completed', 'failed'):
         conflict('Wait for the comparison and judges to finish.')
     if not generators_completed(row):
         conflict('Both models must finish before you choose a final Output.')
     if generator_id not in value.get('run_ids', []):
         conflict('Choose one of this comparison’s models.')
     generator = db.session.get(WorkspaceRun, generator_id)
-    if (generator is None or generator.user_id != user_id
-            or generator.chat_thread_id != row.chat_thread_id or generator.status != 'completed'):
+    if (generator is None or generator.chat_thread_id != row.chat_thread_id
+            or generator.status != 'completed'
+            or (user_id is not None and generator.user_id != user_id)):
         conflict('The selected model result is not available.')
-    if WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first() is not None:
+    if is_external_generator(generator):
+        conflict('ChatGPT (Web) results are advisory and cannot be adopted as Workspace Output.',
+                 code='external_result_not_adoptable')
+    if not automatic and WorkspaceRun.query.filter_by(active_chat_thread_id=row.chat_thread_id).first() is not None:
         conflict('Wait for the active request to finish.')
     result = json.loads(generator.result_json or '{}')
     response = result.get('response')
@@ -147,15 +163,6 @@ def select(row, generator_id, user_id):
             conflict('The selected model draft is empty.')
     else:
         draft = None
-
-    service.lock_publication_chat(row.chat_thread_id)
-    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
-    value = details(row)
-    chosen = value.get('selection')
-    if chosen:
-        if chosen.get('kind') == 'adopted' and chosen.get('generator_run_id') == generator_id:
-            return row
-        conflict('This comparison already has a final decision.')
     try:
         document = service.validate_document_target(row)
     except service.WorkflowStopped as exc:
@@ -170,6 +177,8 @@ def select(row, generator_id, user_id):
             'candidate_id': candidate_id, 'output_files': result.get('output_files', []),
             'comparison_models': value.get('models', []),
             'document_scope': json.loads(generator.data_json).get('document_snapshot')}
+    if automatic:
+        meta['auto_adopted'] = True
     draft_version = document.draft_version
     if candidate_id:
         state = workspace_store.load(row.chat_thread_id)
@@ -184,11 +193,24 @@ def select(row, generator_id, user_id):
         meta['draft_version'] = draft_version
     turn = workspace_store.append_turn(row.chat_thread_id, query, response, meta=meta, workflow_id=row.id)
     data = json.loads(row.data_json)
-    data['_comparison']['selection'] = {
+    selection = {
         'kind': 'adopted', 'generator_run_id': generator.id,
         'selected_at': service.now().isoformat(), 'draft_version': draft_version,
         'turn_id': turn.id, 'output_run_id': generator.id}
+    if automatic:
+        selection['automatic'] = True
+    data['_comparison']['selection'] = selection
     row.data_json = service.encode(data)
+    return row
+
+
+def select(row, generator_id, user_id):
+    """Adopt one completed generator result as the conversation's final Output."""
+    lock_comparison(row)
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.user_id != user_id:
+        raise service.WorkflowNotFound('Comparison not found')
+    row = _adopt_generator(row, generator_id, user_id, automatic=False)
     db.session.commit()
     return row
 
@@ -313,8 +335,15 @@ def submit(user_id, incoming):
     if (not isinstance(selected, list) or len(selected) != 2
             or any(not isinstance(key, str) for key in selected) or len(set(selected)) != 2):
         raise ValueError('Choose exactly two distinct generator models.')
-    for key in selected:
-        model_catalog.entry(key)
+    from backend.workspace import external_generators
+    external_selected = external_generators.CHATGPT_WEB_KEY in selected
+    if external_selected:
+        if selected[1] != external_generators.CHATGPT_WEB_KEY:
+            raise ValueError('Choose one of our models as Result A and ChatGPT (Web) as Result B.')
+        model_catalog.entry(selected[0])
+    else:
+        for key in selected:
+            model_catalog.entry(key)
     data['model_selection'] = selected[0]
     data.pop('model_settings', None)  # Caller cannot override the saved helper roles.
     existing = db.session.get(WorkspaceRun, data.get('run_id')) if data.get('run_id') else None
@@ -337,7 +366,9 @@ def submit(user_id, incoming):
                 raise ValueError('The submitted comparison targets another Output document.')
         return existing
     judge_selection = comparison_judge.selections(judge_keys)
-    settings = [model_settings.selected_model_settings(key) for key in selected]
+    settings = [model_settings.selected_model_settings(selected[0])]
+    if not external_selected:
+        settings.append(model_settings.selected_model_settings(selected[1]))
     comparison = service.submit(user_id, data, commit=False)
     db.session.flush()
     accepted = json.loads(comparison.data_json)
@@ -360,9 +391,13 @@ def submit(user_id, incoming):
                 'authority': catalogue(comparison), 'generated': agent_catalogue.generated_files(comparison),
                 'date': datetime.now(timezone.utc).date().isoformat()}
     run_ids = ['wf_' + uuid.uuid4().hex for _ in selected]
+    external_links = {run_ids[1]: external_generators.CHATGPT_WEB_KEY} if external_selected else {}
     accepted['_comparison'] = {'kind': 'comparison', 'models': selected, 'run_ids': run_ids,
                                'prior_run_ids': prior_ids, 'judges': judge_selection,
                                'judge_input_version': 3}
+    if external_selected:
+        accepted['_comparison']['external_generator'] = external_generators.CHATGPT_WEB_KEY
+        accepted['_comparison']['external_generators'] = external_links
     accepted['_comparison_start'] = starting
     comparison.data_json = service.encode(accepted)
     if judge_selection:
@@ -370,13 +405,23 @@ def submit(user_id, incoming):
         accepted['_comparison_uploads'] = comparison_judge_input.capture_uploads(comparison)
         comparison.data_json = service.encode(accepted)
     comparison.phase = 'preparing'
-    for uid, (table, selection) in zip(run_ids, settings):
+    for index, uid in enumerate(run_ids):
         generator_data = copy.deepcopy(accepted)
-        generator_data.update(run_id=uid, model_settings=table, model_selection=selection)
+        generator_data['run_id'] = uid
+        if external_selected and index == 1:
+            generator_data.pop('model_settings', None)
+            generator_data['model_selection'] = external_generators.model_snapshot()
+            generator_link = {'kind': 'generator', 'comparison_id': comparison.id,
+                              'prior_run_ids': prior_ids, 'judge_input_version': 3,
+                              'generator_kind': external_generators.CHATGPT_WEB_KEY}
+        else:
+            table, selection = settings[index]
+            generator_data.update(model_settings=table, model_selection=selection)
+            generator_link = {'kind': 'generator', 'comparison_id': comparison.id,
+                              'prior_run_ids': prior_ids, 'judge_input_version': 3}
         generator_data.pop('_comparison_start')
         generator_data.pop('_comparison_uploads', None)
-        generator_data['_comparison'] = {'kind': 'generator', 'comparison_id': comparison.id,
-                                         'prior_run_ids': prior_ids, 'judge_input_version': 3}
+        generator_data['_comparison'] = generator_link
         db.session.add(WorkspaceRun(id=uid, user_id=user_id, chat_thread_id=comparison.chat_thread_id,
             active_chat_thread_id=None, draft_document_id=comparison.draft_document_id,
             base_draft_version=comparison.base_draft_version, draft_hash=comparison.draft_hash,
@@ -438,12 +483,16 @@ def start(self, comparison_id):
             payload = json.loads(row.payload_json)
             accepted = json.loads(row.data_json)
             for generator in generators(row):
-                generator.payload_json = service.encode(copy.deepcopy(payload))
-                data = json.loads(generator.data_json)
-                data['_conversation_context'] = payload['agent_context']['conversation']
-                data['_comparison_turns'] = accepted['_comparison_start']['turns']
-                generator.data_json = service.encode(data)
-                generator.status, generator.phase = 'running', 'agent'
+                if is_external_generator(generator):
+                    generator.payload_json = None
+                    generator.status, generator.phase = 'running', 'external'
+                else:
+                    generator.payload_json = service.encode(copy.deepcopy(payload))
+                    data = json.loads(generator.data_json)
+                    data['_conversation_context'] = payload['agent_context']['conversation']
+                    data['_comparison_turns'] = accepted['_comparison_start']['turns']
+                    generator.data_json = service.encode(data)
+                    generator.status, generator.phase = 'running', 'agent'
                 service.prepare_agent_dispatch(generator)
             payload['comparison_started'] = True
             row.payload_json = service.encode(payload)
@@ -476,6 +525,21 @@ def refresh(row):
         db.session.commit()
         return row
     if all(g.status == 'completed' for g in runs):
+        if has_external_generator(row) and not details(row).get('selection'):
+            try:
+                with db.session.begin_nested():
+                    row = _adopt_generator(row, runs[0].id, automatic=True, allow_running=True)
+            except DecisionConflict as exc:
+                row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+                row.status, row.phase = 'failed', 'finalize'
+                row.active_chat_thread_id = None
+                row.error_message = exc.payload.get('msg') or str(exc)
+                row.result_json = service.encode({
+                    'generators_completed': True, 'run_ids': [g.id for g in runs],
+                    'auto_adoption_error': exc.payload})
+                row.updated_at = row.last_progress_at = service.now()
+                db.session.commit()
+                return row
         comparison_judges.activate(row)
         judge_runs = comparison_judges.judges(row)
         if any(j.status == 'running' for j in judge_runs):
@@ -626,6 +690,40 @@ def stop(row, message=None, *, cancelled=False):
             current_app.logger.warning('Could not revoke comparison task; SQL ownership already invalidated')
 
 
+def stop_generator(row, message=None, *, cancelled=False, error_code=None):
+    """Fail/cancel only one generator while preserving a completed sibling."""
+    comparison = comparison_for(row)
+    if comparison is None or not is_generator(row):
+        return
+    lock_comparison(comparison)
+    WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
+    row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
+    if row.status not in service.ACTIVE:
+        db.session.commit()
+        return
+    row.status, row.phase = ('cancelled' if cancelled else 'failed'), 'finalize'
+    row.error_message = message
+    result = ({'cancelled': True, 'response': 'Request cancelled.'} if cancelled else
+              {'error': True, 'error_message': message,
+               'response': message or 'Request failed. Click Retry to resume saved work.'})
+    if error_code:
+        result['error_code'] = error_code
+    if is_external_generator(row):
+        result.update(external_generator='chatgpt-web')
+    row.result_json = service.encode(result)
+    row.lease_token = row.lease_until = None
+    row.dispatch_pending = False
+    now = service.now()
+    row.updated_at = now
+    reason = message or ('Request cancelled.' if cancelled else 'Request failed. Click Retry to resume saved work.')
+    AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('queued', 'running', 'waiting'))).update(
+        {'state': 'cancelled' if cancelled else 'failed',
+         'summary_json': service.encode({'message': reason}), 'updated_at': now},
+        synchronize_session='fetch')
+    db.session.commit()
+    refresh_for_generator(row)
+
+
 def retry_generator(row):
     from backend.workspace.project_access import lock_project
     comparison = comparison_for(row)
@@ -652,7 +750,8 @@ def retry_generator(row):
     comparison.status, comparison.phase = 'running', 'generators'
     comparison.active_chat_thread_id = row.chat_thread_id
     comparison.deadline = max(comparison.deadline, deadline)
-    row.status, row.phase, row.result_json, row.error_message = 'running', 'agent', None, None
+    retry_phase = 'external' if is_external_generator(row) else 'agent'
+    row.status, row.phase, row.result_json, row.error_message = 'running', retry_phase, None, None
     row.deadline, row.last_progress_at = deadline, service.now()
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running'))).update(
         {'state': 'queued', 'summary_json': None, 'result_json': None}, synchronize_session='fetch')

@@ -387,6 +387,9 @@ def status(row, *, revision=None, include_revision=False):
     if comparisons.is_judge(row):
         from backend.workspace import comparison_judges
         return comparison_judges.status(check_failure(row))
+    if comparisons.is_external_generator(row):
+        from backend.workspace import external_generators
+        return external_generators.status(check_failure(row))
     from backend.agent_tasks import progress
     from backend.util import workspace_store, workspace_progress
     row = check_failure(row)
@@ -421,6 +424,8 @@ def stop(row, message=None, cancelled=False):
     if comparisons.is_judge(row):
         from backend.workspace import comparison_judges
         return comparison_judges.stop(row, message, cancelled=cancelled)
+    if comparisons.is_generator(row):
+        return comparisons.stop_generator(row, message, cancelled=cancelled)
     row = Workflow.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if row.status not in ACTIVE:
         db.session.rollback()

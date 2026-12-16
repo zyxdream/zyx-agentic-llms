@@ -391,6 +391,9 @@ def dispatch(row, *, task_id=None, recover=False):
     if comparisons.is_judge(row):
         from backend.workspace import comparison_judges
         return comparison_judges.dispatch(row, task_id=task_id, recover=recover)
+    if comparisons.is_external_generator(row):
+        from backend.workspace import external_generators
+        return external_generators.dispatch(row, task_id=task_id, recover=recover)
     workflow_id, task_id = (row.id, task_id or row.expected_task_id)
     if not task_id:
         return False

@@ -323,10 +323,12 @@ def active_run(conversation_id):
 def models():
     """Selectable models for the composer; never exposes provider credentials."""
     from backend.ai import model_catalog, comparison_judge
+    from backend.workspace import external_generators
     value = model_catalog.public_catalog()
     value['judge_models'] = [{**{field: selection[field] for field in ('key', 'label', 'provider', 'model')},
                               'available': model_catalog.available(selection)}
                              for selection in comparison_judge.candidates()]
+    value['external_generators'] = [external_generators.public_entry()]
     return value
 
 
