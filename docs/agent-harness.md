@@ -1027,6 +1027,17 @@ know whether the provider call completed.
 Draft candidate, conversation turn, confirmed version, output files and run result
 commit together. A failure leaves the previous Output and turn intact.
 
+The final response is user-facing prose, not a progress log. The controller is
+instructed to open with the result, organize multi-part answers with short Markdown
+headings, one-idea bullets or compact comparison tables, attribute material facts to
+source locations, and word each claim at the strength its evidence supports without
+stacking hedges. Necessary warnings stay, stated once where they affect a conclusion
+or in a closing note, without internal extraction detail. Post-processing appends the
+citation-review coverage table and a reading-coverage block that groups limitations
+by kind (one line per limitation with the affected filenames, capped at eight names)
+rather than repeating the same sentence per document; the model is told not to echo
+those appended diagnostics.
+
 The editor-write guard separates three structured questions from one utility
 classification: whether the user explicitly asked to write to the live editor,
 whether the user explicitly prohibited editor changes, and whether the user only

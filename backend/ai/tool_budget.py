@@ -26,7 +26,7 @@ def per_tool_tokens(tools):
 
 
 def first_call_tokens(tools, *, legal):
-    system = agent_tasks.system_instructions() if legal else agent_tasks.SYSTEM
+    system = agent_tasks.system_instructions(legal=legal)
     model = model_settings.load_model_settings()['roles']['controller']['model']
     request = {
         'model': model,

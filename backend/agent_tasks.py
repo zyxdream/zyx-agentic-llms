@@ -231,6 +231,20 @@ SKILL_PROCEDURE_GUIDANCE = (
 )
 SYSTEM += SKILL_PROCEDURE_GUIDANCE
 
+FINAL_RESPONSE_GUIDANCE = (
+    "\nFinal response. Write the response field as the deliverable, not a progress log. Start "
+    "immediately with the answer; omit greetings, filler, restatement of the request, apologies, "
+    "process narration and generic wrap-up. For multi-part answers, use short Markdown headings "
+    "and one-idea bullets with brief bold lead-ins where they aid scanning, and tables only for "
+    "genuine side-by-side comparison; otherwise keep short paragraphs. Distinguish what the "
+    "evidence establishes from inferences, assumptions and unverified points, and word each claim "
+    "at the strength its support allows: direct where supported, qualified where uncertain, "
+    "without stacking hedges. Keep warnings and limitations that affect interpretation or action, "
+    "state each once, and omit internal extraction detail; the application appends reading-coverage "
+    "diagnostics, so do not repeat them. Include concrete recommendations when they follow from "
+    "the findings, not generic advice.\n"
+)
+
 class ControllerError(RuntimeError):
     """A user-facing controller/provider failure, retained for explicit Retry."""
 
@@ -952,7 +966,10 @@ def current_activity(row):
             'live': live if isinstance(live, dict) else None}
 
 
-def system_instructions():
-    if not agent_tools.legal_enabled(): return SYSTEM
-    from backend.domains.legal.instructions import SYSTEM as legal
-    return SYSTEM + legal
+def system_instructions(legal=None):
+    enabled = agent_tools.legal_enabled() if legal is None else legal
+    text = SYSTEM
+    if enabled:
+        from backend.domains.legal.instructions import SYSTEM as legal_text
+        text += legal_text
+    return text + FINAL_RESPONSE_GUIDANCE

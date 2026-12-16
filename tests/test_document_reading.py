@@ -379,12 +379,31 @@ def test_completion_reading_limits_group_sessions_and_questions(agent, monkeypat
             'Which version applies?', ' Which  version applies? ', 'Is the exhibit available?'],
     }))
     completion = reading.completion_text(agent, snapshot)
-    assert completion.count(f'- {filename}:') == 1
-    assert 'Some requested text remained unread.' in completion
-    assert 'Extraction completeness could not be verified.' in completion
+    assert f'- {filename}: Some requested text remained unread.' in completion
+    assert f'- {filename}: Extraction completeness could not be verified.' in completion
+    assert completion.count(filename) == 2
+    assert completion.count('Some requested text remained unread.') == 1
+    assert completion.count('Extraction completeness could not be verified.') == 1
     assert completion.count('Which version applies?') == 1
     assert 'Is the exhibit available?' in completion
     assert 'requested text presented' not in completion and '2 gaps' not in completion
+
+
+def test_reading_limitations_group_by_kind_deduplicate_names_and_cap_listing():
+    def entry(name, status='unverified', mode='full', presented=True, chars=10):
+        return [{'filename': name, 'characters': chars,
+                 'extraction': {'status': status}, 'coverage_mode': mode,
+                 'requested_text_presented': presented}]
+    documents = {f'f{i}': entry(f'Doc {i}.pdf') for i in range(10)}
+    documents['f5'][0]['requested_text_presented'] = False
+    documents['duplicate'] = entry('Doc 0.pdf')
+    documents['empty'] = entry('Empty.pdf', chars=0)
+    assert reading._reading_limitation_lines(documents) == [
+        '- Doc 0.pdf, Doc 1.pdf, Doc 2.pdf, Doc 3.pdf, Doc 4.pdf, Doc 5.pdf, Doc 6.pdf, '
+        'Doc 7.pdf and 2 more: Extraction completeness could not be verified.',
+        '- Doc 5.pdf: Some requested text remained unread.',
+        '- Empty.pdf: No extracted text was available.',
+    ]
 
 
 def test_native_table_cell_references_survive_reading(agent, monkeypatch):

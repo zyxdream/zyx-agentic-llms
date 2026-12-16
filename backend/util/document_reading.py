@@ -394,6 +394,33 @@ def save_notes(ops, args):
             'entry_ids': [uid for uid, _ in staged], 'message': 'Notes saved independently of conversation compaction.'}
 
 
+def _reading_limitation_lines(documents):
+    grouped = {}
+    for readings in documents.values():
+        doc = readings[0]
+        limits = []
+        if not doc['characters']:
+            limits.append('No extracted text was available.')
+        else:
+            if any(item['requested_text_presented'] is False for item in readings):
+                limits.append('Some requested text remained unread.')
+            if all(item['coverage_mode'] == 'selective' for item in readings):
+                limits.append('Only selected passages were in scope.')
+            if doc['extraction']['status'] == 'partial':
+                limits.append('Some original content could not be extracted.')
+            elif doc['extraction']['status'] == 'unverified':
+                limits.append('Extraction completeness could not be verified.')
+        for limit in limits:
+            names = grouped.setdefault(limit, [])
+            if doc['filename'] not in names:
+                names.append(doc['filename'])
+    lines = []
+    for limit, names in grouped.items():
+        shown = ', '.join(names[:8]) + (f' and {len(names) - 8} more' if len(names) > 8 else '')
+        lines.append(f"- {shown}: {limit}")
+    return lines
+
+
 def completion_text(row, snapshot):
     found = sessions(row)
     if not found:
@@ -408,24 +435,7 @@ def completion_text(row, snapshot):
                 raise service.WorkflowStopped('The reading source version changed.')
             documents.setdefault(doc['file_id'], []).append(doc)
 
-    lines = []
-    for readings in documents.values():
-        doc = readings[0]
-        limitations = []
-        if not doc['characters']:
-            limitations.append('No extracted text was available.')
-        else:
-            if any(item['requested_text_presented'] is False for item in readings):
-                limitations.append('Some requested text remained unread.')
-            if all(item['coverage_mode'] == 'selective' for item in readings):
-                limitations.append('Only selected passages were in scope.')
-            if doc['extraction']['status'] == 'partial':
-                limitations.append('Some original content could not be extracted.')
-            elif doc['extraction']['status'] == 'unverified':
-                limitations.append('Extraction completeness could not be verified.')
-        if limitations:
-            lines.append(f"- {doc['filename']}: {' '.join(limitations)}")
-
+    lines = _reading_limitation_lines(documents)
     _, notes = latest_notes(row)
     questions = dict.fromkeys(' '.join(q.split()) for q in notes['open_questions'])
     lines.extend('- Outstanding: ' + question for question in questions if question)

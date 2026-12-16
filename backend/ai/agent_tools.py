@@ -293,7 +293,16 @@ class Complete(Arguments):
         'finding may cite research metadata, but a quotation-wording or legal-support finding requires a retrieved '
         'authority passage. Reading an opinion alone is not an assessment. The application adds a coverage table '
         'to your final response; do not duplicate it.'))
-    response: str = Field(min_length=1)
+    response: str = Field(min_length=1, description=(
+        'Final user-facing answer. Start with the requested result, not a greeting, plan or '
+        'restatement of the question. For a multi-part answer, organize by the question\'s parts '
+        'with short Markdown headings, one-idea bullets or a compact table for genuine '
+        'side-by-side comparisons; for a simple answer use short plain paragraphs. State facts '
+        'with their source locations, and label inferences, assumptions and unverified points as '
+        'such. Word each claim at the strength its evidence allows without hedging every sentence. '
+        'State each limitation once where it affects a conclusion or in a brief closing note; '
+        'omit internal extraction detail and do not repeat reading-coverage diagnostics appended '
+        'by the application. Include concrete recommendations only when the findings support them.'))
     candidate_id: str | None = Field(description='Use working_draft to publish the current working candidate (or its exact ID); older candidates are rejected. null leaves the editor draft unchanged.')
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
 
@@ -417,7 +426,7 @@ TOOL_TYPES = {
     'create_draft': (CreateRequest, 'Create the first Markdown candidate from instructions/materials; editor unchanged. After a candidate exists, revise working_draft. Supports headings, lists, tables and fenced code.'),
     'revise_draft': (ReviseRequest, 'Revise working_draft continuously; earlier candidates cannot be edit bases. Initial editor/upload can start the first revision. Use general_revision for Workspace targets. Both modes use the shared prepared-text engine for first upload edits; originals stay unchanged. Focused edits use validated replacements; broad changes may rewrite. Invalid replacements save nothing: reread and retry. Unchanged results save no candidate; successful candidates leave the editor unchanged.'),
     'request_user_input': (Question, 'Pause only for ambiguity that would materially change the plan or result. Ask one concise question with concrete options; do not ask for routine permission.'),
-    'complete_task': (Complete, 'Publish the final response, optional candidate and explicitly selected generated files once the requested assignment is complete. Assess the actual result against the user request before completing; inspect the saved working draft when needed. When an audit exists, account for every citation review item through citation_review_results; every assessed finding must include at least one supporting evidence_id or the completion is rejected. Use output_file_ids for working application download cards, not sandbox or filesystem links. Disclose unresolved issues.'),
+    'complete_task': (Complete, 'Publish the final response, optional candidate and explicitly selected generated files once the requested assignment is complete. Assess the actual result against the user request before completing; inspect the saved working draft when needed. When an audit exists, account for every citation review item through citation_review_results; every assessed finding must include at least one supporting evidence_id or the completion is rejected. Use output_file_ids for working application download cards, not sandbox or filesystem links. Disclose unresolved issues. The response field is the user-facing deliverable: lead with the result, attribute material facts to source locations, and state each limitation once instead of repeating appended coverage diagnostics.'),
 }
 
 
