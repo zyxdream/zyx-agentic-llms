@@ -174,13 +174,11 @@ class FakeTurnPage:
                      state['filenames'], timeout_ms=timeout_ms)
         browser._remember(state, checkpoint, user_key='message:user', conversation_url=self.url)
 
-    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None, length=None):
-        self._record('wait_for_completion', user_key, prompt_sha256, timeout_ms=timeout_ms)
+    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None,
+                            saved_response=None, length=None):
+        self._record('wait_for_completion', user_key, prompt_sha256, timeout_ms=timeout_ms,
+                     assistant_key=assistant_key, saved_response=saved_response)
         return 'message:assistant', self.response
-
-    def extract_response(self, assistant_key):
-        self._record('extract_response', assistant_key)
-        return self.response
 
     def extract_canvas_draft(self, timeout_ms=None):
         self._record('extract_canvas_draft', timeout_ms=timeout_ms)
@@ -212,12 +210,13 @@ def test_run_turn_new_chat_uploads_files_submits_prompt_and_returns_result(brows
     names = [entry[0] for entry in page.calls]
     assert names == ['open_new_chat', 'upload_files', 'submission_baseline', 'send_prompt',
                      'confirm_submission', 'wait_for_completion',
-                     'extract_canvas_draft', 'download_generated_files', 'extract_response']
+                     'extract_canvas_draft', 'download_generated_files', 'wait_for_completion']
     assert page.calls[0][1] == ()
     assert page.calls[1][1][0] == [file]
     assert page.calls[3][1][0] == 'Compare the indemnification clauses.'
     assert page.calls[4][1][0] == ['message:previous']
     assert page.calls[7][1][0] == str(download_dir)
+    assert page.calls[8][2]['saved_response'] == page.response
 
 
 def test_run_turn_follow_up_uses_saved_conversation_url(browser_app, monkeypatch, tmp_path):
@@ -360,6 +359,15 @@ class StubLocator:
     def element_handle(self, timeout=None):
         self._node()
         return self
+
+    def element_handles(self):
+        return [self.nth(i) for i in range(self.count())]
+
+    def query_selector_all(self, selector):
+        return self.locator(selector).element_handles()
+
+    def query_selector(self, selector):
+        return next(iter(self.query_selector_all(selector)), None)
 
     def click(self, timeout=None):
         node = self._node()

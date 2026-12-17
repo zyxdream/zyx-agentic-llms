@@ -171,8 +171,9 @@ function libraryAnswer() {
   if (settings.upload) document.getElementById('user-attachment').innerHTML =
     '<button aria-label="Contract(2).pdf" data-file-id="input">Contract(2).pdf</button>';
   setTimeout(() => {
+    const file = settings.changed_library_link ? 'libfile_other' : 'libfile_register';
     document.getElementById('library-response').innerHTML = '<p>The register is ready.</p>' +
-      '<a href="/library?file_id=libfile_register' + version + '&account_id=fixture">Register.docx</a>';
+      '<a href="/library?file_id=' + file + version + '&account_id=fixture">Register.docx</a>';
     document.getElementById('library-stop').remove();
     if (settings.later || settings.missing_toolbar) {
       document.getElementById('insert').insertAdjacentHTML('beforeend',
@@ -251,9 +252,26 @@ def chatgpt_fixture(chromium, browser_app, monkeypatch):
             file_id = 'libfile_wrong' if options.get('wrong_library_file') else 'libfile_register'
             actual_revision = 'u4' if options.get('wrong_library_revision') else revision
             button = '' if options.get('fail') else '<button aria-label="Download" onclick="downloadRegister()">Download</button>'
+            if options.get('library_overlay'):
+                title = 'Other.docx' if options.get('wrong_library_title') else 'Register.docx'
+                version = f' data-file-version-id="{actual_revision}"' if actual_revision else ''
+                viewer = f'''<section data-artifact-search-surface="true">
+                    <header data-testid="viewer-header" data-viewer-placement="overlay">
+                        <span data-viewer-header-overflow-action="download">{button}</span>
+                    </header>
+                    <div data-testid="docx-preview-panel" aria-hidden="false" aria-label="{title}"{version}>Preview</div>
+                </section>'''
+                if options.get('duplicate_library_overlay'):
+                    viewer += viewer
+                if options.get('wrong_library_address'):
+                    viewer += "<script>history.replaceState(null, '', '/library?file_id=libfile_other')</script>"
+            else:
+                viewer = f'''<section role="dialog" data-file-id="{file_id}" data-file-version-id="{actual_revision}">
+                    <h2>Register.docx</h2>{button}</section>'''
             route.fulfill(body=f'''<main><button aria-label="Download" onclick="fetch('/fixture/unrelated')">Wrong file</button>
-                <section role="dialog" data-file-id="{file_id}" data-file-version-id="{actual_revision}">
-                <h2>Register.docx</h2>{button}</section></main>
+                <aside aria-label="Register.docx" data-file-id="libfile_other">
+                    <button aria-label="Download" onclick="fetch('/fixture/unrelated')">Same name, other file</button>
+                </aside>{viewer}</main>
                 <script>function downloadRegister() {{
                   const bytes = Uint8Array.from(atob('{base64.b64encode(document).decode()}'), char => char.charCodeAt(0));
                   const link = document.createElement('a');
@@ -360,10 +378,80 @@ def test_library_capture_retries_the_same_finished_turn_without_upload_or_send(c
                               ('library', ''), ('library', ''), ('library', ''), ('download', 'register.docx')]
 
 
-@pytest.mark.parametrize('versioned', [False, True])
-def test_library_recovery_of_earlier_turn_requires_a_verified_revision(chatgpt_fixture, tmp_path, versioned):
+def test_library_overlay_recovers_after_the_saved_reply_moves(chatgpt_fixture, tmp_path, monkeypatch):
     fixture = chatgpt_fixture
-    fixture.options.update(library=True, library_version=versioned, upload=False, fail=True)
+    fixture.options.update(library=True, library_overlay=True, fail=True)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError, match='one usable Download control'):
+        browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'first',
+                         timeout_seconds=5, checkpoint=checkpoint.update)
+    assert fixture.pages[0].is_closed()
+    assert checkpoint['expected_files'] == ['library:libfile_register']
+    original_response = checkpoint['response']
+
+    locate = browser.ChatGPTPage._message_element
+    moved = False
+
+    def remount_reply(page, key, candidate=None):
+        nonlocal moved
+        if moved or key != checkpoint['assistant_key'] or not candidate:
+            return locate(page, key, candidate)
+        moved = True
+        page.page.evaluate('''path => {
+          const body = document.querySelector(path);
+          const spacer = document.createElement('div');
+          spacer.textContent = 'Different content';
+          body.before(spacer);
+        }''', candidate['renderedPath'])
+        return locate(page, key, candidate)
+
+    monkeypatch.setattr(browser.ChatGPTPage, '_message_element', remount_reply)
+    fixture.options['fail'] = False
+    recovered = browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'retry', timeout_seconds=5)
+    assert moved and recovered.response == original_response
+    output, = recovered.generated_files
+    assert output['filename'] == 'Register.docx' and output['file_size'] == len(fixture.document)
+    assert output['sha256'] == hashlib.sha256(fixture.document).hexdigest()
+    assert fixture.events == [('/fixture/upload', None), ('/fixture/send', PROMPT),
+                              ('library', ''), ('library', ''), ('download', 'register.docx')]
+
+
+@pytest.mark.parametrize('option,reason', [
+    ('wrong_library_address', 'opened Library page did not identify'),
+    ('wrong_library_title', 'filename did not match'),
+    ('duplicate_library_overlay', 'multiple Library document previews'),
+])
+def test_library_overlay_rejects_unverified_documents(chatgpt_fixture, tmp_path, option, reason):
+    fixture = chatgpt_fixture
+    fixture.options.update({'library': True, 'library_overlay': True, 'upload': False, option: True})
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError, match=reason) as error:
+        browser.run_turn(prompt=PROMPT, files=[], download_dir=tmp_path / 'files', timeout_seconds=5,
+                         checkpoint=checkpoint.update)
+    assert error.value.code == 'download_failed' and checkpoint['expected_files'] == ['library:libfile_register']
+    assert fixture.events == [('/fixture/send', PROMPT), ('library', '')]
+
+
+def test_library_resume_rejects_a_changed_link_with_the_same_reply_text(chatgpt_fixture, tmp_path):
+    fixture = chatgpt_fixture
+    fixture.options.update(library=True, library_overlay=True, upload=False, fail=True)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError, match='one usable Download control'):
+        browser.run_turn(prompt=PROMPT, files=[], download_dir=tmp_path / 'first', timeout_seconds=5,
+                         checkpoint=checkpoint.update)
+    original_response = checkpoint['response']
+    fixture.options.update(fail=False, changed_library_link=True)
+    with pytest.raises(browser.ChatGPTBrowserError, match='response content has changed'):
+        browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'retry', timeout_seconds=5)
+    assert checkpoint['response'] == original_response
+    assert fixture.events == [('/fixture/send', PROMPT), ('library', '')]
+
+
+@pytest.mark.parametrize('versioned', [False, True])
+@pytest.mark.parametrize('overlay', [False, True], ids=['dialog', 'overlay'])
+def test_library_recovery_of_earlier_turn_requires_a_verified_revision(chatgpt_fixture, tmp_path, versioned, overlay):
+    fixture = chatgpt_fixture
+    fixture.options.update(library=True, library_overlay=overlay, library_version=versioned, upload=False, fail=True)
     checkpoint = {}
     with pytest.raises(browser.ChatGPTBrowserError, match='Download control'):
         browser.run_turn(prompt=PROMPT, files=[], download_dir=tmp_path / 'first',
