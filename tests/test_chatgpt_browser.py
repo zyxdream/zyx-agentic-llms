@@ -169,17 +169,14 @@ class FakeTurnPage:
             before_send()
         self._record('send_prompt', prompt, timeout_ms=timeout_ms)
 
-    def confirm_submission(self, boundary, prompt_sha256, filenames, timeout_ms=None):
-        self._record('confirm_submission', boundary, prompt_sha256, filenames, timeout_ms=timeout_ms)
-        return 'message:user'
+    def confirm_submission(self, state, timeout_ms=None, *, expected_url=None, checkpoint=None):
+        self._record('confirm_submission', state['boundary'], state['prompt_sha256'],
+                     state['filenames'], timeout_ms=timeout_ms)
+        browser._remember(state, checkpoint, user_key='message:user', conversation_url=self.url)
 
-    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None):
+    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None, length=None):
         self._record('wait_for_completion', user_key, prompt_sha256, timeout_ms=timeout_ms)
         return 'message:assistant', self.response
-
-    def wait_for_conversation_url(self, timeout_ms=None):
-        self._record('wait_for_conversation_url', timeout_ms=timeout_ms)
-        return 'https://chatgpt.com/c/abc-123'
 
     def extract_response(self, assistant_key):
         self._record('extract_response', assistant_key)
@@ -214,13 +211,13 @@ def test_run_turn_new_chat_uploads_files_submits_prompt_and_returns_result(brows
     assert result.chatgpt_conversation_url == 'https://chatgpt.com/c/abc-123'
     names = [entry[0] for entry in page.calls]
     assert names == ['open_new_chat', 'upload_files', 'conversation_boundary', 'send_prompt',
-                     'confirm_submission', 'wait_for_conversation_url', 'wait_for_completion',
+                     'confirm_submission', 'wait_for_completion',
                      'extract_canvas_draft', 'download_generated_files', 'extract_response']
     assert page.calls[0][1] == ()
     assert page.calls[1][1][0] == [file]
     assert page.calls[3][1][0] == 'Compare the indemnification clauses.'
     assert page.calls[4][1][0] == ['message:previous']
-    assert page.calls[8][1][0] == str(download_dir)
+    assert page.calls[7][1][0] == str(download_dir)
 
 
 def test_run_turn_follow_up_uses_saved_conversation_url(browser_app, monkeypatch, tmp_path):

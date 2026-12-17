@@ -68,7 +68,7 @@ def summaries(rows, limit=20):
         if (row.status == 'failed' and has_external_generator(row) and not value.get('selection')
                 and any(
                 generator.status == 'failed' and is_external_generator(generator)
-                and retry_mode(generator) == 'capture'
+                and retry_mode(generator) in {'capture', 'confirm'}
                 for uid in run_ids if (generator := by_id.get(uid)) is not None)):
             entry['download_retry_available'] = True
         values.append(entry)

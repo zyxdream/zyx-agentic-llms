@@ -111,6 +111,9 @@ def retry_mode(row):
     if state is not None:
         if state.get('user_key') and state.get('conversation_url'):
             return 'capture'
+        if (state.get('send_started') and state.get('observed_conversation_url')
+                and state.get('prompt_sha256') and 'boundary' in state):
+            return 'confirm'
         return 'blocked' if state.get('send_started') else 'send'
     # Older failures have no send fence. Only phases known to precede Send can be replayed.
     value = json.loads(row.result_json or '{}')
@@ -352,9 +355,11 @@ def advance(self, generator_id):
                            'timeout_seconds': _turn_timeout_seconds(row), 'checkpoint': checkpoint,
                            'guard': service.before_call}
                 if capture.get('send_started'):
-                    if not capture.get('user_key') or not capture.get('conversation_url'):
+                    if retry_mode(row) not in {'capture', 'confirm'}:
                         raise chatgpt_browser.ChatGPTBrowserError('submission_unconfirmed',
                             'Workspace could not verify which ChatGPT turn accepted the prompt.')
+                    if not capture.get('prompt_length'):
+                        capture['prompt_length'] = chatgpt_browser.prompt_length(json.loads(row.data_json)['query'])
                     uploaded_ids = capture['uploaded_ids']
                     staged_ids = capture['staged_ids']
                     result = chatgpt_browser.resume_capture(state=capture, **options)

@@ -23,11 +23,13 @@ PAGE = r"""
   </section>
   <section data-turn="assistant" data-turn-id="old-answer">
     <div data-message-author-role="assistant" data-message-id="old-answer-message">Earlier answer</div>
+    <button aria-label="Contract(2).pdf" data-file-id="old-input">Contract(2).pdf</button>
     <button aria-label="Open preview of report.md" data-file-id="old" onclick="preview(this)">Earlier file</button>
     <button data-testid="copy-turn-action-button">Copy</button>
   </section>
   <div id="insert"></div>
   <button aria-label="Download" onclick="fetch('/fixture/unrelated')">Unrelated Download</button>
+  <button aria-label="Download file" onclick="fetch('/fixture/unrelated')">Unrelated Download file</button>
   <button aria-label="Outputs" aria-controls="outputs" aria-expanded="false" onclick="
     this.setAttribute('aria-expanded','true'); document.getElementById('outputs').hidden=false">Outputs</button>
   <aside id="outputs" hidden>
@@ -52,13 +54,25 @@ function localDownload(link, file, name) {
   link.dataset.fileId = file;
   link.addEventListener('click', () => fetch('/fixture/download/' + file));
 }
+function downloadFromCard(button) {
+  const link = document.createElement('a');
+  localDownload(link, button.dataset.fileId, 'report.md');
+  link.click();
+}
+function card(file, title) {
+  const previewButton = '<button aria-label="Open preview of report.md" data-file-id="' + file +
+    '" onclick="preview(this)">' + title + '</button>';
+  if (!settings.bare_answer) return previewButton;
+  return '<span class="group/resource-row">' + previewButton +
+    '<button aria-label="Download file" onclick="downloadFromCard(this)" data-file-id="' + file + '">Download</button></span>';
+}
 function preview(card) {
   const file = card.dataset.fileId;
   const dialog = document.createElement('dialog');
   dialog.dataset.fileId = file;
   dialog.innerHTML = '<h2>report.md</h2><button aria-label="Close viewer">Close</button>';
   dialog.querySelector('button').onclick = () => dialog.remove();
-  if (!(file === 'second' && settings.fail)) {
+  if (!settings.bare_answer && !(file === 'second' && settings.fail)) {
     const download = document.createElement('button');
     download.setAttribute('aria-label','Download');
     download.textContent = 'Download file';
@@ -70,25 +84,41 @@ function preview(card) {
     dialog.append(download);
   }
   document.body.append(dialog);
-  // Keep the viewer non-modal so the fixture also has an unrelated visible Download button.
+  // Keep the viewer non-modal so the fixture also has unrelated visible Download controls.
   dialog.show();
 }
 function answer() {
+  const alternateUser = settings.styled_user || settings.bare_user;
+  const userTurn = alternateUser ? '<section data-testid="conversation-turn-17">' :
+    '<section data-turn="user" data-turn-id="new-user">';
+  const userBody = settings.bare_user ? '<div>' : settings.styled_user ? '<div data-markdown-text-style="user-message">' :
+    '<div data-message-author-role="user" data-message-id="new-user-message"><div data-message-content>';
+  const progress = settings.bare_answer ?
+    '<div data-markdown-text-style="assistant-message">Preparing the document</div>' :
+    '<div data-message-author-role="assistant" data-message-id="early-progress">Preparing the document' +
+      '<a href="/backend-api/files/intermediate">Intermediate file</a></div>';
   document.getElementById('insert').innerHTML =
-    '<section data-turn="user" data-turn-id="new-user">' +
-      '<div data-message-author-role="user" data-message-id="new-user-message"><div data-message-content>Prepare the register.</div></div>' +
-      (settings.upload ? '<button aria-label="Contract(2).pdf" data-file-id="input">Contract(2).pdf</button>' : '') +
-    '</section>' +
-    '<section data-turn="assistant" data-turn-id="new-answer" data-response-annotation-target>' +
-      '<div data-message-author-role="assistant" data-message-id="early-progress">Preparing the document' +
-        '<a href="/backend-api/files/intermediate">Intermediate file</a></div>' +
-      '<div id="final" data-message-author-role="assistant" data-message-id="new-answer-message"></div>' +
+    (settings.bare_user ? '<div id="user-attachment"></div>' : '') +
+    userTurn + userBody + 'Prepare the register.</div>' + (alternateUser ? '' : '</div>') +
+      (settings.bare_user ? '' : '<div id="user-attachment"></div>') + '</section>' +
+    (settings.bare_answer ?
+      progress + '<section data-response-annotation-target><div id="final"></div>' :
+      '<section data-turn="assistant" data-turn-id="new-answer" data-response-annotation-target>' +
+        progress + '<div id="final" data-message-author-role="assistant" data-message-id="new-answer-message"></div>') +
       '<div id="cards"></div><button id="stop" aria-label="Stop">Stop</button>' +
     '</section>';
+  const user = document.querySelector('[data-turn-id="new-user"], [data-testid="conversation-turn-17"]');
+  if (settings.duplicate) user.insertAdjacentHTML('afterend', user.outerHTML.replace('id="user-attachment"', ''));
+  if (settings.ambiguous) user.insertAdjacentHTML('afterend', user.outerHTML.replaceAll('new-user','another-user'));
+  if (settings.upload && !settings.missing_chip) setTimeout(() => {
+    document.getElementById('user-attachment').innerHTML =
+      '<button aria-label="Contract(2).pdf" data-file-id="input">Contract(2).pdf</button>';
+  }, settings.chip_delay || 0);
   setTimeout(() => {
     if (settings.text) document.getElementById('final').innerHTML =
       '<div data-markdown-text-style="assistant-message"><p>The register is ready.</p></div>';
-    document.getElementById('stop').outerHTML = '<button data-testid="copy-turn-action-button">Copy</button>';
+    document.getElementById('stop').outerHTML = settings.bare_answer ? '' :
+      '<button data-testid="copy-turn-action-button">Copy</button>';
     if (settings.later) document.getElementById('insert').insertAdjacentHTML('beforeend',
       '<section data-turn="user" data-turn-id="later-user"><div data-message-author-role="user" data-message-id="later-user-message">Prepare the register.</div></section>' +
       '<section data-turn="assistant" data-turn-id="later-answer"><div data-message-author-role="assistant" data-message-id="later-answer-message">A newer but unrelated answer</div>' +
@@ -96,20 +126,19 @@ function answer() {
   }, 35);
   if (settings.files) setTimeout(() => {
     document.getElementById('cards').innerHTML =
-      '<button aria-label="Open preview of report.md" data-file-id="first" onclick="preview(this)">First</button>' +
-      (settings.missing ? '' : '<button aria-label="Open preview of report.md" data-file-id="second" onclick="preview(this)">Second</button>') +
+      card('first', 'First') + (settings.missing ? '' : card('second', 'Second')) +
       '<a href="/backend-api/files/input">Input file</a><a href="https://example.com/citation.pdf" download>Citation</a>';
     document.getElementById('outputs').insertAdjacentHTML('beforeend',
       '<a href="/backend-api/files/first">Duplicate listing</a>' +
       '<a href="/backend-api/files/user-owned-panel" data-source-message-id="new-user-message">Input panel entry</a>' +
-      '<a id="panel-file" data-source-message-id="new-answer-message">Panel only</a>');
-    localDownload(document.getElementById('panel-file'), 'panel', 'panel.md');
+      (settings.bare_answer ? '' : '<a id="panel-file" data-source-message-id="new-answer-message">Panel only</a>'));
+    if (!settings.bare_answer) localDownload(document.getElementById('panel-file'), 'panel', 'panel.md');
   }, 125);
 }
 document.getElementById('send').onclick = async () => {
   const text = document.getElementById('prompt-textarea').innerText;
   await fetch('/fixture/send', {method:'POST', body:text});
-  history.replaceState(null, '', '/c/offline-capture');
+  setTimeout(() => history.replaceState(null, '', '/c/offline-capture'), settings.url_delay || 0);
   document.getElementById('prompt-textarea').innerText = '';
   document.getElementById('upload-status').innerText = '';
   answer();
@@ -215,3 +244,57 @@ def test_completed_turn_can_deliver_only_text_or_only_files(chatgpt_fixture, tmp
     assert result.capture_outcome == ('captured' if has_files else 'no_output_found')
     assert len(result.generated_files) == (3 if has_files else 0)
     assert chatgpt_fixture.events.count(('/fixture/send', PROMPT)) == 1
+
+
+def test_confirmation_waits_for_url_and_attachment_and_merges_duplicate_user_renderings(
+        chatgpt_fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 1600)
+    chatgpt_fixture.options.update(url_delay=525, chip_delay=625, duplicate=True)
+    changes = []
+    result = browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'files',
+                              timeout_seconds=5, checkpoint=lambda value: changes.append(dict(value)))
+    provisional = next(change for change in changes if 'observed_conversation_url' in change)
+    assert provisional['observed_conversation_url'] == CONVERSATION and 'user_key' not in provisional
+    assert result.capture_outcome == 'captured'
+    assert [event[0] for event in chatgpt_fixture.events].count('/fixture/send') == 1
+
+
+@pytest.mark.parametrize('markup', ['styled_user', 'bare_user'])
+def test_unconfirmed_turn_can_reopen_observed_url_without_uploading_or_sending(
+        chatgpt_fixture, tmp_path, monkeypatch, markup):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 400)
+    chatgpt_fixture.options.update(ambiguous=True)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError) as error:
+        browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'first',
+                         timeout_seconds=4, checkpoint=checkpoint.update)
+    assert error.value.details['reason'] == 'ambiguous_user_message'
+    assert checkpoint['observed_conversation_url'] == CONVERSATION
+    assert 'user_key' not in checkpoint and chatgpt_fixture.pages[0].is_closed()
+
+    chatgpt_fixture.options.update({'ambiguous': False, markup: True, 'bare_answer': markup == 'bare_user'})
+    result = browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'resumed',
+                                    timeout_seconds=5, checkpoint=checkpoint.update)
+    assert checkpoint['conversation_url'] == CONVERSATION
+    assert checkpoint['user_key'] == 'prompt:' + browser._prompt_hash(PROMPT)
+    assert checkpoint['submission_failure'] is None and result.capture_outcome == 'captured'
+    if markup == 'bare_user':
+        assert checkpoint['assistant_key'].startswith('rendered-answer:')
+        assert len(result.generated_files) == 2
+        assert chatgpt_fixture.events == [('/fixture/upload', None), ('/fixture/send', PROMPT),
+                                          ('download', 'first'), ('download', 'second')]
+    assert chatgpt_fixture.events.count(('/fixture/send', PROMPT)) == 1
+    assert chatgpt_fixture.events.count(('/fixture/upload', None)) == 1
+
+
+def test_attachment_in_earlier_answer_does_not_confirm_unmarked_user_turn(
+        chatgpt_fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 400)
+    chatgpt_fixture.options.update(bare_user=True, missing_chip=True)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError) as error:
+        browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'files',
+                         timeout_seconds=4, checkpoint=checkpoint.update)
+    assert error.value.details['reason'] == 'attachments_mismatch'
+    assert checkpoint['observed_conversation_url'] == CONVERSATION and 'user_key' not in checkpoint
+    assert checkpoint['attachment_check']['expected_names_visible_on_page'] == 1

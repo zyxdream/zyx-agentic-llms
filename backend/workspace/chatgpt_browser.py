@@ -25,6 +25,7 @@ BASE_URL = 'https://chatgpt.com/'
 DEFAULT_CDP_URL = 'http://127.0.0.1:9333'
 MAX_DOWNLOADS = 20
 QUIESCENCE_SECONDS = 1.5
+SUBMISSION_CONFIRM_TIMEOUT_MS = 60_000
 CANVAS_QUIESCENCE_SECONDS = 1.0
 POLL_MS = 250
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +54,8 @@ UPLOAD_PROGRESS_SELECTOR = ('[data-testid*="upload-progress"], [data-testid*="up
                             '[aria-label*="Uploading"]')
 ASSISTANT_SELECTOR = ('[data-message-author-role="assistant"], '
                       '[data-markdown-text-style="assistant-message"]')
+USER_SELECTOR = ('[data-message-author-role="user"], [data-turn="user"], '
+                 '[data-markdown-text-style^="user-message"], [data-testid="user-message"]')
 RESPONSE_CONTAINER_SELECTOR = 'xpath=ancestor-or-self::*[@data-response-annotation-target][1]'
 TURN_CONTAINER_SELECTOR = ('xpath=ancestor-or-self::*[@data-turn-id '
                            'or starts-with(@data-testid, "conversation-turn-")][1]')
@@ -187,45 +190,131 @@ MARKDOWN_JS = r"""(el) => {
   return norm(renderContainer(el));
 }"""
 
-MESSAGES_JS = r"""() => {
+MESSAGES_JS = r"""async ({promptHash, promptLength}) => {
   const root = document.querySelector('main') || document;
-  const selector = '[data-message-author-role], [data-turn="user"], [data-turn="assistant"], [data-markdown-text-style="assistant-message"]';
+  const userStyle = '[data-markdown-text-style^="user-message"], [data-testid="user-message"]';
+  const selector = '[data-message-author-role], [data-turn="user"], [data-turn="assistant"], [data-markdown-text-style="assistant-message"], ' + userStyle;
   const rows = [];
+  const recognizedUsers = new Set();
   const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'
     && !node.closest('[hidden], [aria-hidden="true"]');
+  const fileSelector = '[data-file-id], [data-attachment-id], [data-filename], [data-testid*="attachment"], [data-testid*="file"], button, [role="button"], [title]';
+  const fileNames = files => files.flatMap(file => [file.getAttribute('data-filename'), file.getAttribute('aria-label'),
+    file.getAttribute('title'), file.innerText]).filter(Boolean);
+  const fileIdsFrom = files => files.flatMap(file =>
+    [file.getAttribute('data-file-id'), file.getAttribute('data-attachment-id')]).filter(Boolean);
+  const normalize = value => value.replace(/\s+/g, ' ').trim();
+  function elementPath(node) {
+    const indexes = [];
+    for (let current = node; current.parentElement; current = current.parentElement) {
+      indexes.unshift([...current.parentElement.children].indexOf(current) + 1);
+    }
+    return ':root' + indexes.map(index => ' > :nth-child(' + index + ')').join('');
+  }
   for (const node of root.querySelectorAll(selector)) {
     if (!visible(node)) continue;
     if (node.matches('[data-turn]') && !node.matches('[data-message-author-role]')
-        && node.querySelector('[data-message-author-role], [data-markdown-text-style="assistant-message"]')) continue;
+        && node.querySelector('[data-message-author-role], [data-markdown-text-style="assistant-message"], ' + userStyle)) continue;
     const turn = node.closest('[data-turn-id], [data-testid^="conversation-turn-"], [data-turn]');
     const role = node.getAttribute('data-message-author-role') || node.getAttribute('data-turn')
-      || node.closest('[data-message-author-role]')?.getAttribute('data-message-author-role') || 'assistant';
+      || node.closest('[data-message-author-role]')?.getAttribute('data-message-author-role')
+      || (node.matches(userStyle) ? 'user' : 'assistant');
     if (role !== 'user' && role !== 'assistant') continue;
     const authored = node.matches('[data-message-author-role]') ? node
       : node.querySelector('[data-message-author-role="' + role + '"]') || node.closest('[data-message-author-role]');
-    const messageId = authored?.getAttribute('data-message-id');
+    const messageId = (authored || node).closest('[data-message-id]')?.getAttribute('data-message-id');
     const turnId = turn?.getAttribute('data-turn-id');
     const key = messageId ? 'message:' + messageId : turnId ? 'turn:' + turnId : null;
-    const boundary = turn || authored || node;
+    const annotation = role === 'assistant' ? node.closest('[data-response-annotation-target]') : null;
+    const boundary = turn || annotation || authored || node;
+    if (role === 'user') recognizedUsers.add(boundary);
     if (rows.some(row => row.boundary === boundary && row.role === role &&
         (row.key === key || !messageId || !row.key?.startsWith('message:')))) continue;
-    const body = (authored || node).querySelector('[data-message-content], .whitespace-pre-wrap') || authored || node;
-    const files = role === 'user' ? [...boundary.querySelectorAll(
-      '[data-file-id], [data-attachment-id], [data-testid*="attachment"], [data-testid="file-chip"], button[aria-label], [title]'
-    )].filter(visible) : [];
-    rows.push({boundary, key, role, turnId, messageId, text: role === 'user' ? body.innerText : '',
-      filenames: files.flatMap(file => [file.getAttribute('data-filename'), file.getAttribute('aria-label'),
-        file.getAttribute('title'), file.innerText]).filter(Boolean),
-      fileIds: files.flatMap(file => [file.getAttribute('data-file-id'), file.getAttribute('data-attachment-id')]).filter(Boolean),
-      fileLinks: role === 'user' ? [...boundary.querySelectorAll('a[href]')].filter(visible)
-        .map(link => link.getAttribute('href')) : [],
+    const message = authored || node;
+    const bodySelector = '[data-message-content], .whitespace-pre-wrap, [data-markdown-text-style^="user-message"]';
+    const body = message.matches(bodySelector) ? message : message.querySelector(bodySelector) || message;
+    const files = role === 'user' ? [...boundary.querySelectorAll(fileSelector)]
+      .filter(file => visible(file) && (body === message || !body.contains(file))) : [];
+    let text = role === 'user' || (!key && annotation) ? body.innerText : '';
+    if (role === 'user' && body === message && files.some(file => body.contains(file))) {
+      const copy = body.cloneNode(true);
+      copy.querySelectorAll('[data-file-id], [data-attachment-id], [data-filename], [data-testid*="attachment"], [data-testid*="file"], button, [role="button"]')
+        .forEach(chip => chip.remove());
+      copy.querySelectorAll('br').forEach(line => line.replaceWith('\n'));
+      copy.querySelectorAll('p, div, li').forEach(block => block.append('\n'));
+      text = copy.textContent;
+    }
+    const duplicate = key && role === 'user' && rows.find(row => row.key === key && row.role === role &&
+      normalize(row.text) === normalize(text));
+    const filenames = fileNames(files);
+    const fileIds = fileIdsFrom(files);
+    const fileLinks = role === 'user' ? [...boundary.querySelectorAll('a[href]')].filter(visible)
+      .map(link => link.getAttribute('href')) : [];
+    if (duplicate) {
+      duplicate.filenames.push(...filenames);
+      duplicate.fileIds.push(...fileIds);
+      duplicate.fileLinks.push(...fileLinks);
+      continue;
+    }
+    rows.push({boundary, key, role, turnId, messageId, text, filenames, fileIds, fileLinks,
+      renderedPath: !key && annotation ? elementPath(body) : null,
       complete: boundary.matches('[data-message-complete="true"]') || [...boundary.querySelectorAll(
         '[data-message-complete="true"], [data-testid="copy-turn-action-button"], button[aria-label="Copy response"], button[aria-label="Good response"], button[aria-label="Bad response"]'
-      )].some(visible),
+      )].some(visible) || !!annotation && [...annotation.querySelectorAll('button[aria-label^="Open preview of "]')].some(visible),
       busy: boundary.matches('[aria-busy="true"]') || !!boundary.querySelector('[aria-busy="true"]')
     });
   }
+  // Some live chats mark only assistant messages. Identify a unique exact
+  // prompt in the transcript, before an assistant turn and outside its subtree.
+  if (promptHash && promptLength) {
+    const assistants = rows.filter(row => row.role === 'assistant');
+    const recognized = [...recognizedUsers, ...assistants.map(row => row.boundary)];
+    const composer = '[contenteditable="true"], #prompt-textarea';
+    const matches = [];
+    for (const node of [...root.querySelectorAll('div, p, span, pre, article, section')].reverse()) {
+      if (!visible(node) || node.closest(composer) || node.querySelector(composer)
+          || recognized.some(boundary => boundary.contains(node) || node.contains(boundary))
+          || matches.some(row => node.contains(row.node))
+          || !assistants.some(row => node.compareDocumentPosition(row.boundary) & Node.DOCUMENT_POSITION_FOLLOWING))
+        continue;
+      const text = normalize(node.innerText);
+      if (text.length !== promptLength) continue;
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      if (!node.isConnected
+          || Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('') !== promptHash)
+        continue;
+      let boundary = node;
+      for (let depth = 0; depth < 6; depth++) {
+        const parent = boundary.parentElement;
+        if (!parent || parent === root || parent.querySelector(composer)
+            || recognized.some(boundary => parent.contains(boundary))) break;
+        boundary = parent;
+      }
+      // Attachments can be separate transcript siblings above the prompt.
+      // Only examine the gap bounded by the surrounding recognized turns.
+      const previous = rows.findLast(row => row.boundary.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const next = assistants.find(row => node.compareDocumentPosition(row.boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const files = [...root.querySelectorAll(fileSelector + ', span, div')].filter(file =>
+        visible(file) && !node.contains(file) && !file.contains(node) && !file.closest(composer)
+        && !recognized.some(other => other.contains(file) || file.contains(other))
+        && (!previous || (previous.boundary.compareDocumentPosition(file) & Node.DOCUMENT_POSITION_FOLLOWING))
+        && next && (file.compareDocumentPosition(next.boundary) & Node.DOCUMENT_POSITION_FOLLOWING));
+      matches.push({node, boundary, key: 'prompt:' + promptHash, role: 'user', text,
+        turnId: null, messageId: null, filenames: fileNames(files), fileIds: fileIdsFrom(files),
+        fileLinks: files.flatMap(file => file.matches('a[href]') ? [file.getAttribute('href')] : [])});
+    }
+    for (const {node, ...row} of matches) {
+      const index = rows.findIndex(other => node.compareDocumentPosition(other.boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (index >= 0) rows.splice(index, 0, row);
+    }
+  }
   return rows.map(({boundary, ...row}) => row);
+}"""
+MESSAGE_MARKERS_JS = r"""() => {
+  const root = document.querySelector('main') || document;
+  return Object.fromEntries(['data-message-author-role', 'data-turn', 'data-markdown-text-style'].map(attr =>
+    [attr, [...new Set([...root.querySelectorAll('[' + attr + ']')].map(node => node.getAttribute(attr))
+      .filter(value => /^[a-zA-Z0-9_-]{1,48}$/.test(value)))].slice(0, 12)]));
 }"""
 
 
@@ -407,6 +496,10 @@ def is_download_candidate(href, download_attr, text=''):
 
 def _prompt_hash(text):
     return hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
+
+
+def prompt_length(text):
+    return len(' '.join(text.split()).encode('utf-16-le')) // 2
 
 
 def _filename_pattern(name):
@@ -642,42 +735,91 @@ class ChatGPTPage:
         if actual != expected:
             raise ChatGPTBrowserError('navigation_failed',
                 'The saved ChatGPT conversation did not open.')
-        loaded = self._poll(lambda: self.page.locator(
-            '[data-message-author-role="user"], [data-turn="user"], ' + ASSISTANT_SELECTOR).count() > 0, timeout)
+        loaded = self._poll(lambda: self.page.locator(USER_SELECTOR + ', ' + ASSISTANT_SELECTOR).count() > 0, timeout)
         if not loaded:
             raise ChatGPTBrowserError('navigation_failed',
                 'The saved ChatGPT conversation has no loaded messages.')
 
-    def messages(self):
-        return self.page.evaluate(MESSAGES_JS)
+    def messages(self, prompt_sha256=None, length=None):
+        rows = self.page.evaluate(MESSAGES_JS, {'promptHash': prompt_sha256, 'promptLength': length})
+        for row in rows:
+            if row['role'] == 'user' and not row['key'] and row['text'].strip():
+                # Some layouts mark the user text but omit its provider message ID.
+                # The matcher only accepts a unique full prompt after the saved boundary.
+                row['key'] = 'prompt:' + _prompt_hash(row['text'])
+            if row['role'] == 'assistant' and row.get('renderedPath') and row['text'].strip():
+                row['key'] = 'rendered-answer:' + _prompt_hash(row['text'])
+        return rows
 
     def conversation_boundary(self):
         return [message['key'] for message in self.messages()]
 
-    def confirm_submission(self, boundary, prompt_sha256, filenames, timeout_ms=None):
+    def confirm_submission(self, state, timeout_ms=None, *, expected_url=None, checkpoint=None):
+        boundary = state['boundary']
+        reason = 'conversation_url_missing'
+        attachment_label_count = 0
+
         def match():
-            state = self._classify()
-            if state in {'login_required', 'human_verification_required'}:
-                _state_error(state)
-            if not _try_conversation_url(self.url):
+            nonlocal reason, attachment_label_count
+            page_state = self._classify()
+            if page_state in {'login_required', 'human_verification_required'}:
+                _state_error(page_state)
+            url = _try_conversation_url(self.url)
+            if not url:
+                reason = 'conversation_url_missing'
                 return None
-            messages = self.messages()
+            known_url = expected_url or state.get('observed_conversation_url')
+            if known_url and url != known_url:
+                reason = 'conversation_changed'
+                return None
+            if not state.get('observed_conversation_url'):
+                _remember(state, checkpoint, observed_conversation_url=url, conversation_observed_at=time.time())
+            messages = self.messages(state['prompt_sha256'], state.get('prompt_length'))
             if [message['key'] for message in messages[:len(boundary)]] != boundary:
+                reason = 'conversation_boundary_changed'
                 return None
             users = [message for message in messages[len(boundary):] if message['role'] == 'user']
             if len(users) != 1:
+                reason = 'ambiguous_user_message' if users else 'user_message_missing'
                 return None
             user = users[0]
-            if (user['key'] and user['key'] not in boundary and _prompt_hash(user['text']) == prompt_sha256
-                    and _matches_attachment_names(user, filenames)):
-                return user['key']
+            if not user['key'] or user['key'] in boundary:
+                reason = 'message_identity_missing'
+            elif sum(candidate['key'] == user['key'] for candidate in messages) != 1:
+                reason = 'ambiguous_user_message'
+            elif _prompt_hash(user['text']) != state['prompt_sha256']:
+                reason = 'prompt_mismatch'
+            elif not _matches_attachment_names(user, state['filenames']):
+                reason = 'attachments_mismatch'
+                attachment_label_count = len(user['filenames'])
+            else:
+                return user['key'], url
             return None
 
-        key = self._poll(match, timeout_ms)
-        if not key:
+        confirmed = self._poll(match, timeout_ms)
+        if not confirmed:
+            fields = {'submission_failure': reason}
+            if reason == 'attachments_mismatch':
+                page_text = self._body_text()
+                fields['attachment_check'] = {
+                    'turn_label_count': attachment_label_count,
+                    'expected_names_visible_on_page': sum(
+                        bool(re.search(_filename_pattern(name), page_text)) for name in state['filenames']),
+                }
+            if reason == 'user_message_missing':
+                try:
+                    fields['observed_message_markers'] = self.page.evaluate(MESSAGE_MARKERS_JS)
+                except (SoftTimeLimitExceeded, MemoryError):
+                    raise
+                except Exception:
+                    pass
+            _remember(state, checkpoint, **fields)
             raise ChatGPTBrowserError('submission_unconfirmed',
-                'Workspace could not verify which ChatGPT turn accepted the prompt.')
-        return key
+                'Workspace could not verify which ChatGPT turn accepted the prompt.',
+                details={'reason': reason})
+        user_key, url = confirmed
+        _remember(state, checkpoint, user_key=user_key, conversation_url=url, submission_failure=None,
+                  attachment_check=None)
 
     def _raise_if_uploading_error(self):
         locator = self.page.locator('[role="alert"]')
@@ -812,6 +954,14 @@ class ChatGPTPage:
 
     def _message_locator(self, key):
         kind, _, identifier = key.partition(':')
+        if kind == 'rendered-answer':
+            matching = [row for row in self.messages()
+                        if row['role'] == 'assistant' and row['key'] == key and row['renderedPath']]
+            if len(matching) == 1:
+                locator = self.page.locator(matching[0]['renderedPath'])
+                if locator.count() == 1 and _prompt_hash(locator.inner_text()) == identifier:
+                    return locator
+            raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response is missing or ambiguous.')
         attribute = {'message': 'data-message-id', 'turn': 'data-turn-id'}.get(kind)
         if not attribute or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,160}', identifier):
             raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT message identity is invalid.')
@@ -828,8 +978,9 @@ class ChatGPTPage:
         scope = message.locator(RESPONSE_CONTAINER_SELECTOR)
         return scope if scope.count() == 1 else message
 
-    def _turn_messages(self, user_key, prompt_sha256):
-        messages = self.messages()
+    def _turn_messages(self, user_key, prompt_sha256, length=None):
+        messages = (self.messages(prompt_sha256, length)
+                    if user_key.startswith('prompt:') else self.messages())
         matches = [index for index, message in enumerate(messages)
                    if message['role'] == 'user' and message['key'] == user_key]
         if len(matches) != 1:
@@ -844,7 +995,8 @@ class ChatGPTPage:
             assistants.append(message)
         return user, assistants
 
-    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None):
+    def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None,
+                            length=None):
         deadline = time.monotonic() + self._ms(timeout_ms) / 1000
         last_answer = None
         last_change = time.monotonic()
@@ -852,7 +1004,7 @@ class ChatGPTPage:
             state = self._classify()
             if state in {'login_required', 'human_verification_required'}:
                 _state_error(state)
-            user, assistants = self._turn_messages(user_key, prompt_sha256)
+            user, assistants = self._turn_messages(user_key, prompt_sha256, length)
             stop_visible = self._visible_selector(STOP_BUTTON_SELECTOR) is not None
             candidate = assistants[-1] if assistants else None
             if candidate and candidate['key'] and not stop_visible:
@@ -931,18 +1083,11 @@ class ChatGPTPage:
                 pass
         return {'format_version': 2, 'source_format': 'markdown', 'title': title, 'markdown': text}
 
-    def wait_for_conversation_url(self, timeout_ms=None):
-        result = self._poll(lambda: _try_conversation_url(self.url), timeout_ms)
-        if not result:
-            raise ChatGPTBrowserError('navigation_failed',
-                'ChatGPT did not return a conversation URL after sending the prompt.')
-        return result
-
-    def _file_candidates(self, user_key, assistant_key, prompt_sha256):
+    def _file_candidates(self, user_key, assistant_key, prompt_sha256, length):
         state = self._classify()
         if state in {'login_required', 'human_verification_required'}:
             _state_error(state)
-        user, assistants = self._turn_messages(user_key, prompt_sha256)
+        user, assistants = self._turn_messages(user_key, prompt_sha256, length)
         if user is None or not assistants or assistants[-1]['key'] != assistant_key:
             raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response is no longer available.')
         assistant = assistants[-1]
@@ -1022,6 +1167,18 @@ class ChatGPTPage:
         if toggle is not None and toggle.get_attribute('aria-expanded') == 'false':
             toggle.click(timeout=self.action_timeout_ms)
 
+    def _card_download_control(self, card):
+        # ChatGPT also renders Download on the verified file's own resource
+        # row. Use it only when there is exactly one preview and download in that row.
+        return card.evaluate_handle(r'''(preview, selector) => {
+          const row = preview.closest('[class~="group/resource-row"]');
+          if (!row) return null;
+          const previews = row.querySelectorAll(selector);
+          const downloads = row.querySelectorAll('button[aria-label="Download file"]');
+          return previews.length === 1 && previews[0] === preview && downloads.length === 1
+            ? downloads[0] : null;
+        }''', FILE_PREVIEW_SELECTOR).as_element()
+
     def _preview_viewer(self, candidate, card, timeout_ms):
         if self._visible_selector(FILE_PREVIEW_CLOSE_SELECTOR) is not None:
             raise ChatGPTBrowserError('download_failed', 'A ChatGPT file viewer was already open.')
@@ -1050,7 +1207,7 @@ class ChatGPTPage:
         return result
 
     def download_generated_files(self, download_dir, *, user_key, assistant_key, prompt_sha256,
-                                 expected_ids=(), remember=None, guard=None, timeout_ms=None):
+                                 expected_ids=(), remember=None, guard=None, timeout_ms=None, length=None):
         directory = Path(download_dir)
         if directory.exists() and directory.is_symlink():
             raise ChatGPTBrowserError('download_failed', 'The download directory cannot be a symlink.')
@@ -1060,7 +1217,7 @@ class ChatGPTPage:
         known = set(expected_ids)
 
         def scan():
-            candidates, ambiguous = self._file_candidates(user_key, assistant_key, prompt_sha256)
+            candidates, ambiguous = self._file_candidates(user_key, assistant_key, prompt_sha256, length)
             if candidates.keys() - known:
                 known.update(candidates)
                 if remember is not None:
@@ -1105,7 +1262,12 @@ class ChatGPTPage:
                             or label.removeprefix('Open preview of ').strip() != candidate.name))):
                     raise ChatGPTBrowserError('download_failed', 'ChatGPT changed the selected file before download.')
                 if candidate.preview:
-                    viewer, control = self._preview_viewer(candidate, control, timeout)
+                    card_download = self._card_download_control(control)
+                    if card_download is None:
+                        viewer, control = self._preview_viewer(candidate, control, timeout)
+                    else:
+                        control.hover(timeout=timeout)
+                        control = card_download
                 with self.page.expect_download(timeout=timeout) as download_info:
                     control.click(timeout=timeout)
                 download = download_info.value
@@ -1234,18 +1396,22 @@ def _deadline(timeout_seconds):
     return remaining_ms
 
 
+def _remember(state, checkpoint, **changes):
+    if checkpoint is not None:
+        checkpoint(changes)
+    state.update(changes)
+
+
 def _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard, *, read_canvas):
     def save(**changes):
-        if checkpoint is not None:
-            checkpoint(changes)
-        state.update(changes)
+        _remember(state, checkpoint, **changes)
 
     wait_ms = remaining_ms()
     if state.get('assistant_key'):
         wait_ms = min(wait_ms, _action_timeout_ms())
     assistant_key, response = page.wait_for_completion(
         state['user_key'], state['prompt_sha256'], timeout_ms=wait_ms,
-        assistant_key=state.get('assistant_key'))
+        assistant_key=state.get('assistant_key'), length=state.get('prompt_length'))
     if 'response' in state and response != state['response']:
         raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT response content has changed.')
     if 'response' not in state:
@@ -1257,7 +1423,8 @@ def _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard
         save(output_draft=None)
     files = page.download_generated_files(
         download_dir, user_key=state['user_key'], assistant_key=assistant_key,
-        prompt_sha256=state['prompt_sha256'], expected_ids=state.get('expected_files', ()),
+        prompt_sha256=state['prompt_sha256'], length=state.get('prompt_length'),
+        expected_ids=state.get('expected_files', ()),
         remember=lambda identities: save(expected_files=identities), guard=guard, timeout_ms=remaining_ms())
     if not response and not files:
         raise ChatGPTBrowserError('extraction_failed', 'The completed ChatGPT turn had no readable response or downloadable files.')
@@ -1270,22 +1437,26 @@ def _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard
 
 
 def resume_capture(*, state, download_dir, timeout_seconds=None, cdp_url=None, checkpoint=None, guard=None):
-    """Recover files from a confirmed turn without access to the send path."""
-    canonical = validate_conversation_url(state.get('conversation_url'))
-    if not state.get('user_key') or not state.get('prompt_sha256'):
-        raise ChatGPTBrowserError('submission_unconfirmed', 'Workspace has no confirmed ChatGPT turn to reopen.')
+    """Reopen a saved conversation without access to the send path."""
+    state = dict(state)
+    canonical = validate_conversation_url(state.get('conversation_url') or state.get('observed_conversation_url'))
+    if not state.get('prompt_sha256') or (not state.get('user_key') and 'boundary' not in state):
+        raise ChatGPTBrowserError('submission_unconfirmed', 'Workspace has no saved ChatGPT submission to verify.')
     remaining_ms = _deadline(timeout_seconds)
     with _profile_lock():
         with _open_chatgpt_page(cdp_url=cdp_url) as page:
             page.open_conversation(canonical, timeout_ms=min(remaining_ms(), _action_timeout_ms()))
 
             def verify_user():
-                user, _ = page._turn_messages(state['user_key'], state['prompt_sha256'])
+                user, _ = page._turn_messages(state['user_key'], state['prompt_sha256'], state.get('prompt_length'))
                 return user is not None and _matches_attachment_names(user, state.get('filenames', ()))
 
-            if not page._poll(verify_user, min(remaining_ms(), _action_timeout_ms())):
+            if not state.get('user_key'):
+                page.confirm_submission(state, timeout_ms=min(remaining_ms(), SUBMISSION_CONFIRM_TIMEOUT_MS),
+                                        expected_url=canonical, checkpoint=checkpoint)
+            elif not page._poll(verify_user, min(remaining_ms(), _action_timeout_ms())):
                 raise ChatGPTBrowserError('turn_unconfirmed', 'Workspace could not reopen the saved ChatGPT user message.')
-            return _capture_response(page, dict(state), download_dir, remaining_ms, checkpoint, guard,
+            return _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard,
                                      read_canvas=False)
 
 
@@ -1328,6 +1499,7 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
             if staged:
                 page.upload_files(staged, timeout_ms=remaining_ms())
             state = {'send_started': True, 'prompt_sha256': _prompt_hash(prompt),
+                     'prompt_length': prompt_length(prompt),
                      'filenames': [item.get('filename') or Path(item['staged_path']).name for item in staged]}
 
             def before_send():
@@ -1336,14 +1508,7 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
                     checkpoint(state)
 
             page.send_prompt(prompt, timeout_ms=remaining_ms(), before_send=before_send)
-            user_key = page.confirm_submission(state['boundary'], state['prompt_sha256'], state['filenames'],
-                                               timeout_ms=min(remaining_ms(), _action_timeout_ms()))
-            conversation_url_result = page.wait_for_conversation_url(
-                timeout_ms=min(remaining_ms(), _action_timeout_ms()))
-            if canonical and conversation_url_result != canonical:
-                raise ChatGPTBrowserError('submission_unconfirmed', 'ChatGPT opened a different conversation after Send.')
-            confirmed = {'user_key': user_key, 'conversation_url': conversation_url_result}
-            if checkpoint is not None:
-                checkpoint(confirmed)
-            state.update(confirmed)
+            _remember(state, checkpoint, send_click_returned_at=time.time())
+            page.confirm_submission(state, timeout_ms=min(remaining_ms(), SUBMISSION_CONFIRM_TIMEOUT_MS),
+                                    expected_url=canonical, checkpoint=checkpoint)
             return _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard, read_canvas=True)

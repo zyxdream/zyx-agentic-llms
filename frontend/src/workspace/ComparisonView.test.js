@@ -72,14 +72,15 @@ test('retries a failed generator and judge through their handlers', () => {
   expect(props.onJudgeRetry).toHaveBeenCalledWith('wf_judge');
 });
 
-test('retries only ChatGPT capture for a confirmed turn and hides retry for an uncertain send', () => {
+test.each([['capture', 'Retry download'], ['confirm', 'Verify ChatGPT submission']])(
+  'reuses the ChatGPT retry endpoint for %s and hides retry without a saved target', (mode, label) => {
   const failed = generator({
     run_id: 'wf_chatgpt', model: {key: 'chatgpt-web', label: 'ChatGPT (Web)'},
-    status: 'failed', retry_mode: 'capture', value: {capture_outcome: 'capture_failed'}
+    status: 'failed', retry_mode: mode, value: {capture_outcome: 'capture_failed'}
   });
   const props = renderView({run: run({status: 'failed', ready: true, generators_completed: false,
     generators: [generator(), failed]})});
-  fireEvent.click(screen.getByRole('button', {name: 'Retry download'}));
+  fireEvent.click(screen.getByRole('button', {name: label}));
   expect(props.onGeneratorAction).toHaveBeenCalledWith('wf_chatgpt', 'retry');
   expect(screen.getByText('OpenAI summary.')).toBeInTheDocument();
   expect(screen.queryByText('Judges')).not.toBeInTheDocument();

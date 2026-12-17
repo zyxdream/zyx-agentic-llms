@@ -296,8 +296,9 @@ def test_cancellation_during_browser_turn_fences_late_result_and_cleans_files(
     assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 0
 
 
+@pytest.mark.parametrize('confirmed', [True, False])
 def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capture(
-        external_comparison, monkeypatch, tmp_path):
+        external_comparison, monkeypatch, tmp_path, confirmed):
     c = external_comparison
     comparisons.stop(c.row, 'Use the judged comparison fixture.', cancelled=True)
     c.client.application.config['AGENT_PYTHON_STORAGE_DIR'] = str(tmp_path / 'storage')
@@ -320,8 +321,11 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
         yield {'query': c.data['query'], 'files': [{'file_id': 'doc-1'}]}
 
     def failed_after_send(*, checkpoint, download_dir, **kwargs):
-        checkpoint({'send_started': True, 'prompt_sha256': 'saved-digest'})
+        checkpoint({'send_started': True, 'prompt_sha256': 'saved-digest', 'boundary': []})
         on_send.append(db.session.get(WorkspaceRun, b.id).lease_token)
+        if not confirmed:
+            checkpoint({'observed_conversation_url': url, 'submission_failure': 'attachments_mismatch'})
+            raise chatgpt_browser.ChatGPTBrowserError('submission_unconfirmed', 'Wait for the attachment.')
         checkpoint({'conversation_url': url, 'user_key': 'message:user'})
         checkpoint({'assistant_key': 'message:assistant', 'response': 'B saved answer',
                     'output_draft': None, 'expected_files': ['file:one']})
@@ -334,11 +338,15 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
         with pytest.raises(WorkflowStopped):
             external_generators._save_capture_state(b.id, on_send[0], {'user_key': 'message:wrong'})
         db.session.rollback()
+        if not confirmed:
+            assert 'user_key' not in state and state['observed_conversation_url'] == url
+            checkpoint({'conversation_url': url, 'user_key': 'message:user', 'submission_failure': None})
         download_dir.mkdir(parents=True)
         path = download_dir / 'report.md'
         content = b'# Recovered file'
         path.write_bytes(content)
-        return chatgpt_browser.TurnResult(response=state['response'], output_draft=state['output_draft'],
+        return chatgpt_browser.TurnResult(response=state.get('response', 'B confirmed answer'),
+            output_draft=state.get('output_draft'),
             generated_files=[{'filename': path.name, 'path': str(path), 'file_size': len(content),
                               'sha256': hashlib.sha256(content).hexdigest()}],
             chatgpt_conversation_url=url, capture_outcome='captured')
@@ -349,8 +357,8 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
     assert advance_external(b) == {'failed': True}
     failed = db.session.get(WorkspaceRun, b.id)
     public = external_generators.status(failed)
-    assert public['retry_mode'] == 'capture'
-    assert public['value']['capture_outcome'] == 'capture_failed'
+    assert public['retry_mode'] == ('capture' if confirmed else 'confirm')
+    assert public['value'].get('capture_outcome') == ('capture_failed' if confirmed else None)
     assert 'chatgpt_conversation_url' not in public['value'] and 'capture_state' not in public
     assert comparison_judges.judges(c.row)[0].status == 'pending'
     summaries = c.client.get(c.url).json['comparisons']
@@ -363,8 +371,9 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
     assert c.client.post(endpoint).status_code == 400
     assert advance_external(b) == {'completed': True}
     assert len(on_send) == len(stage_calls) == len(capture_calls) == 1
-    assert capture_calls[0]['expected_files'] == ['file:one']
-    assert capture_calls[0]['user_key'] == 'message:user'
+    if confirmed:
+        assert capture_calls[0]['expected_files'] == ['file:one']
+        assert capture_calls[0]['user_key'] == 'message:user'
     assert json.loads(db.session.get(WorkspaceRun, b.id).result_json)['capture_outcome'] == 'captured'
     assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 1
     assert db.session.get(WorkspaceRun, a.id).result_json == workspace_result

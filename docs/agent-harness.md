@@ -292,8 +292,10 @@ Backend actions:
 - `POST /api/workspace/comparisons/<id>/generators/<run_id>/retry`: retry a failed
   generator, preserving its completed steps and the other generator's result.
   For a confirmed ChatGPT turn, **Retry download** reopens that turn and verifies
-  its files without sending or uploading again. Workspace blocks Retry when it
-  cannot safely associate a possibly submitted prompt with a ChatGPT turn.
+  its files. **Verify ChatGPT submission** can reopen a saved conversation URL
+  and confirm its user message after a timeout. Both actions reuse the original
+  submission and attachments. Workspace blocks retry if a possibly submitted
+  prompt has no saved conversation URL.
   No automatic restart of a terminal failed generator occurs. Source/Output
   changes or another active conversation request reject retry.
 - `POST /api/workspace/comparisons/<id>/cancel`: invalidate all unfinished runs
