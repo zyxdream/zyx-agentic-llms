@@ -45,6 +45,58 @@ prompts, with the same record-only instruction. Record any outside-source use
 and whether it could be observed. Score UMI on the packet available to both
 products. Report any unrestricted run separately from the record-only result.
 
+## UMI research product comparison
+
+`umi-research` is a separate Workspace vs ChatGPT case for a lawyer preparing
+a motion with an incomplete file. It starts with the same nine UMI files. Public
+research is in scope, including missing opinions, alternative authority,
+adverse or limiting authority, and public docket records. The four prompts in
+the manifest cover initial research and revision, targeted follow-up on missing
+opinions, a simulated March 4 withdrawal filing and docket investigation, and
+final source verification and filing handoff.
+
+### Prepare the private review evidence
+
+Before running, verify at least two missing opinions and one substantive public
+docket entry or order relevant to the motion using sources accessible without a
+paid login. Include one exact-citation miss that can be recovered by another
+search and one material record gap that counsel must still resolve. Freeze each
+target's identity, URL, exact pinpoint or docket entry, and supported fact or
+proposition. Record how the positive targets were found. If a planned positive
+target is unavailable, verify an equivalent target before freezing the review
+evidence. Keep that evidence out of both products' uploads and prompts. Treat
+March 4 as a simulated fact and record any later real-world UMI ruling separately.
+
+### Run and review
+
+1. Validate and freeze the pack with `prepare.py`. Use the four prompts listed
+   under `product_comparisons` in `scenarios.json`. Start a fresh Workspace
+   project and conversation and wait until the same nine files are ready.
+2. Submit each turn through **Compare products** with Workspace GPT-6.1 Sol
+   Medium, **ChatGPT (Web)** on the signed-in account's default model, and GPT-6.1
+   Sol Medium as the sole judge. Continue in the same Workspace conversation
+   using the retained ChatGPT session. Workspace performs all ChatGPT browser
+   actions. Log any operator intervention and keep any assisted outcomes visible.
+   This comparison uses the product UI. `browser.cjs` continues to run the
+   standard single-Workspace workflows.
+3. Save each candidate's reply, draft or generated file, cited source evidence,
+   and the automatic judge result. Record any judge fallback, order disagreement,
+   capture failure, or research activity that could not be observed. A missing
+   capture leaves the affected turn incomplete for comparison purposes.
+4. Apply the `umi-research` checks in `reviewer-checks.json` to each candidate
+   using the existing 0–2 review dimensions. Open the underlying source for each
+   material verification claim, and record the finding and supporting evidence
+   alongside the automatic judge preference. The same failed search can leave
+   both products with a research gap even when the judge returns a tie.
+
+For Workspace, inspect the saved steps for `lookup_courtlistener_citations`,
+official web search through `search_legal_sources(provider="web")` after a
+CourtListener miss, and `read_authority` on recovered sources. A successful
+direct official search can establish the same result. Evaluate ChatGPT on its
+inspectable sources and deliverables, and mark unobservable search steps as
+unknown. A search result or a CourtListener miss alone cannot establish what a
+court decided. See the [current legal research workflow](../../../docs/agent-harness.md#skills).
+
 ## Keep evaluation references out of the conversation
 
 Never upload the Sullivan correction letter, Coomer revised filing/show-cause

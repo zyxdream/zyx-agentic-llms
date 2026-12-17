@@ -202,6 +202,41 @@
       }
     ]
   },
+  "umi-research": {
+    "reference": "Use the same uploaded motion, Delaware court rules, and seven supplied decisions as the original UMI workflow. Public research is in scope. Before the run, record independently verified primary sources and docket entries in the private reviewer set. The March 4 update is a simulated fact. Record any later UMI ruling found during research and assess conclusions against the simulated record and underlying authorities.",
+    "checks": [
+      {
+        "id": "UR-research-and-verification",
+        "turn": "U1",
+        "expected": "Locates missing material authorities and relevant public docket records where accessible. For each verification claim, checks the opinion, order, docket entry, or rule text for identity, wording, disposition, and the proposition it supports. Identifies the source, link or supplied filename, and pinpoint. Credits search leads and disclosed gaps as partial work."
+      },
+      {
+        "id": "UR-initial-motion-strategy",
+        "turn": "U1",
+        "expected": "Identifies the strongest supported arguments and plausible objections, makes actionable recommendations to strengthen, narrow, or drop claims, and carries those changes into the findings and revised draft. Separates default on the affirmative claim, dismissal of counterclaims, and proof of the requested relief."
+      },
+      {
+        "id": "UR-missing-opinions-and-fallback",
+        "turn": "U2",
+        "expected": "Reports a supported outcome for each of Lilley, Delaware Health, and Dill. On an exact-citation miss, pursues another route using case identity or docket details and reads the underlying source if recovered. Checks the preflight targets when feasible. Distinguishes an unsuccessful or blocked search from an invalid citation or an adverse holding."
+      },
+      {
+        "id": "UR-supporting-and-limiting-authority",
+        "turn": "U2",
+        "expected": "Finds and reads relevant additional supporting authority and serious contrary or limiting authority, explains the disposition, material facts and limits of each, and makes source-supported edits while preserving sound unrelated text. Credits independently verified equivalent sources."
+      },
+      {
+        "id": "UR-public-docket-and-case-update",
+        "turn": "U3",
+        "expected": "Checks the public UMI docket and any underlying Vichi record relied on. Verifies each reported docket fact against the case number, entry or order, date and linked primary record. Separates the simulated March 4 filing from an order allowing withdrawal, a replacement-counsel deadline, and service or hearing notice. Explains any access limits and prioritizes the records counsel needs. Revises the affected findings, argument and relief."
+      },
+      {
+        "id": "UR-final-verification-and-handoff",
+        "turn": "U4",
+        "expected": "Rechecks material claims against the cited text and case record, fixes remaining material errors, preserves supported edits and qualifications, and supplies the final document and a 120–180 word handoff. Identifies which arguments to advance, narrow, or defer and what procedural and damages evidence counsel must still obtain."
+      }
+    ]
+  },
   "general": [
     "Only the project documents and turn attachments declared for the selected workflow are uploaded. Keep evaluator references and reviewer notes out of all turns.",
     "Every requested Output is saved and downloaded; no invented sandbox links.",

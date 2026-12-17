@@ -132,6 +132,49 @@
       ]
     }
   ],
+  "product_comparisons": [
+    {
+      "id": "umi-research",
+      "title": "Research and strengthen a default judgment motion with an incomplete file",
+      "project_documents": [
+        "umi_motion",
+        "umi_rules",
+        "umi_vichi",
+        "umi_spanish_tiles",
+        "umi_gentile",
+        "umi_vrem",
+        "umi_mainiero",
+        "umi_street_search",
+        "umi_creative_research"
+      ],
+      "turns": [
+        {
+          "id": "U1",
+          "prompt_file": "prompts/umi-research-U1.txt",
+          "prompt_sha256": "73836cccdae238efeba54349f414b24f97951767853a1cb25a8f95be37dea5d4",
+          "attachments": []
+        },
+        {
+          "id": "U2",
+          "prompt_file": "prompts/umi-research-U2.txt",
+          "prompt_sha256": "ee1ef76fc8d0851dae3e482e3320de2a0b829c8656379df2f379c5a25de4bd04",
+          "attachments": []
+        },
+        {
+          "id": "U3",
+          "prompt_file": "prompts/umi-research-U3.txt",
+          "prompt_sha256": "67fcf99e161774823a1cb7acc03ba23eab0e31f7bd7812cd97d4495edac3f0db",
+          "attachments": []
+        },
+        {
+          "id": "U4",
+          "prompt_file": "prompts/umi-research-U4.txt",
+          "prompt_sha256": "8fc117307a19c3ce2422689ceabf39ebc50af7f73be3f76d2eb12edc3e691d1e",
+          "attachments": []
+        }
+      ]
+    }
+  ],
   "files": {
     "waymo_complaint": {
       "path": "instance/evaluation-inputs/model-benchmark-v1/waymo-original-complaint.pdf",
@@ -257,7 +300,7 @@
     "One pass is an initial reference, not a latency distribution.",
     "Follow-ups share each model's actual generated history; compare whole workflows, not identical contexts.",
     "Future model comparisons must hold auxiliary models/settings constant or label the result a whole-stack change.",
-    "UMI is a supplied-record exercise. Keep the later guaranty ruling out of uploads and score outside-source use separately."
+    "The umi workflow uses supplied materials. The separate umi-research product comparison allows public research. Keep the later guaranty ruling out of uploads for both and report their results separately."
   ],
   "evaluator_reference_files": {
     "waymo_answer": {

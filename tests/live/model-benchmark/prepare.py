@@ -14,7 +14,7 @@ def validate(cfg):
  forbidden_paths={str((ROOT/p).resolve()) for p in cfg.get('held_out_from_uploads',[])}
  forbidden_hashes={f['sha256'] for f in references.values()}
  used=[]
- for w in cfg['workflows']:
+ for w in [*cfg['workflows'],*cfg.get('product_comparisons',[])]:
   used.extend(w['project_documents'])
   for t in w['turns']:
    used.extend(t['attachments'])
@@ -40,7 +40,9 @@ def main():
  cfg=json.loads((PACK/'scenarios.json').read_text())
  validate(cfg)
  if a.validate_only:
-  print(json.dumps({'valid':True,'files':len(cfg['files']),'turns':sum(len(w['turns']) for w in cfg['workflows']),'evaluator_references':len(cfg.get('evaluator_reference_files',{}))}));return
+  print(json.dumps({'valid':True,'files':len(cfg['files']),'turns':sum(len(w['turns']) for w in cfg['workflows']),
+    'product_comparison_turns':sum(len(w['turns']) for w in cfg.get('product_comparisons',[])),
+    'evaluator_references':len(cfg.get('evaluator_reference_files',{}))}));return
  if not re.fullmatch(r'[a-zA-Z0-9_-]+',a.label) or not 1024<=a.cdp_port<=65535:p.error('Use a plain label and valid local CDP port.')
  out=ROOT/'artifacts'/('model-benchmark-'+a.label+'-'+datetime.now().strftime('%Y%m%d-%H%M%S'));out.mkdir(parents=True)
  for name in ('scenarios.json','reviewer-checks.json'):shutil.copyfile(PACK/name,out/name)

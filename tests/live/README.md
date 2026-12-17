@@ -56,6 +56,8 @@ are held out from uploads.
 The default run contains all 14 turns. To run UMI alone, append `umi` after
 `run`. The ten v2 turns and their inputs are unchanged. See the
 [pack instructions](model-benchmark/README.md) for staging the UMI packet.
+The separate four-turn [UMI research product comparison](model-benchmark/README.md#umi-research-product-comparison)
+uses **Compare products** to test public legal research with the same packet.
 
 ```sh
 .venv/bin/python tests/live/model-benchmark/prepare.py --validate-only
