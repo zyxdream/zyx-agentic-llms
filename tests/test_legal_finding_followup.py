@@ -140,18 +140,54 @@ def test_umi_u3_checks_the_supplied_notice_rules_before_revising(agent, monkeypa
     assert record(after['artifact_id'])['open_questions'] == gaps
     assert record(before['entry_ids'][0])['text'] == pending
 
+    placeholder = 'Confirm service of the notice on the proper recipient at least three days before the hearing.'
+    incomplete = UMI_U2.replace(UMI_NOTICE, placeholder)
+    finding = ('Replace “proper recipient” with the Rule 5(b) recipient while counsel remains. '
+               'Specify the Rule 5(f) proof and Rule 6(a) timing. Leave compliance conditional.')
+
     def write(**kwargs):
-        assert kwargs['target']['markdown'] == UMI_U2
         assert 'Compliance remains unverified' in kwargs['instructions']
-        assert [item['artifact_id'] for item in kwargs['materials']] == materials
-        assert 'attorney of record' in kwargs['materials'][1]['text']
-        return document_drafts.MarkdownDraftResult(title='UMI',
-            markdown=kwargs['target']['markdown'].replace(UMI_NOTICE, UMI_U3_NOTICE), update_court_format=False)
+        target, supporting = kwargs['target'], kwargs['materials']
+        assert [item['artifact_id'] for item in supporting[:2]] == materials
+        assert 'attorney of record' in supporting[1]['text']
+        if target['markdown'] == UMI_U2:
+            old, new = UMI_NOTICE, placeholder
+        else:
+            assert target['markdown'] == incomplete
+            assert supporting[2]['text'] == finding
+            old, new = placeholder, UMI_U3_NOTICE
+        return document_drafts.apply_revision(target, document_drafts.MarkdownRevisionResult(
+            mode='patch', title=None, markdown=None, update_court_format=False,
+            replacements=[{'old_text': old, 'new_text': new}]))
 
     monkeypatch.setattr(document_drafts, 'write_document', write)
-    candidate = step(row, monkeypatch, 'revise_draft', {'target': 'working_draft',
+    revise = {'target': 'working_draft',
         'revision_mode': 'general_revision', 'domain': 'legal', 'material_ids': materials,
-        'instructions': 'Update the notice finding and preserve unrelated text.'})
+        'instructions': 'Update the notice finding and preserve unrelated text.'}
+    first_candidate = step(row, monkeypatch, 'revise_draft', revise)
+    first_id = first_candidate['artifact_id']
+    assert record(first_id)['draft']['markdown'] == incomplete
+    def review(prompt, **kwargs):
+        _, targets = prompt.split('\nTargets under review:\n', 1)
+        saved_draft, supporting = targets.split('\nSupporting materials (source evidence and prior generated work are labeled):\n')
+        target, = json.loads(saved_draft)
+        assert target['artifact_id'] == first_id and target['draft']['markdown'] == incomplete
+        sources = json.loads(supporting)
+        assert [item['artifact_id'] for item in sources] == materials
+        assert all(rule in sources[1]['text'] for rule in ('Rule 5(b)', 'Rule 5(f)', 'Rule 6(a)'))
+        return finding
+
+    monkeypatch.setattr(base, 'chat_completion', review)
+    analysis = step(row, monkeypatch, 'analyze_material', {'target_ids': [first_id], 'domain': 'legal',
+        'instructions': 'Check whether the saved notice language explains recipient, proof and timing.',
+        'material_ids': materials})
+    analysis_id = analysis['artifact_id']
+    read = {'ranges': [], 'start': 0, 'end': None}
+    assert finding in step(row, monkeypatch, 'read_sources', read | {'artifact_id': analysis_id})['text']
+    candidate = step(row, monkeypatch, 'revise_draft', revise | {'material_ids': [*materials, analysis_id]})
+    assert candidate['base_candidate_id'] == first_id and candidate['editing_method'] == 'patch'
+    inspected = step(row, monkeypatch, 'read_sources', read | {'artifact_id': candidate['artifact_id']})
+    assert json.loads(inspected['text'])['draft']['markdown'] == UMI_U2.replace(UMI_NOTICE, UMI_U3_NOTICE)
     step(row, monkeypatch, 'complete_task', {'response': UMI_U3_NOTICE, 'candidate_id': candidate['artifact_id']})
     draft = state(row)['draft']['markdown']
     assert UMI_U3_NOTICE in draft and draft.replace(UMI_U3_NOTICE, UMI_NOTICE) == UMI_U2

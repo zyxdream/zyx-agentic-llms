@@ -363,7 +363,10 @@ def test_metadata_heavy_report_preserves_full_scope_and_gap_disclosure(agent, mo
         agent, json.loads(agent.data_json)['document_snapshot'])
 
 
-def test_completion_reading_limits_group_sessions_and_questions(agent, monkeypatch):
+def test_completion_groups_reading_limits_and_keeps_questions_in_working_notes(agent, monkeypatch):
+    questions = ['Which version applies?', 'Is the exhibit available?']
+    execute(agent, monkeypatch, 'save_reading_notes', {'expected_revision': 0,
+        'brief': 'Source review underway.', 'open_questions': questions, 'entries': []})
     uid = file_id(agent)
     for mode in ('selective', 'selective', 'full'):
         execute(agent, monkeypatch, 'read_documents', start(uid, mode))
@@ -374,18 +377,15 @@ def test_completion_reading_limits_group_sessions_and_questions(agent, monkeypat
         session['documents'][0]['extraction'] = {'status': 'unverified', 'gap_count': 2}
         db.session.get(AgentArtifact, reading_id).content_json = json.dumps(session)
     db.session.commit()
-    monkeypatch.setattr(reading, 'latest_notes', lambda _: (None, {
-        'revision': 1, 'entry_ids': [], 'open_questions': [
-            'Which version applies?', ' Which  version applies? ', 'Is the exhibit available?'],
-    }))
     completion = reading.completion_text(agent, snapshot)
     assert f'- {filename}: Some requested text remained unread.' in completion
     assert f'- {filename}: Extraction completeness could not be verified.' in completion
     assert completion.count(filename) == 2
     assert completion.count('Some requested text remained unread.') == 1
     assert completion.count('Extraction completeness could not be verified.') == 1
-    assert completion.count('Which version applies?') == 1
-    assert 'Is the exhibit available?' in completion
+    assert reading.notes_context(agent)['open_questions'] == questions
+    assert 'Outstanding:' not in completion
+    assert all(question not in completion for question in questions)
     assert 'requested text presented' not in completion and '2 gaps' not in completion
 
 

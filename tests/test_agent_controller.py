@@ -781,6 +781,118 @@ def test_analysis_finding_can_drive_a_real_candidate_revision(agent, monkeypatch
     assert state(agent)['draft_before'] == original
 
 
+def test_incident_report_reviews_saved_sections_against_original_evidence(agent, monkeypatch):
+    from backend.util import document_reading
+    from tests.test_agent_spreadsheets import add_input
+
+    source_text = '14:10 Rollback approved. Impact: checkout unavailable for 11 minutes.'
+    file_id = add_input(agent, monkeypatch, 'incident-log.txt', source_text.encode())
+    data = json.loads(agent.data_json)
+    agent.data_json = json.dumps({**data, 'query': 'Draft the incident timeline and impact from the supplied log.'})
+    db.session.commit()
+    operation(agent, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+        'ranges': [{'file_id': file_id, 'start': 0, 'end': len(source_text)}]})
+    source_id = last_result(agent)['artifact_id']
+    gap = 'Obtain the rollback execution log to confirm whether it ran.'
+    pending = 'Pending: draft the timeline and impact, then verify rollback against the incident log.'
+    operation(agent, monkeypatch, 'save_reading_notes', {'expected_revision': 0, 'brief': pending,
+        'open_questions': [gap], 'entries': []})
+
+    timeline = '14:10 Rollback completed.'
+    corrected = '14:10 Rollback approved. Execution remains unconfirmed.'
+    impact = '## Impact\n\nCheckout was unavailable for 11 minutes.'
+    initial = f'# Incident report\n\n## Timeline\n\n{timeline}'
+    assembled = f'{initial}\n\n{impact}'
+    conclusion = 'The log supports approval only. Change the completion claim and retain the execution gap.'
+    real_parse = base.chat_completion_parse
+    writer_calls = []
+
+    def writer(prompt, schema, **options):
+        if schema not in (document_drafts.MarkdownDraftResult, document_drafts.MarkdownRevisionResult):
+            return real_parse(prompt, schema, **options)
+        supplied = json.loads(prompt)
+        writer_calls.append(supplied)
+        evidence, *additional = supplied['materials']
+        assert evidence['artifact_id'] == source_id and source_text in evidence['text']
+        assert evidence['use_in_this_operation'] == 'Original incident log for chronology and impact.'
+        if schema is document_drafts.MarkdownDraftResult:
+            assert pending in supplied['instructions']
+            return schema(title='Incident report', markdown=initial, update_court_format=False)
+        target = supplied['target_document']['markdown']
+        if target == initial:
+            old, new = timeline, f'{timeline}\n\n{impact}'
+        else:
+            assert target == assembled and additional[0]['text'] == conclusion
+            old, new = timeline, corrected
+        return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+                      replacements=[{'old_text': old, 'new_text': new}])
+
+    monkeypatch.setattr(base, 'chat_completion_parse', writer)
+    use = {'artifact_id': source_id, 'purpose': 'Original incident log for chronology and impact.'}
+    evidence = {'material_ids': [source_id], 'material_uses': [use], 'domain': 'general'}
+    operation(agent, monkeypatch, 'create_draft', evidence | {'instructions': 'Write the timeline from the supplied log.'})
+    first_id = last_result(agent)['artifact_id']
+    revise = {'target': 'working_draft', 'revision_mode': 'general_revision'}
+    operation(agent, monkeypatch, 'revise_draft', evidence | revise | {'instructions': 'Add the impact section.'})
+    combined = last_result(agent)
+    assert combined['base_candidate_id'] == first_id
+    assembled_id = combined['artifact_id']
+    written = 'Timeline and impact saved. Pending: verify rollback wording against the incident log.'
+    operation(agent, monkeypatch, 'save_reading_notes', {'expected_revision': 1, 'brief': written,
+        'open_questions': [gap], 'entries': []})
+
+    def review(prompt, **options):
+        _, targets = prompt.split('\nTargets under review:\n', 1)
+        target_text, materials = targets.split('\nSupporting materials (source evidence and prior generated work are labeled):\n')
+        target, = json.loads(target_text)
+        source, = json.loads(materials)
+        assert target['artifact_id'] == assembled_id and target['draft']['markdown'] == assembled
+        assert source['artifact_id'] == source_id and source_text in source['text']
+        assert written in prompt
+        return conclusion
+
+    monkeypatch.setattr(base, 'chat_completion', review)
+    operation(agent, monkeypatch, 'analyze_material', evidence | {'target_ids': [assembled_id],
+        'instructions': 'Check the saved rollback claim against the incident log.'})
+    analysis_id = last_result(agent)['artifact_id']
+    operation(agent, monkeypatch, 'read_sources', {'artifact_id': analysis_id, 'ranges': [], 'start': 0, 'end': None})
+    assert conclusion in last_result(agent)['text']
+    operation(agent, monkeypatch, 'revise_draft', evidence | revise | {'material_ids': [source_id, analysis_id],
+        'instructions': 'Correct the rollback status and preserve the impact section.'})
+    revision = last_result(agent)
+    final_id = revision['artifact_id']
+    assert revision['base_candidate_id'] == assembled_id
+    assert revision['editing_method'] == 'patch'
+    operation(agent, monkeypatch, 'read_sources', {'artifact_id': final_id, 'ranges': [], 'start': 0, 'end': None})
+    inspected = json.loads(last_result(agent)['text'])['draft']['markdown']
+    assert inspected == assembled.replace(timeline, corrected)
+    report = json.loads(db.session.get(AgentArtifact, analysis_id).content_json)
+    assert report['resolved_target_ids'] == [assembled_id]
+    assert report['resolved_material_ids'] == [source_id]
+
+    checked = 'Timeline and impact saved. Rollback wording corrected and checked in the saved revision.'
+    operation(agent, monkeypatch, 'save_reading_notes', {'expected_revision': 2, 'brief': checked,
+        'open_questions': [gap], 'entries': []})
+    assert document_reading.notes_context(agent)['brief'] == checked
+
+    def finish(request):
+        supplied = json.dumps(request['input'])
+        for expected in ('short to-do list', 'reconcile the list against the actual saved draft',
+                         'exact saved candidate ID in target_ids', 'exact base identified by revise_draft',
+                         checked, final_id):
+            assert expected in supplied
+        return call('complete_task', {'response': f'Saved the incident report in Output. {gap}',
+                                     'candidate_id': final_id})
+
+    monkeypatch.setattr(base, 'responses_completion', finish)
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'completed': True}
+    saved = state(agent)
+    assert saved['draft']['revision_id'] == final_id and saved['draft']['markdown'] == inspected
+    assert gap in saved['chat_history'][-1][1] and pending not in saved['chat_history'][-1][1]
+    assert len(writer_calls) == 3
+
+
 def test_publication_marker_recovers_worker_loss_without_duplicate_answer(agent, monkeypatch):
     operation(agent, monkeypatch, 'complete_task', {'response': 'Analysis finished.', 'candidate_id': None})
     # Simulate death after the atomic state/step commit but before bookkeeping.

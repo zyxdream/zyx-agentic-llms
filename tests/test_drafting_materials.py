@@ -239,7 +239,9 @@ def test_general_controller_inspects_result_then_completes_without_required_revi
     for _ in range(6):result=tick(agent)
     assert result=={'completed':True} and state(agent)['draft']['markdown']==result_body
     assert len(writer_calls)==1 and tasks.steps(agent).filter_by(name='analyze_material').count()==0
-    assert 'assess the actual current result' in chosen[0]['input'][0]['content']
+    instructions = chosen[0]['input'][0]['content']
+    assert 'assess the actual assembled draft' in instructions
+    assert 'A direct reread can suffice for simple wording or formatting changes' in instructions
 
 
 def test_revision_rejects_uncanonicalized_target_before_provider(monkeypatch):

@@ -436,7 +436,4 @@ def completion_text(row, snapshot):
             documents.setdefault(doc['file_id'], []).append(doc)
 
     lines = _reading_limitation_lines(documents)
-    _, notes = latest_notes(row)
-    questions = dict.fromkeys(' '.join(q.split()) for q in notes['open_questions'])
-    lines.extend('- Outstanding: ' + question for question in questions if question)
     return '\n'.join(['\n\n### Document reading coverage', '', *lines]) if lines else ''

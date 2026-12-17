@@ -184,8 +184,8 @@ class ReadingNote(Arguments):
 
 class SaveReadingNotes(Arguments):
     expected_revision: int = Field(ge=0, description='Current task-wide notes revision; 0 before the first save.')
-    brief: str = Field(min_length=1, pattern=r'\S', description='Updated task-wide brief retaining purposes, important findings, qualifications and source references. Max configured active-notes budget.')
-    open_questions: list[str] = Field(description='Updated outstanding questions and unresolved findings; [] if none.')
+    brief: str = Field(min_length=1, pattern=r'\S', description='Updated task-wide brief retaining purposes, important findings, qualifications, source references, and pending work or checks. Max configured active-notes budget.')
+    open_questions: list[str] = Field(description='Updated unresolved evidence questions and findings; [] if none. Track pending drafting work in brief.')
     entries: list[ReadingNote] = Field(description='Append or explicitly supersede detailed entries; entries may be session-linked or task-level. No per-batch requirement; [] permits brief-only updates.')
 
 

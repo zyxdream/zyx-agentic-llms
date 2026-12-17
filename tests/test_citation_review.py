@@ -288,6 +288,84 @@ def test_completion_summarizes_repeated_citation_diagnostics(request, monkeypatc
     assert audit_result['extraction_warnings'] == coverage['extraction_warnings']
 
 
+@pytest.mark.parametrize('entry_point', ['agent', 'comparison'])
+def test_completion_keeps_stale_umi_todo_out_of_saved_reply(request, monkeypatch, entry_point):
+    import io
+    from werkzeug.datastructures import FileStorage
+    from backend import document_preparation_tasks
+    from backend.ai import base
+    from backend.util import attachment_parser, document_drafts, document_preparation, document_reading, preparation_summary
+    from backend.workspace import comparisons
+    from tests.test_document_preparation import prepared_provider, run
+
+    fixture = request.getfixturevalue(entry_point)
+    chat_id = fixture.chat_thread_id if entry_point == 'agent' else fixture.chat['id']
+    filename = 'mainiero-v-tanter.pdf'
+    monkeypatch.setattr(document_preparation_tasks.prepare_document, 'apply_async', lambda **kwargs: None)
+    monkeypatch.setattr(preparation_summary, '_call', prepared_provider)
+    monkeypatch.setattr(document_preparation_tasks, 'parse_attachment', lambda *a, **kw:
+        attachment_parser.manifest_from_blocks([{'text': 'Readable part of the supplied decision.'}],
+            gaps=[{'code': 'ocr_unreadable', 'page': 2, 'message': 'Unreadable page'}]))
+    group = document_preparation.admit_group(1, 'chat', chat_id, 'umi-coverage-fixture', [
+        {'client_upload_id': 'mainiero', 'filename': filename, 'file_size': 4}])
+    upload = document_preparation.stage_transfer(document_preparation.owned_group(group['group_id'], 1),
+        'mainiero', FileStorage(stream=io.BytesIO(b'text'), filename=filename))
+    assert run(upload)['ok']
+    file_id = upload['document_id']
+    selected = {'promptAttachments': [{'file_id': file_id}]}
+    if entry_point == 'agent':
+        row = fixture
+        data = json.loads(row.data_json)
+        row.data_json = json.dumps({**data, 'document_snapshot': document_preparation.build_snapshot(1, chat_id, selected)})
+        db.session.commit()
+    else:
+        comparisons.stop(fixture.row, cancelled=True)
+        admitted = fixture.client.post(fixture.url + '/comparisons',
+            json=fixture.data | selected | {'run_id': 'wf_umi_coverage'})
+        assert admitted.status_code == 202
+        fixture.row = db.session.get(type(fixture.row), admitted.json['run_id'])
+        row, _ = start_comparison(fixture)
+
+    operation(row, monkeypatch, 'read_documents', {'action': 'start', 'reading_id': None,
+        'purpose': 'Review the supplied decision', 'continuation_id': None,
+        'documents': [{'file_id': file_id, 'purpose': 'Check the draft', 'coverage': 'full', 'ranges': []}]})
+    assert last_result(row)['kind'] == 'source'
+    todo = ('Create compact findings table and revised Argument/relief in Output; inspect actual candidate; '
+            'complete all16 audit outcomes with supplied evidence IDs.')
+    operation(row, monkeypatch, 'save_reading_notes', {'expected_revision': 0, 'brief': 'UMI review in progress.',
+        'open_questions': [todo], 'entries': []})
+
+    found = operation_audit(row, monkeypatch)
+    results = outcomes(found['review_items'])
+    results[0].update(status='assessed', finding='Case identity was checked.', evidence_ids=[found['research_id']])
+    markdown = '## Compact findings table\n\nFindings recorded.\n\n## Argument and relief\n\nRelief remains conditional.'
+    monkeypatch.setattr(document_drafts, 'write_document', lambda **kw: document_drafts.MarkdownDraftResult(
+        title='Output', markdown=markdown, update_court_format=False))
+    monkeypatch.setattr(base, 'chat_completion_parse', lambda prompt, schema, **kw: schema(
+        explicit_editor_write_requested=True, explicit_editor_change_prohibited=False,
+        source_preservation_requested=False, reason='The user requested Output.', supporting_wording='Write a draft.'))
+    operation(row, monkeypatch, 'create_draft', {'instructions': 'Save the findings and revised argument.',
+        'material_ids': [], 'domain': 'general'})
+    candidate_id = last_result(row)['artifact_id']
+    answer = 'Saved the findings table and revised argument in Output. The withdrawal order is still needed.'
+    assert operation(row, monkeypatch, 'complete_task', {'response': answer, 'candidate_id': candidate_id,
+        'citation_review_results': results}) == {'completed': True}
+    if entry_point == 'agent':
+        saved = state(row)
+        assert saved['draft']['markdown'] == markdown
+        response = saved['chat_history'][-1][1]
+    else:
+        saved = json.loads(row.result_json)
+        assert saved['candidate_id'] == candidate_id
+        response = saved['response']
+    assert response.startswith(answer)
+    assert '| assessed | Case identity was checked.' in response
+    assert '| unresolved | Opinion/application not checked.' in response
+    assert f'{filename}: Some original content could not be extracted.' in response
+    assert todo not in response and 'Outstanding:' not in response
+    assert document_reading.notes_context(row)['open_questions'] == [todo]
+
+
 def test_retry_keeps_audit_items_and_completion_publishes_once(agent,monkeypatch):
     found=operation_audit(agent,monkeypatch)
     values=outcomes(found['review_items'])
