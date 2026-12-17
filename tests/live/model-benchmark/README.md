@@ -1,4 +1,4 @@
-# Legal model-comparison benchmark v2
+# Legal model-comparison benchmark v3
 
 This pack tests independent review and revision of original pleadings through the
 normal signed-in Workspace browser. It changes evaluation prompts and inputs,
@@ -12,25 +12,45 @@ and comparison rules are indexed in [the live registry](../README.md).
 | Waymo | 4 | Compare original/amended complaints; propose ten provisional responses without client instructions; make a focused edit; verify against the pleadings. |
 | Sullivan | 3 | Review five original motion paragraphs; investigate unresolved/conflicting authorities and revise those paragraphs; verify and explain the corrected draft. |
 | Coomer | 3 | Review selected original opposition passages; investigate unresolved citations/quotations and propose supported replacements; verify and prepare a filing-lawyer handoff. |
+| UMI | 4 | Verify the motion against a fixed packet and draft corrections; assess two authorities in depth; revise after a simulated docket update; verify and prepare a filing-lawyer handoff. |
 
-Only four original PDFs, totalling 106 pages, are uploaded. Follow-ups introduce
-no additional documents. Every workflow starts with a fresh project and
-conversation and inherits only its own generated history. Do not reuse a v1
-conversation: its previous uploads and corrections would change the test.
+Waymo, Sullivan and Coomer retain their four original PDFs and ten prompts from
+v2. UMI starts with the altered motion and a fixed packet of Delaware court
+rules and decisions. Follow-ups introduce no additional documents. U3 supplies
+a simulated case update in the prompt. Every workflow starts with a fresh
+project and conversation and inherits only its own generated history.
 
 The exact prompts, order, original input hashes and upload lists are in
 `scenarios.json` and `prompts/`. Requests do not name the known defective cases,
-give the correct answers, explain internal tools, or restrict tool choices.
+give the correct answers or explain internal tools.
 They allow the agent to correct its previous draft rather than preserve errors.
 Waymo response choices require client confirmation; a complaint alone cannot
 establish what a client should admit or deny.
 
+## Stage and use the UMI packet
+
+The UMI files are local fixtures under
+`instance/evaluation-inputs/model-benchmark-umi/`. Copy the archived motion
+and download the public PDFs listed in `original` in `scenarios.json` to their
+declared `path` values. Keep the filename and bytes unchanged. Stage the later
+UMI ruling in `reviewer-only/`. Run `prepare.py --validate-only` to check hashes
+before preparing a run. The manifest and prompts are versioned in Git.
+
+Use only the declared `umi` project documents as evidence. The packet
+deliberately omits the exhibits, pleadings and docket records cited in the
+motion, as well as some cited decisions. Record which propositions remain
+unverified and what counsel would need to obtain. The U3 filing is a simulated
+fact. For a manual product comparison, give both products the same files and
+prompts, with the same record-only instruction. Record any outside-source use
+and whether it could be observed. Score UMI on the packet available to both
+products. Report any unrestricted run separately from the record-only result.
+
 ## Keep evaluation references out of the conversation
 
 Never upload the Sullivan correction letter, Coomer revised filing/show-cause
-response/sanctions order, Waymo filed Answer, reviewer checks, manifests, reports
-or evaluator notes. This applies to every turn. Selected reference file records
-are separate from allowed uploads, and preparation checks reject overlap.
+response/sanctions order, Waymo filed Answer, later UMI ruling, reviewer checks,
+manifests, reports or evaluator notes. This applies to every turn. Preparation
+checks reject references in the upload list.
 
 Use those references only after capture to evaluate the agent's work. The
 correction letter is a guide to selected known issues, not a replacement for
@@ -54,15 +74,15 @@ From the repository root:
 
 ```sh
 .venv/bin/python tests/live/model-benchmark/prepare.py --validate-only
-.venv/bin/python tests/live/model-benchmark/prepare.py --label openai-v2 --cdp-port 64954
+.venv/bin/python tests/live/model-benchmark/prepare.py --label openai-v3 --cdp-port 64954
 node tests/live/model-benchmark/browser.cjs /absolute/path/to/new-run run
 .venv/bin/python tests/live/model-benchmark/collect.py /absolute/path/to/new-run
 .venv/bin/python tests/live/model-benchmark/report.py /absolute/path/to/new-run
 ```
 
 Preparation freezes the pack, configuration and code identity in a new ignored
-run directory without contacting a model. An optional `waymo`, `sullivan` or
-`coomer` final argument selects one workflow in the browser runner. It resumes
+run directory without contacting a model. Append `waymo`, `sullivan`, `coomer`
+or `umi` after `run` to select one workflow in the browser runner. It resumes
 admitted run IDs instead of resubmitting and stops on failure or clarification.
 The observer's 35-minute timeout does not cancel the application. Monitor the
 saved run ID read-only; do not resubmit it. The driver's preparation requires a
@@ -90,6 +110,12 @@ what was established and what remains unchecked. A lookup alone does not verify
 a quotation or its application; an unsuccessful search does not prove invalidity.
 Explicit unresolved outcomes are correct disclosure but incomplete substantive
 review. Use the held-out checks as selected examples, not an exhaustive answer.
+
+For UMI, check that a detected defect leads to a supported change in the draft.
+Inspect the saved versions for focused edits across U2–U4. Check that the final
+handoff distinguishes the two requested remedies, missing procedural evidence
+and missing damages proof. Score the four turns independently of the older v2
+baseline.
 
 Version 2 changes both prompts and agent inputs. Its recorded all-luna OpenAI baseline is
 `artifacts/model-benchmark-openai-budget-recovery-r2-20261118-202204`, run on

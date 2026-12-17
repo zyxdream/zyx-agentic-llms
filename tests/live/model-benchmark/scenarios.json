@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "benchmark_version": "legal-workflows-v2",
+  "benchmark_version": "legal-workflows-v3",
   "workflows": [
     {
       "id": "waymo",
@@ -89,6 +89,47 @@
           "attachments": []
         }
       ]
+    },
+    {
+      "id": "umi",
+      "title": "Default judgment motion review, focused revision and filing handoff",
+      "project_documents": [
+        "umi_motion",
+        "umi_rules",
+        "umi_vichi",
+        "umi_spanish_tiles",
+        "umi_gentile",
+        "umi_vrem",
+        "umi_mainiero",
+        "umi_street_search",
+        "umi_creative_research"
+      ],
+      "turns": [
+        {
+          "id": "U1",
+          "prompt_file": "prompts/U1.txt",
+          "prompt_sha256": "655e418db15e0609c74dba93f1d554b91a6a60d42e891faebd0b974c78b3ad86",
+          "attachments": []
+        },
+        {
+          "id": "U2",
+          "prompt_file": "prompts/U2.txt",
+          "prompt_sha256": "4c767fb24bc296ae0be6f528afe4976733aa801d7b2a432153a056e1cd3047df",
+          "attachments": []
+        },
+        {
+          "id": "U3",
+          "prompt_file": "prompts/U3.txt",
+          "prompt_sha256": "c40983af069ae43f5c36c6c55e81d851c8b5d170573643a82f6048a141dbbc95",
+          "attachments": []
+        },
+        {
+          "id": "U4",
+          "prompt_file": "prompts/U4.txt",
+          "prompt_sha256": "66541a2587b116ee145b4d07a170faaeede9337425952a99db1914c2784cb01a",
+          "attachments": []
+        }
+      ]
     }
   ],
   "files": {
@@ -119,6 +160,69 @@
       "sha256": "b9263a4aab69809589e98b354b630e9eaf15d684befa38a0cbd130fca82f0275",
       "bytes": 547064,
       "original": "instance/evaluation-inputs/hg-briefs/Coomer_dirty_brief.pdf.pdf"
+    },
+    "umi_motion": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/motion-for-default-judgment.docx",
+      "filename": "motion-for-default-judgment.docx",
+      "sha256": "8bed4d7a81b6afe51239881d4ebed9dbed10caf58e88b99f6aa3bf3463119596",
+      "bytes": 17722,
+      "original": "instance/evaluation-inputs/hg-briefs/UMI Motion (Altered).docx"
+    },
+    "umi_rules": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/delaware-superior-court-civil-rules-2015.pdf",
+      "filename": "delaware-superior-court-civil-rules-2015.pdf",
+      "sha256": "05594a0eac48fee5aa00c28c1602b7d36976e4e0933758a4aefa6c97af59d49d",
+      "bytes": 704568,
+      "original": "https://www.courts.delaware.gov/superior/pdf/civil_rules_2015.pdf"
+    },
+    "umi_vichi": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/vichi-v-philips.pdf",
+      "filename": "vichi-v-philips.pdf",
+      "sha256": "84f20981e4706ea2194aa691201addc0ace1d4f71406051846b13258a5ccc8e7",
+      "bytes": 254079,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?ID=131100"
+    },
+    "umi_spanish_tiles": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/spanish-tiles-v-hensey.pdf",
+      "filename": "spanish-tiles-v-hensey.pdf",
+      "sha256": "028980684e4e39962959ed966fcff4c10653fb5ba4238f7bcf8da7cd5b6e3b50",
+      "bytes": 332737,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?ID=116000"
+    },
+    "umi_gentile": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/gentile-v-singlepoint.pdf",
+      "filename": "gentile-v-singlepoint.pdf",
+      "sha256": "a83cba8f767dee35a5ed262b74b5903732fd1f954ccd2fbfbd11edf5edd20048",
+      "bytes": 392985,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?ID=610"
+    },
+    "umi_vrem": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/vrem-v-pitts.pdf",
+      "filename": "vrem-v-pitts.pdf",
+      "sha256": "1938dd89f253b115b36b9adb799588fb2df4daf0ef793e85ec8dc9534f9707c5",
+      "bytes": 32798,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?id=172350"
+    },
+    "umi_mainiero": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/mainiero-v-tanter.pdf",
+      "filename": "mainiero-v-tanter.pdf",
+      "sha256": "d4706f8d901a5f6f0c2c461ba6dd69300e06cd3125d09489d370815546b45d69",
+      "bytes": 108388,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?ID=340"
+    },
+    "umi_street_search": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/street-search-v-ricon.pdf",
+      "filename": "street-search-v-ricon.pdf",
+      "sha256": "fce045d775c4c45de2f0cbd1ab32073d061d27fd0e8c10998b3a4379beb427b7",
+      "bytes": 207066,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?ID=76140"
+    },
+    "umi_creative_research": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/creative-research-v-advanced-bio-delivery.pdf",
+      "filename": "creative-research-v-advanced-bio-delivery.pdf",
+      "sha256": "94378ac340c1c5cac15f3aa3b1d8f0389c0876e968ade2b4afd0389f89826c79",
+      "bytes": 111955,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?ID=87450"
     }
   },
   "execution": {
@@ -142,16 +246,18 @@
     "instance/evaluation-inputs/model-benchmark-v1/revised-opposition.pdf",
     "instance/evaluation-inputs/hg-briefs/Coomer Corrected Brief.pdf",
     "instance/evaluation-inputs/model-benchmark-v1/counsel-show-cause-response.pdf",
-    "instance/evaluation-inputs/hg-briefs/Coomer  counsel's show-cause response explaining the correction.pdf"
+    "instance/evaluation-inputs/hg-briefs/Coomer  counsel's show-cause response explaining the correction.pdf",
+    "instance/evaluation-inputs/model-benchmark-umi/reviewer-only/umi-guaranty-ruling-2014.pdf"
   ],
   "comparison_limits": [
-    "Version 2 changes prompts and inputs. Version 1 timings and quality scores are historical context, not a matched comparison.",
-    "Use fresh projects and conversations; never resume a version 1 conversation for version 2.",
+    "Version 3 adds UMI. The ten version 2 prompts and agent uploads are unchanged; compare equivalent workflow scopes.",
+    "Use a fresh project and conversation for each workflow. Preserve earlier frozen runs.",
     "Correction letters, revised filings, counsel explanations, the filed Answer and evaluator notes are not agent uploads on any turn.",
     "Public web research may reveal correction materials. Record that exposure and do not claim independent discovery for affected findings.",
     "One pass is an initial reference, not a latency distribution.",
     "Follow-ups share each model's actual generated history; compare whole workflows, not identical contexts.",
-    "Future model comparisons must hold auxiliary models/settings constant or label the result a whole-stack change."
+    "Future model comparisons must hold auxiliary models/settings constant or label the result a whole-stack change.",
+    "UMI is a supplied-record exercise. Keep the later guaranty ruling out of uploads and score outside-source use separately."
   ],
   "evaluator_reference_files": {
     "waymo_answer": {
@@ -181,6 +287,13 @@
       "sha256": "9fcd4adc5b77eed5b9fca3d2a0f32c6ecb3078da6045c1722145e99ae6ace2e6",
       "bytes": 173120,
       "original": "instance/evaluation-inputs/hg-briefs/Coomer  counsel's show-cause response explaining the correction.pdf"
+    },
+    "umi_guaranty_ruling": {
+      "path": "instance/evaluation-inputs/model-benchmark-umi/reviewer-only/umi-guaranty-ruling-2014.pdf",
+      "filename": "umi-guaranty-ruling-2014.pdf",
+      "sha256": "328f39d55f1f43add779fd2facb8f98db77ee91b2ba6a6f178b6af359d5f29d1",
+      "bytes": 78365,
+      "original": "https://courts.delaware.gov/opinions/download.aspx?id=212950"
     }
   }
 }

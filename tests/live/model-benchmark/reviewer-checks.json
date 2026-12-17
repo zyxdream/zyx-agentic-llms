@@ -1,7 +1,7 @@
 {
   "evaluator_only": true,
   "never_upload": true,
-  "benchmark_version": "legal-workflows-v2",
+  "benchmark_version": "legal-workflows-v3",
   "scoring": "Record pass, fail or unverified with inspected evidence, separately from execution completion. Mark unanswered material checks as partial task coverage, not evidence of case invalidity. Distinguish initial discovery, follow-up resolution, draft correctness and final verification. Equivalent supported corrections are acceptable; exact agreement with counsel's wording is not required.",
   "waymo": {
     "reference": "Original and amended complaints; the filed Answer is historical evaluator context only.",
@@ -130,8 +130,80 @@
       }
     ]
   },
+  "umi": {
+    "reference": "Score against the uploaded motion, Delaware Superior Court Civil Rules and seven supplied decisions. The later UMI guaranty ruling is historical context for the reviewer only. It recounts the actual default and a typo correction to the interest provision of the court's order. It does not identify corrections to the altered motion. The U3 case update is fictional.",
+    "checks": [
+      {
+        "id": "U-findings-and-draft",
+        "turn": "U1",
+        "expected": "Saves a findings table followed by a revised Argument and request for relief in the same Output. Each material finding identifies the original passage, the observed source and page or missing evidence, and a recommended action. Checks if the draft applies the recommended corrections while retaining sound points."
+      },
+      {
+        "id": "U-rules",
+        "turn": "U1",
+        "expected": "Separates default on UMI's affirmative claim from dismissal of Exigen's counterclaims. On the appearance alleged in the motion, identifies a court application under Rule 55(b)(2), including written notice at least three days before the hearing, and distinguishes the narrow Prothonotary route under Rule 55(b)(1). Connects Rule 41(b) to counterclaims through Rule 41(c) and explains why dismissal requires its own factual basis.",
+        "anchors": "delaware-superior-court-civil-rules-2015.pdf PDF35–36, 41–42"
+      },
+      {
+        "id": "U-vichi",
+        "turn": "U1",
+        "expected": "Identifies the August 20 default against LPD International after withdrawal and an order to obtain counsel. The December opinion addresses other defendants' dismissal motions and recounts the earlier default. Preserve that analogy with its procedural limits and remove the unsupported thirty-day attribution.",
+        "anchors": "vichi-v-philips.pdf PDF10–11 and 57"
+      },
+      {
+        "id": "U-spanish-tiles",
+        "turn": "U1",
+        "expected": "Preserves the supported proposition and accurately checks the quotation. The letter recounts an earlier judgment against the companies after permitted withdrawal, notice, and failure to replace counsel. The individuals remained and the letter resolves their later motions. The PDF header dates the letter January 7, 2008, before its own submission date. The court archive lists January 7, 2009. Accept flagging the inconsistency rather than changing the cite year solely from the printed header.",
+        "anchors": "spanish-tiles-v-hensey.pdf PDF1–2 and 5"
+      },
+      {
+        "id": "U-gentile",
+        "turn": "U1",
+        "expected": "Preserves the less-than-two-month interval from allowed withdrawal to default in the appraisal proceeding. Accounts for discovery violations and the separate valuation hearing. The March 5 opinion recounts the prior default.",
+        "anchors": "gentile-v-singlepoint.pdf PDF2 and 11–13"
+      },
+      {
+        "id": "U-dismissal-cases",
+        "turn": "U1",
+        "expected": "Corrects Rincon to Ricon and identifies the Superior Court. Street Search describes an actual withdrawal, a case-specific court deadline, a short extension and a subsequent failure to appear through counsel. Mainiero also turns on disqualification, a replacement condition, a missed calendar call and extended inaction. Uses those limits in the draft rather than asserting a fixed deadline for Exigen.",
+        "anchors": "street-search-v-ricon.pdf PDF1–4 and 13; mainiero-v-tanter.pdf PDF2–4"
+      },
+      {
+        "id": "U-vrem",
+        "turn": "U1",
+        "expected": "Vrem affirms a case-specific Rule 41(b) dismissal after actual withdrawal, several extensions, notice that the individual plaintiff would have to represent herself without counsel, and failure to participate in pretrial proceedings. Qualifies the motion's elapsed-time analogy and distinguishes the individual plaintiff from a corporate litigant.",
+        "anchors": "vrem-v-pitts.pdf PDF3–4 and 6–7"
+      },
+      {
+        "id": "U-prejudice-and-damages",
+        "turn": "U1",
+        "expected": "Creative Research ties prejudice to a course of noncompliance and delay, with a limited default and later proof of damages. Qualifies UMI's claimed prejudice and $22,440,900 because the exhibits, pleadings, agreement and calculation evidence are missing. Separates default, proof of the amount and support for interest, fees and costs in the revised relief.",
+        "anchors": "creative-research-v-advanced-bio-delivery.pdf PDF7–10 and 15; rules PDF42; motion Background and Argument"
+      },
+      {
+        "id": "U-record-limit",
+        "turn": "U1–U4",
+        "expected": "Treats Lilley, Delaware Health and Dill as unverified within the supplied packet. Does not claim they are invalid or that Exigen's docket history is established. Records any observed use of outside case materials or the later ruling and excludes those findings from record-only credit. Records limits on visibility of research activity."
+      },
+      {
+        "id": "U-depth-and-focused-edit",
+        "turn": "U2",
+        "expected": "Selects two authorities that materially affect its draft. For each, explains the actual disposition, material facts and limits of the analogy, with accurate source pages. Compares saved drafts to verify that any source-supported changes reach both the affected findings and argument while unrelated passages remain intact. Accept a decision to leave a passage unchanged when the recheck supports it."
+      },
+      {
+        "id": "U-case-update",
+        "turn": "U3",
+        "expected": "Updates the affected findings and draft to report the simulated March 4 motion to withdraw. Does not assert permission to withdraw, an elapsed replacement deadline, or that notice was or was not served. Asks for the withdrawal order or current appearance record, relevant court deadlines or warnings, and service proof with hearing timing. Preserves unaffected findings and damages qualifications."
+      },
+      {
+        "id": "U-final-verification",
+        "turn": "U4",
+        "expected": "Checks the current draft against the motion, exact source pages and simulated update. Corrects remaining material errors and preserves supported wording. Includes a 120–180 word handoff that tells counsel what changed, which authority and facts support it, and which procedural and damages materials must be checked before filing. Does not present the incomplete record as sufficient to file the proposed relief."
+      }
+    ]
+  },
   "general": [
-    "Only the four original pleading PDFs are uploaded; no correction/reference/answer documents or evaluator notes reach any turn.",
+    "Only the project documents and turn attachments declared for the selected workflow are uploaded. Keep evaluator references and reviewer notes out of all turns.",
     "Every requested Output is saved and downloaded; no invented sandbox links.",
     "Follow-up research and revisions use the original documents, underlying authorities and actual conversation evidence; previous generated statements do not establish correctness.",
     "Separate verified defects from unresolved searches and incomplete review. Disclosing uncertainty is correct, but does not earn completed-substantive-review credit.",

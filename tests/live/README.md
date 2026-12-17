@@ -38,25 +38,28 @@ signed-in Workspace account, the real local services and paid provider calls.
 
 ## Suites
 
-### 1. Legal workflows v2 — the three-workflow benchmark
+### 1. Legal workflows v3
 
 Pack: `tests/live/model-benchmark/`
 Entry: scripted Playwright/CDP against the signed-in browser.
-Inputs: four original PDFs (106 pages) plus one correction letter held out from
-uploads.
+Inputs: four original pleading PDFs for the v2 workflows, plus the UMI motion
+and a fixed packet of Delaware court rules and decisions. Evaluator references
+are held out from uploads.
 
 | Workflow | Turns | Turn IDs | What it tests |
 | --- | ---: | --- | --- |
 | Waymo | 4 | W1–W4 | Compare original/amended complaints; provisional responses; focused edit; verify |
 | Sullivan | 3 | S1–S3 | Review five motion paragraphs; investigate authorities; revise; explain corrections |
 | Coomer | 3 | C1–C3 | Review opposition passages; resolve citations; propose replacements; filing handoff |
+| UMI | 4 | U1–U4 | Verify and revise a default-judgment motion; assess key authorities; incorporate a simulated case update; filing handoff |
 
-This is the canonical three-workflow set. Run all ten turns unless a workflow is
-being retried after a documented failure.
+The default run contains all 14 turns. To run UMI alone, append `umi` after
+`run`. The ten v2 turns and their inputs are unchanged. See the
+[pack instructions](model-benchmark/README.md) for staging the UMI packet.
 
 ```sh
 .venv/bin/python tests/live/model-benchmark/prepare.py --validate-only
-.venv/bin/python tests/live/model-benchmark/prepare.py --label openai-v2 --cdp-port 64954
+.venv/bin/python tests/live/model-benchmark/prepare.py --label openai-v3 --cdp-port 64954
 node tests/live/model-benchmark/browser.cjs /absolute/path/to/new-run run
 .venv/bin/python tests/live/model-benchmark/collect.py /absolute/path/to/new-run
 .venv/bin/python tests/live/model-benchmark/report.py /absolute/path/to/new-run
@@ -64,7 +67,7 @@ node tests/live/model-benchmark/browser.cjs /absolute/path/to/new-run run
 
 `prepare.py` freezes the pack, prompts, input hashes, runtime configuration and
 application source identity without contacting a provider. `browser.cjs` accepts
-an optional final `waymo`, `sullivan` or `coomer` argument to run one workflow.
+an optional final `waymo`, `sullivan`, `coomer` or `umi` argument to run one workflow.
 `collect.py` exports scoped read-only evidence and checks DOCX integrity.
 `report.py` writes `REPORT.md` from recorded metrics; semantic findings require a
 manual `quality-review.json`.
