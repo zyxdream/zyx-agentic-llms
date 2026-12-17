@@ -1,9 +1,13 @@
 """Exercise capture in Chromium with every ChatGPT request intercepted."""
 
 from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+from zipfile import ZipFile
+import base64
+import hashlib
 import json
 
 from playwright.sync_api import sync_playwright
@@ -155,6 +159,34 @@ function answer() {
     if (!settings.bare_answer) localDownload(document.getElementById('panel-file'), 'panel', 'panel.md');
   }, 125);
 }
+function libraryAnswer() {
+  const version = settings.library_version ? '&version_id=u3' : '';
+  const toolbar = '<div><button aria-label="Copy">Copy</button><button aria-label="Feedback">Feedback</button></div>';
+  document.getElementById('insert').innerHTML = '<div><div>Prepare the register.</div>' +
+    '<button aria-label="Copy message">Copy message</button><div id="user-attachment"></div></div>' +
+    '<div class="response-wrapper"><section data-response-annotation-target>' +
+    '<div data-markdown-text-style="assistant-message" id="library-response">Working on the register.</div>' +
+    '</section>' + (settings.missing_toolbar ? '' : toolbar) + '</div>' +
+    '<button aria-label="Stop" id="library-stop">Stop</button>';
+  if (settings.upload) document.getElementById('user-attachment').innerHTML =
+    '<button aria-label="Contract(2).pdf" data-file-id="input">Contract(2).pdf</button>';
+  setTimeout(() => {
+    document.getElementById('library-response').innerHTML = '<p>The register is ready.</p>' +
+      '<a href="/library?file_id=libfile_register' + version + '&account_id=fixture">Register.docx</a>';
+    document.getElementById('library-stop').remove();
+    if (settings.later || settings.missing_toolbar) {
+      document.getElementById('insert').insertAdjacentHTML('beforeend',
+        '<div><div>Review the register again.</div><button aria-label="Copy message">Copy message</button></div>' +
+        '<div class="response-wrapper"><section data-response-annotation-target>' +
+        '<div data-markdown-text-style="assistant-message">A later revision. ' +
+        '<a href="/library?file_id=libfile_register">Register.docx</a></div></section>' + toolbar + '</div>');
+    }
+  }, 160);
+}
+function renderAnswer() {
+  if (settings.library) libraryAnswer();
+  else answer();
+}
 document.getElementById('send').onclick = async () => {
   const text = document.getElementById('prompt-textarea').innerText;
   await fetch('/fixture/send', {method:'POST', body:text});
@@ -165,12 +197,21 @@ document.getElementById('send').onclick = async () => {
   if (settings.rerender_old_user) document.querySelector('[data-message-id="old-user-message"]')
     .setAttribute('data-message-id', 'remounted-old-user-message');
   renderEarlierTurns(true);
-  if (!settings.hide_live_turn) answer();
+  if (!settings.hide_live_turn) renderAnswer();
 };
 renderEarlierTurns(settings.reopened);
-if (settings.reopened) answer();
+if (settings.reopened) renderAnswer();
 </script>
 """
+
+
+def register_docx():
+    output = BytesIO()
+    with ZipFile(output, 'w') as docx:
+        docx.writestr('word/document.xml',
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t>Verified register revision</w:t></w:r></w:p></w:body></w:document>')
+    return output.getvalue()
 
 
 @pytest.fixture(scope='module')
@@ -191,6 +232,7 @@ def chatgpt_fixture(chromium, browser_app, monkeypatch):
     options = {'files': True, 'fail': False, 'missing': False, 'later': False, 'upload': True, 'text': True}
     events = []
     pages = []
+    document = register_docx()
     context = chromium.new_context(accept_downloads=True, service_workers='block')
 
     def route_request(route):
@@ -202,6 +244,24 @@ def chatgpt_fixture(chromium, browser_app, monkeypatch):
             reopened = parsed.path != '/' and (not options.get('follow_up') or ('/fixture/send', PROMPT) in events)
             data = {**options, 'reopened': reopened}
             route.fulfill(body=PAGE.replace('SETTINGS', json.dumps(data)), content_type='text/html')
+        elif parsed.path == '/library':
+            query = parse_qs(parsed.query)
+            revision = query.get('version_id', [''])[0]
+            events.append(('library', revision))
+            file_id = 'libfile_wrong' if options.get('wrong_library_file') else 'libfile_register'
+            actual_revision = 'u4' if options.get('wrong_library_revision') else revision
+            button = '' if options.get('fail') else '<button aria-label="Download" onclick="downloadRegister()">Download</button>'
+            route.fulfill(body=f'''<main><button aria-label="Download" onclick="fetch('/fixture/unrelated')">Wrong file</button>
+                <section role="dialog" data-file-id="{file_id}" data-file-version-id="{actual_revision}">
+                <h2>Register.docx</h2>{button}</section></main>
+                <script>function downloadRegister() {{
+                  const bytes = Uint8Array.from(atob('{base64.b64encode(document).decode()}'), char => char.charCodeAt(0));
+                  const link = document.createElement('a');
+                  link.href = URL.createObjectURL(new Blob([bytes], {{type: 'application/octet-stream'}}));
+                  link.download = 'Register.docx';
+                  link.onclick = () => fetch('/fixture/download/register.docx');
+                  link.click();
+                }}</script>''', content_type='text/html')
         elif parsed.path.startswith('/fixture/'):
             event = ('download', parsed.path.rsplit('/', 1)[1]) if parsed.path.startswith('/fixture/download/') else (
                 parsed.path, route.request.post_data)
@@ -226,7 +286,7 @@ def chatgpt_fixture(chromium, browser_app, monkeypatch):
     monkeypatch.setattr(browser, 'QUIESCENCE_SECONDS', 0.025)
     monkeypatch.setattr(browser, 'POLL_MS', 20)
     try:
-        yield SimpleNamespace(options=options, events=events, pages=pages)
+        yield SimpleNamespace(options=options, events=events, pages=pages, document=document)
     finally:
         context.close()
 
@@ -270,6 +330,70 @@ def test_completed_turn_can_deliver_only_text_or_only_files(chatgpt_fixture, tmp
     assert result.capture_outcome == ('captured' if has_files else 'no_output_found')
     assert len(result.generated_files) == (3 if has_files else 0)
     assert chatgpt_fixture.events.count(('/fixture/send', PROMPT)) == 1
+
+
+def test_library_capture_retries_the_same_finished_turn_without_upload_or_send(chatgpt_fixture, tmp_path):
+    fixture = chatgpt_fixture
+    fixture.options.update(library=True, fail=True)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError, match='Download control'):
+        browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'first',
+                         timeout_seconds=5, checkpoint=checkpoint.update)
+    assert fixture.pages[0].is_closed()
+    assert checkpoint['user_key'] == 'prompt:' + browser._prompt_hash(PROMPT)
+    assert 'The register is ready.' in checkpoint['response']
+    assert checkpoint['expected_files'] == ['library:libfile_register']
+    assert not list((tmp_path / 'first').iterdir())
+
+    fixture.options.update(fail=False, wrong_library_file=True)
+    with pytest.raises(browser.ChatGPTBrowserError, match='Download control'):
+        browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'wrong', timeout_seconds=5)
+    assert ('download', 'register.docx') not in fixture.events
+    fixture.options['wrong_library_file'] = False
+    recovered = browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'retry', timeout_seconds=5)
+    assert recovered.response == checkpoint['response']
+    assert recovered.capture_outcome == 'captured'
+    output, = recovered.generated_files
+    assert output['filename'] == 'Register.docx' and output['file_size'] == len(fixture.document)
+    assert output['sha256'] == hashlib.sha256(fixture.document).hexdigest()
+    assert fixture.events == [('/fixture/upload', None), ('/fixture/send', PROMPT),
+                              ('library', ''), ('library', ''), ('library', ''), ('download', 'register.docx')]
+
+
+@pytest.mark.parametrize('versioned', [False, True])
+def test_library_recovery_of_earlier_turn_requires_a_verified_revision(chatgpt_fixture, tmp_path, versioned):
+    fixture = chatgpt_fixture
+    fixture.options.update(library=True, library_version=versioned, upload=False, fail=True)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError, match='Download control'):
+        browser.run_turn(prompt=PROMPT, files=[], download_dir=tmp_path / 'first',
+                         timeout_seconds=5, checkpoint=checkpoint.update)
+    fixture.options.update(fail=False, later=True)
+    if versioned:
+        fixture.options['wrong_library_revision'] = True
+        with pytest.raises(browser.ChatGPTBrowserError, match='Download control'):
+            browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'wrong', timeout_seconds=5)
+        assert ('download', 'register.docx') not in fixture.events
+        fixture.options['wrong_library_revision'] = False
+        result = browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'correct', timeout_seconds=5)
+        assert 'The register is ready.' in result.response and 'later revision' not in result.response
+        assert fixture.events.count(('download', 'register.docx')) == 1
+    else:
+        with pytest.raises(browser.ChatGPTBrowserError, match='revision for this earlier turn') as error:
+            browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'retry', timeout_seconds=5)
+        assert error.value.code == 'download_revision_unverified'
+        assert fixture.events == [('/fixture/send', PROMPT), ('library', '')]
+    assert fixture.events.count(('/fixture/send', PROMPT)) == 1
+    assert ('/fixture/upload', None) not in fixture.events
+
+
+def test_later_turn_toolbar_does_not_complete_the_saved_reply(chatgpt_fixture, tmp_path):
+    fixture = chatgpt_fixture
+    fixture.options.update(library=True, missing_toolbar=True, upload=False)
+    with pytest.raises(browser.ChatGPTBrowserError, match='no completion controls') as error:
+        browser.run_turn(prompt=PROMPT, files=[], download_dir=tmp_path / 'files', timeout_seconds=2)
+    assert error.value.code == 'response_timeout'
+    assert fixture.events == [('/fixture/send', PROMPT)]
 
 
 def test_confirmation_waits_for_url_and_attachment_and_merges_duplicate_user_renderings(

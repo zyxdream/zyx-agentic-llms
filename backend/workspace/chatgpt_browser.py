@@ -5,7 +5,7 @@ launches, closes, or reads cookies from it. Each turn opens an isolated tab,
 uploads staged originals, sends the exact user prompt, waits for completion,
 and returns the response, Canvas draft, verified downloads and conversation URL.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import re
 import time
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from celery.exceptions import SoftTimeLimitExceeded
 from flask import current_app, has_app_context
@@ -190,10 +190,12 @@ MARKDOWN_JS = r"""(el) => {
   return norm(renderContainer(el));
 }"""
 
-MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt}) => {
+MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt, includeUserBoundaries}) => {
   const root = document.querySelector('main') || document;
   const userStyle = '[data-markdown-text-style^="user-message"], [data-testid="user-message"]';
   const selector = '[data-message-author-role], [data-turn="user"], [data-turn="assistant"], [data-markdown-text-style="assistant-message"], ' + userStyle;
+  const assistantBody = '[data-response-annotation-target], [data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-turn="assistant"]';
+  const composer = '[contenteditable="true"], #prompt-textarea';
   const rows = [];
   const recognizedUsers = new Set();
   const responseScopes = new Map();
@@ -205,6 +207,20 @@ MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt}) =>
   const fileIdsFrom = files => files.flatMap(file =>
     [file.getAttribute('data-file-id'), file.getAttribute('data-attachment-id')]).filter(Boolean);
   const normalize = value => value.replace(/\s+/g, ' ').trim();
+  function hasResponseToolbar(boundary) {
+    const afterResponse = node => boundary.contains(node) || !!(boundary.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+    for (let scope = boundary; scope && scope !== root; scope = scope.parentElement) {
+      if (scope.querySelector(composer) || [...scope.querySelectorAll(assistantBody)]
+          .some(node => visible(node) && !node.contains(boundary) && !boundary.contains(node))) break;
+      if ([...scope.querySelectorAll('button[aria-label="Copy message"], ' + userStyle)]
+          .some(node => visible(node) && afterResponse(node))) break;
+      const copies = [...scope.querySelectorAll('button[aria-label="Copy"]')].filter(node => visible(node) && afterResponse(node));
+      const feedback = [...scope.querySelectorAll('button[aria-label="Feedback"]')].filter(node => visible(node) && afterResponse(node));
+      if (copies.length === 1 && feedback.length === 1) return true;
+      if (copies.length > 1 || feedback.length > 1) break;
+    }
+    return false;
+  }
   function elementPath(node) {
     const indexes = [];
     for (let current = node; current.parentElement; current = current.parentElement) {
@@ -263,7 +279,8 @@ MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt}) =>
       renderedPath: !key && annotation ? elementPath(body) : null,
       complete: boundary.matches('[data-message-complete="true"]') || [...boundary.querySelectorAll(
         '[data-message-complete="true"], [data-testid="copy-turn-action-button"], button[aria-label="Copy response"], button[aria-label="Good response"], button[aria-label="Bad response"]'
-      )].some(visible) || !!annotation && [...annotation.querySelectorAll('button[aria-label^="Open preview of "]')].some(visible),
+      )].some(visible) || !!annotation && [...annotation.querySelectorAll('button[aria-label^="Open preview of "]')].some(visible)
+        || role === 'assistant' && hasResponseToolbar(boundary),
       busy: boundary.matches('[aria-busy="true"]') || !!boundary.querySelector('[aria-busy="true"]')
     });
   }
@@ -273,7 +290,6 @@ MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt}) =>
   if (promptHash && promptLength) {
     const assistants = rows.filter(row => row.role === 'assistant');
     const recognized = [...recognizedUsers, ...assistants.map(row => row.boundary)];
-    const composer = '[contenteditable="true"], #prompt-textarea';
     const matches = [];
     for (const node of [...root.querySelectorAll('div, p, span, pre, article, section')].reverse()) {
       if (!visible(node) || node.closest(composer) || node.querySelector(composer)
@@ -312,6 +328,26 @@ MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt}) =>
       let index = rows.findIndex(other => node.compareDocumentPosition(other.boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
       if (index < 0 && includeUnansweredPrompt) index = rows.length;
       if (index >= 0) rows.splice(index, 0, row);
+    }
+  }
+  if (includeUserBoundaries) {
+    // In the unmarked layout, the user toolbar follows the user text. Use it
+    // only as a boundary, never as the identity of the submitted message.
+    for (const button of root.querySelectorAll('button[aria-label="Copy message"]')) {
+      if (!visible(button) || rows.some(row => row.boundary.contains(button))) continue;
+      let userBubble = button.parentElement;
+      while (userBubble && userBubble !== root && !rows.some(row => userBubble.contains(row.boundary))) {
+        if ([...userBubble.querySelectorAll('div, p, span, pre')].some(node => visible(node)
+          && !node.contains(button) && !node.closest('button, [role="button"], [role="tooltip"]')
+          && normalize(node.innerText))) break;
+        userBubble = userBubble.parentElement;
+      }
+      if (!userBubble || userBubble === root || rows.some(row => userBubble.contains(row.boundary))) continue;
+      const next = rows.findIndex(row => button.compareDocumentPosition(row.boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const index = next < 0 ? rows.length : next;
+      if (rows[index - 1]?.role === 'assistant' && (next < 0 || rows[next]?.role === 'assistant')) {
+        rows.splice(index, 0, {boundary: button, key: null, role: 'user'});
+      }
     }
   }
   return rows.map(({boundary, ...row}) => row);
@@ -363,6 +399,9 @@ class DownloadCandidate:
     preview: bool
     file_id: str | None = None
     href: str = ''
+    library: bool = False
+    version_id: str | None = None
+    has_later_user: bool = False
 
 
 def _setting(name, default):
@@ -523,6 +562,24 @@ def _assistant_response_scopes(messages):
     return {message['responseScope'] for message in messages if message['role'] == 'assistant' and message['key']}
 
 
+def _library_reference(href):
+    """Return the file and optional revision from a ChatGPT Library link."""
+    try:
+        url = urlparse(urljoin(BASE_URL, href))
+    except ValueError:
+        return None
+    if (url.scheme != 'https' or url.netloc not in {'chatgpt.com', 'www.chatgpt.com'}
+            or url.path != '/library' or url.params or url.fragment):
+        return None
+    query = parse_qs(url.query, keep_blank_values=True)
+    files = query.get('file_id', [])
+    versions = query.get('version_id', [])
+    if (len(files) != 1 or not re.fullmatch(r'libfile_[a-zA-Z0-9_-]{1,152}', files[0])
+            or len(versions) > 1 or (versions and not re.fullmatch(r'[a-zA-Z0-9_-]{1,160}', versions[0]))):
+        return None
+    return files[0], versions[0] if versions else None
+
+
 def _file_id(element=None, href=''):
     if element is not None:
         for attribute in FILE_ID_ATTRIBUTES:
@@ -530,6 +587,9 @@ def _file_id(element=None, href=''):
             if value:
                 return value
     if href:
+        library = _library_reference(href)
+        if library:
+            return library[0]
         try:
             parsed = urlparse(href)
         except ValueError:
@@ -750,11 +810,13 @@ class ChatGPTPage:
             raise ChatGPTBrowserError('navigation_failed',
                 'The saved ChatGPT conversation has no loaded messages.')
 
-    def messages(self, prompt_sha256=None, length=None, *, include_unanswered_prompt=False):
+    def messages(self, prompt_sha256=None, length=None, *, include_unanswered_prompt=False,
+                 include_user_boundaries=False):
         rows = self.page.evaluate(MESSAGES_JS, {'promptHash': prompt_sha256, 'promptLength': length,
-                                                'includeUnansweredPrompt': include_unanswered_prompt})
+                                                'includeUnansweredPrompt': include_unanswered_prompt,
+                                                'includeUserBoundaries': include_user_boundaries})
         for row in rows:
-            if row['role'] == 'user' and not row['key'] and row['text'].strip():
+            if row['role'] == 'user' and not row['key'] and row.get('text', '').strip():
                 # Some layouts mark the user text but omit its provider message ID.
                 # The matcher only accepts a unique full prompt after the saved boundary.
                 row['key'] = 'prompt:' + _prompt_hash(row['text'])
@@ -1035,8 +1097,8 @@ class ChatGPTPage:
         return scope if scope.count() == 1 else message
 
     def _turn_messages(self, user_key, prompt_sha256, length=None):
-        messages = (self.messages(prompt_sha256, length)
-                    if user_key.startswith('prompt:') else self.messages())
+        messages = (self.messages(prompt_sha256, length, include_user_boundaries=True)
+                    if user_key.startswith('prompt:') else self.messages(include_user_boundaries=True))
         matches = [index for index, message in enumerate(messages)
                    if message['role'] == 'user' and message['key'] == user_key]
         if len(matches) != 1:
@@ -1045,10 +1107,12 @@ class ChatGPTPage:
         if _prompt_hash(user['text']) != prompt_sha256:
             raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT user message has changed.')
         assistants = []
-        for message in messages[matches[0] + 1:]:
+        following = messages[matches[0] + 1:]
+        for message in following:
             if message['role'] == 'user':
                 break
             assistants.append(message)
+        user['has_later_user'] = len(assistants) < len(following)
         if user_key.startswith('prompt:') and len(_assistant_response_scopes(assistants)) > 1:
             raise ChatGPTBrowserError('turn_unconfirmed', 'Multiple ChatGPT responses follow the saved prompt.')
         return user, assistants
@@ -1065,15 +1129,22 @@ class ChatGPTPage:
             user, assistants = self._turn_messages(user_key, prompt_sha256, length)
             stop_visible = self._visible_selector(STOP_BUTTON_SELECTOR) is not None
             candidate = assistants[-1] if assistants else None
-            if candidate and candidate['key'] and not stop_visible:
-                error = self._visible(self._response_scope(candidate['key']).locator(ERROR_SELECTOR))
-                if error is not None:
-                    raise ChatGPTBrowserError('conversation_error', 'ChatGPT reported an error for the saved turn.')
             answer = None
-            if candidate and candidate['key'] and candidate['complete'] and not candidate['busy'] and not stop_visible:
-                if assistant_key and candidate['key'] != assistant_key:
+            if candidate and candidate['key'] and not stop_visible:
+                key = candidate['key']
+                complete = candidate['complete'] and not candidate['busy']
+                if complete and assistant_key and key != assistant_key:
                     raise ChatGPTBrowserError('turn_unconfirmed', 'The saved ChatGPT assistant response has changed.')
-                answer = (candidate['key'], self.extract_response(candidate['key']))
+                try:
+                    if self._visible(self._response_scope(key).locator(ERROR_SELECTOR)) is not None:
+                        raise ChatGPTBrowserError('conversation_error', 'ChatGPT reported an error for the saved turn.')
+                    if complete:
+                        answer = (key, self.extract_response(key))
+                except ChatGPTBrowserError as exc:
+                    # A fingerprint computed during a rerender can disappear
+                    # before extraction. Keep waiting for a stable identity.
+                    if exc.code != 'turn_unconfirmed' or not key.startswith('rendered-answer:'):
+                        raise
             now = time.monotonic()
             if answer != last_answer:
                 last_answer = answer
@@ -1084,7 +1155,18 @@ class ChatGPTPage:
             if remaining <= 0:
                 if not user or assistant_key:
                     raise ChatGPTBrowserError('turn_unconfirmed', 'Workspace could not verify the saved ChatGPT response.')
-                raise ChatGPTBrowserError('response_timeout', 'ChatGPT did not finish the confirmed turn before the deadline.')
+                if stop_visible:
+                    reason = 'Stop was still visible'
+                elif not candidate or not candidate['key']:
+                    reason = 'the assistant reply was missing or could not be identified'
+                elif candidate['busy']:
+                    reason = 'the reply was still marked busy'
+                elif not candidate['complete']:
+                    reason = 'no completion controls were found for the reply'
+                else:
+                    reason = 'the reply did not stabilize'
+                raise ChatGPTBrowserError('response_timeout',
+                    f'Workspace could not confirm ChatGPT completed the saved turn: {reason}.')
             self._sleep(min(POLL_MS, max(1, int(remaining * 1000))))
 
     def _element_markdown(self, element):
@@ -1187,6 +1269,20 @@ class ChatGPTPage:
                 label = control.get_attribute('aria-label') or ''
                 preview = label.startswith('Open preview of ')
                 download_attr = control.get_attribute('download')
+                library = _library_reference(href) if not from_panel else None
+                if library:
+                    provider_id, version_id = library
+                    if provider_id in input_ids:
+                        continue
+                    name = control.inner_text().strip()
+                    if Path(name).suffix.lower() not in DOWNLOAD_EXTENSIONS:
+                        name = ''
+                    identity = f'library:{provider_id}'
+                    if version_id:
+                        identity += f':revision:{version_id}'
+                    candidates[identity] = DownloadCandidate(identity, name, control, False,
+                        provider_id, href, library=True, version_id=version_id, has_later_user=user['has_later_user'])
+                    continue
                 if not preview and not is_download_candidate(href, download_attr):
                     continue
                 provider_id = _file_id(control, href)
@@ -1216,8 +1312,10 @@ class ChatGPTPage:
                     ambiguous |= preview and not provider_id
                     continue
                 candidates[identity] = DownloadCandidate(identity, name, control, preview, provider_id, href)
-                if len(candidates) > MAX_DOWNLOADS:
-                    return candidates, ambiguous
+        # A Library link and a native card can refer to the same file. The link
+        # can identify a revision while the card may only open the current file.
+        for provider_id in {candidate.file_id for candidate in candidates.values() if candidate.library}:
+            candidates.pop('file:' + provider_id, None)
         return candidates, ambiguous
 
     def _open_outputs(self):
@@ -1264,6 +1362,54 @@ class ChatGPTPage:
                 f'Workspace could not verify a Download control for the ChatGPT file {candidate.name}.')
         return result
 
+    @contextmanager
+    def _library_viewer(self, candidate, timeout_ms):
+        if candidate.has_later_user and not candidate.version_id:
+            raise ChatGPTBrowserError('download_revision_unverified',
+                'ChatGPT linked to the current Library document. Workspace could not verify the revision for this earlier turn.')
+        page = self.page.context.new_page()
+        library = ChatGPTPage(page, self.action_timeout_ms)
+        try:
+            deadline = time.monotonic() + timeout_ms / 1000
+            try:
+                library.goto(urljoin(BASE_URL, candidate.href), timeout_ms=timeout_ms)
+            except ChatGPTBrowserError as exc:
+                raise ChatGPTBrowserError('download_failed', 'Workspace could not open the referenced ChatGPT Library document.') from exc
+
+            def verified_download():
+                state = library._classify()
+                if state in {'login_required', 'human_verification_required'}:
+                    _state_error(state)
+                if _library_reference(library.url) != (candidate.file_id, candidate.version_id):
+                    return None
+                viewers = page.locator(FILE_VIEWER_SELECTOR)
+                matches = []
+                for index in range(viewers.count()):
+                    viewer = viewers.nth(index)
+                    if not viewer.is_visible() or _file_id(viewer) != candidate.file_id:
+                        continue
+                    if candidate.version_id and viewer.get_attribute('data-file-version-id') != candidate.version_id:
+                        continue
+                    heading = self._visible(viewer.locator('h1, h2, h3, [role="heading"]'))
+                    name = (viewer.get_attribute('data-filename') or (heading.inner_text() if heading else '')).strip()
+                    if (Path(name).suffix.lower() not in DOWNLOAD_EXTENSIONS or
+                            candidate.name and not re.fullmatch(_filename_pattern(candidate.name), name)):
+                        continue
+                    control = viewer.locator(FILE_PREVIEW_DOWNLOAD_SELECTOR)
+                    if control.count() == 1 and control.is_visible():
+                        matches.append((control, candidate.name or name))
+                return matches[0] if len(matches) == 1 else None
+
+            matched = library._poll(verified_download, max(1, int((deadline - time.monotonic()) * 1000)))
+            if matched is None:
+                raise ChatGPTBrowserError('download_failed',
+                    'Workspace could not verify a Download control for the referenced ChatGPT Library document and revision.')
+            control, name = matched
+            remaining = max(1, int((deadline - time.monotonic()) * 1000))
+            yield page, control.element_handle(timeout=remaining), name, remaining
+        finally:
+            page.close()
+
     def download_generated_files(self, download_dir, *, user_key, assistant_key, prompt_sha256,
                                  expected_ids=(), remember=None, guard=None, timeout_ms=None, length=None):
         directory = Path(download_dir)
@@ -1309,48 +1455,51 @@ class ChatGPTPage:
             if timeout <= 0:
                 raise ChatGPTBrowserError('download_failed', 'ChatGPT file capture reached its deadline.')
             viewer = None
-            try:
-                # Pin the matched element. A positional locator can move to a
-                # different file when ChatGPT adds or reorders cards.
-                control = candidate.locator.element_handle(timeout=timeout)
-                href = control.get_attribute('href') or ''
-                label = control.get_attribute('aria-label') or ''
-                if (href != candidate.href or _file_id(control, href) != candidate.file_id
-                        or (candidate.preview and (not label.startswith('Open preview of ')
-                            or label.removeprefix('Open preview of ').strip() != candidate.name))):
-                    raise ChatGPTBrowserError('download_failed', 'ChatGPT changed the selected file before download.')
-                if candidate.preview:
-                    card_download = self._card_download_control(control)
-                    if card_download is None:
-                        viewer, control = self._preview_viewer(candidate, control, timeout)
-                    else:
-                        control.hover(timeout=timeout)
-                        control = card_download
-                with self.page.expect_download(timeout=timeout) as download_info:
-                    control.click(timeout=timeout)
-                download = download_info.value
-            except (ChatGPTBrowserError, SoftTimeLimitExceeded):
-                raise
-            except Exception as exc:
-                raise ChatGPTBrowserError('download_failed',
-                    f'Could not download a ChatGPT generated file: {_brief(exc)}',
-                    details={'error': type(exc).__name__}) from exc
-            suggested = candidate.name
-            suggested_name = getattr(download, 'suggested_filename', None) or suggested or 'download'
-            filename = _safe_name(suggested_name)
-            if candidate.preview and not re.fullmatch(_filename_pattern(suggested), filename):
-                raise ChatGPTBrowserError('download_failed', 'The downloaded filename did not match the selected ChatGPT preview.')
-            target = _unique_path(directory, filename)
-            filename = target.name
-            try:
-                download.save_as(str(target))
-            except Exception as exc:
+            with ExitStack() as tabs:
+                page = self.page
+                suggested = candidate.name
                 try:
-                    target.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                raise ChatGPTBrowserError('download_failed',
-                    f'Could not save ChatGPT generated file {filename}: {_brief(exc)}') from exc
+                    # Pin the element so a reordering of cards cannot change the selected file.
+                    control = candidate.locator.element_handle(timeout=timeout)
+                    href = control.get_attribute('href') or ''
+                    label = control.get_attribute('aria-label') or ''
+                    if (href != candidate.href or _file_id(control, href) != candidate.file_id
+                            or (candidate.preview and (not label.startswith('Open preview of ')
+                                or label.removeprefix('Open preview of ').strip() != candidate.name))):
+                        raise ChatGPTBrowserError('download_failed', 'ChatGPT changed the selected file before download.')
+                    if candidate.library:
+                        page, control, suggested, timeout = tabs.enter_context(self._library_viewer(candidate, timeout))
+                    elif candidate.preview:
+                        card_download = self._card_download_control(control)
+                        if card_download is None:
+                            viewer, control = self._preview_viewer(candidate, control, timeout)
+                        else:
+                            control.hover(timeout=timeout)
+                            control = card_download
+                    with page.expect_download(timeout=timeout) as download_info:
+                        control.click(timeout=timeout)
+                    download = download_info.value
+                except (ChatGPTBrowserError, SoftTimeLimitExceeded):
+                    raise
+                except Exception as exc:
+                    raise ChatGPTBrowserError('download_failed',
+                        f'Could not download a ChatGPT generated file: {_brief(exc)}',
+                        details={'error': type(exc).__name__}) from exc
+                suggested_name = getattr(download, 'suggested_filename', None) or suggested or 'download'
+                filename = _safe_name(suggested_name)
+                if (candidate.preview or candidate.library) and not re.fullmatch(_filename_pattern(suggested), filename):
+                    raise ChatGPTBrowserError('download_failed', 'The downloaded filename did not match the selected ChatGPT document.')
+                target = _unique_path(directory, filename)
+                filename = target.name
+                try:
+                    download.save_as(str(target))
+                except Exception as exc:
+                    try:
+                        target.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    raise ChatGPTBrowserError('download_failed',
+                        f'Could not save ChatGPT generated file {filename}: {_brief(exc)}') from exc
             failure = None
             try:
                 failure = download.failure()
@@ -1410,6 +1559,9 @@ class ChatGPTPage:
         final = scan()
         if set(final) != set(candidates) or known != set(final):
             raise ChatGPTBrowserError('download_failed', 'ChatGPT changed the files shown for this turn during capture.')
+        if any(file.library and file.has_later_user and not file.version_id for file in final.values()):
+            raise ChatGPTBrowserError('download_revision_unverified',
+                'A later turn appeared before Workspace could verify the revision of the ChatGPT Library document.')
         return generated
 
 

@@ -623,14 +623,14 @@ def test_chatgpt_page_completion_and_response_extraction(monkeypatch):
     })
     wrapper = browser.ChatGPTPage(page, 100)
     monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
-    monkeypatch.setattr(wrapper, 'messages', lambda: [user, answer])
+    monkeypatch.setattr(wrapper, 'messages', lambda **_: [user, answer])
     fingerprint = browser._prompt_hash('Prompt')
     assert wrapper.wait_for_completion('message:user', fingerprint, timeout_ms=200) == (
         'message:new', '# Heading\n\nBody text')
 
     with pytest.raises(browser.ChatGPTBrowserError, match='missing or ambiguous'):
         wrapper.extract_response('message:missing')
-    monkeypatch.setattr(wrapper, 'messages', lambda: [user])
+    monkeypatch.setattr(wrapper, 'messages', lambda **_: [user])
     with pytest.raises(browser.ChatGPTBrowserError) as exc:
         wrapper.wait_for_completion('message:user', fingerprint, timeout_ms=20)
     assert exc.value.code == 'response_timeout'
@@ -645,7 +645,7 @@ def test_chatgpt_page_completion_surfaces_current_conversation_errors(monkeypatc
     })
     wrapper = browser.ChatGPTPage(page, 100)
     monkeypatch.setattr(wrapper, '_classify', lambda: 'ready')
-    monkeypatch.setattr(wrapper, 'messages', lambda: [user, answer])
+    monkeypatch.setattr(wrapper, 'messages', lambda **_: [user, answer])
     with pytest.raises(browser.ChatGPTBrowserError) as exc:
         wrapper.wait_for_completion('message:user', browser._prompt_hash('Prompt'), timeout_ms=100)
     assert exc.value.code == 'conversation_error'
@@ -716,7 +716,7 @@ DOWNLOAD_SCOPE = {'user_key': 'message:user', 'assistant_key': 'message:answer',
 
 def _download_wrapper(page, monkeypatch):
     wrapper = browser.ChatGPTPage(page, 10)
-    monkeypatch.setattr(wrapper, 'messages', lambda: [
+    monkeypatch.setattr(wrapper, 'messages', lambda **_: [
         {'key': 'message:user', 'role': 'user', 'text': 'Prompt', 'fileIds': [], 'fileLinks': [],
          'messageId': 'user', 'turnId': None},
         {'key': 'message:answer', 'role': 'assistant', 'complete': True, 'busy': False,
