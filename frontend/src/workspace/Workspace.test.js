@@ -491,22 +491,44 @@ test('restores a failed ChatGPT download and retries through its saved compariso
       generated_files: [{file_id: 'gpt-file', filename: 'register.md', file_size: 12}]
     }}]};
   const retryPath = '/comparisons/wf_compare/generators/wf_chatgpt/retry';
+  const newer = {...failed, run_id: 'wf_newer', generators: [
+    {...workspace, run_id: 'wf_newer_workspace', value: {response: 'Later saved answer.'}},
+    {...chatgpt, run_id: 'wf_newer_chatgpt'}]};
+  const stopped = {...failed, run_id: 'wf_stopped', status: 'cancelled', generators: []};
+  const submitted = (run, query) => ({id: run.run_id, run_id: run.run_id, query, response: null,
+    metadata: {comparison_id: run.run_id, comparison_models: ['openai-sol', 'chatgpt-web']}});
   let retried = false;
   axios.mockImplementation(async request => {
     if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
-      comparisons: [{run_id: 'wf_compare', status: 'failed', download_retry_available: true}]}};
+      history: [retried ? {...submitted(recovered, 'Original comparison prompt.'),
+        response: 'Preserved Workspace answer.', metadata: {adopted_comparison_id: recovered.run_id}}
+        : submitted(failed, 'Original comparison prompt.'), submitted(newer, 'Later comparison prompt.'),
+        submitted(stopped, 'Stopped comparison prompt.')],
+      comparisons: [stopped, {...newer, download_retry_available: true}, {...failed, download_retry_available: true}]}};
     if (request.url.endsWith(retryPath)) {
       retried = true;
       return {data: recovered.generators[1]};
     }
     if (request.url.endsWith('/comparisons/wf_compare')) return {data: retried ? recovered : failed};
+    if (request.url.endsWith('/comparisons/wf_newer')) return {data: newer};
+    if (request.url.endsWith('/comparisons/wf_stopped')) return {data: stopped};
     return normal(request);
   });
   render(<Workspace />);
   expect(await screen.findByText('Preserved Workspace answer.')).toBeInTheDocument();
-  fireEvent.click(await screen.findByRole('button', {name: 'Retry download'}));
-  expect(await screen.findByRole('button', {name: 'Download register.md'})).toBeInTheDocument();
-  expect(screen.getByText('Preserved Workspace answer.')).toBeInTheDocument();
+  const original = screen.getByText('Original comparison prompt.').closest('article');
+  expect(within(original).getByText('Preserved Workspace answer.')).toBeInTheDocument();
+  expect(within(original).getByRole('button', {name: 'OpenAI GPT-6.1 Sol Output'})).toBeInTheDocument();
+  expect(await screen.findByText('Later saved answer.')).toBeInTheDocument();
+  const cancelled = screen.getByText('Stopped comparison prompt.').closest('article');
+  expect(await within(cancelled).findByText('Cancelled')).toBeInTheDocument();
+  expect(within(cancelled).queryByRole('heading', {name: 'Workspace result'})).not.toBeInTheDocument();
+  fireEvent.click(within(original).getByRole('button', {name: 'Retry download'}));
+  expect(await within(original).findByRole('heading', {name: 'Final response'})).toBeInTheDocument();
+  fireEvent.click(within(original).getByText(/Comparing products · Final Output/));
+  expect(await within(original).findByRole('button', {name: 'Download register.md'})).toBeInTheDocument();
+  expect(screen.getAllByText('Original comparison prompt.')).toHaveLength(1);
+  expect(within(original.querySelector('.assistant-message')).getByText('Preserved Workspace answer.')).toBeInTheDocument();
   const posts = axios.mock.calls.map(([request]) => request).filter(request => request.method === 'post');
   expect(posts).toHaveLength(1);
   expect(posts[0].url).toMatch(new RegExp(`${retryPath}$`));

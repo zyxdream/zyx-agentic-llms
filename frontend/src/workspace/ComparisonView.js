@@ -84,7 +84,7 @@ function differenceLabel(tier) {
 
 export default function ComparisonView({
   run, models = [], controlBusy, onStop, onGeneratorAction, onJudgeRetry,
-  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false, readOnly = false
+  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false, readOnly = false, inlineResultId
 }) {
   const generators = run.generators || [];
   const judges = run.judges || [];
@@ -140,16 +140,18 @@ export default function ComparisonView({
     {run.selection?.kind === 'discarded' && <p className="comparison-final" role="status">Comparison discarded. Output is unchanged.</p>}
     <div className="comparison-generators">{generators.map(generator => {
       const generatedFiles = comparisonGeneratedFiles(generator);
+      const recovery = {capture: 'Retry download', confirm: 'Verify ChatGPT submission'}[generator.retry_mode];
       return <article className={`comparison-card${selected === generator.run_id ? ' comparison-selected' : ''}`} key={generator.run_id}>
       <header>
         <h4>{modelLabel(models, generator.model)}</h4>
         <span className={`comparison-status status-${generator.status}`}>{STATUS[generator.status] || generator.status}</span>
       </header>
       {selected === generator.run_id && <p className="comparison-final" role="status">{run.selection?.automatic ? 'Final Output adopted automatically' : 'Final Output chosen'}</p>}
-      {!readOnly && generator.status === 'failed' && generator.retry_mode !== 'blocked' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>{({capture: 'Retry download', confirm: 'Verify ChatGPT submission'})[generator.retry_mode] || `Retry ${modelLabel(models, generator.model)}`}</button>}
+      {generator.status === 'failed' && generator.value?.error_message && generator.retry_mode !== 'blocked' && <p className="comparison-error" role="alert">{generator.value.error_message}</p>}
+      {onGeneratorAction && (!readOnly || recovery) && generator.status === 'failed' && generator.retry_mode !== 'blocked' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>{recovery || `Retry ${modelLabel(models, generator.model)}`}</button>}
       {generator.status === 'failed' && generator.retry_mode === 'blocked' && <p className="comparison-error" role="alert">Workspace could not verify the submitted ChatGPT turn. This comparison cannot be retried safely.</p>}
       {!readOnly && generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
-      {generator.status === 'completed' && generator.value && <details className="comparison-result">
+      {generator.status === 'completed' && generator.value && generator.run_id !== inlineResultId && <details className="comparison-result">
         <summary>{modelLabel(models, generator.model)} result</summary>
         <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(generator.value.response || '')}}/>
       </details>}

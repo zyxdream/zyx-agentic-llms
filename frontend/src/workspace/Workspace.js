@@ -271,7 +271,7 @@ export default function Workspace({
     };
   }, [project, chat, fail, noteProgressFailure]);
   const savedComparisonIds = (content?.history || []).map(turn =>
-    turn.metadata?.adopted_comparison_id ||
+    turn.metadata?.comparison_id || turn.metadata?.adopted_comparison_id ||
     ((turn.metadata?.adopted_generator_run_id || (content?.comparisons || []).some(item => item.run_id === turn.run_id))
       ? turn.run_id : null)).filter(Boolean).join(',');
   useEffect(() => {
@@ -279,9 +279,9 @@ export default function Workspace({
     [...new Set(savedComparisonIds.split(',').filter(Boolean))].forEach(id => {
       api('get', `comparisons/${id}`).then(detail => {
         if (!detail?.comparison) throw new Error('Saved comparison is unavailable.');
-        if (alive) setSavedComparisons(values => ({...values, [id]: detail}));
+        if (alive) setSavedComparisons(values => values[id]?.comparison ? values : {...values, [id]: detail});
       }).catch(() => {
-        if (alive) setSavedComparisons(values => ({...values, [id]: {loadError: true}}));
+        if (alive) setSavedComparisons(values => values[id]?.comparison ? values : {...values, [id]: {loadError: true}});
       });
     });
     return () => { alive = false; };
@@ -310,12 +310,9 @@ export default function Workspace({
         }
         if (!comparisonRun) revision.current = next.revision || '';
         if (terminal(next)) {
-          if (comparisonRun) {
-            setRun(next);
-            return;
-          }
           const v = await api('get', `conversations/${chat}`);
           if (!alive) return;
+          if (comparisonRun) setSavedComparisons(values => ({...values, [runId]: next}));
           setContent(v);
           setRun(v.active_run || next);
         } else {
@@ -419,8 +416,7 @@ export default function Workspace({
       isCurrent: current
     });
   }
-  async function comparisonControl(path, data) {
-    const target = run?.run_id;
+  async function comparisonControl(path, data, target = run?.run_id) {
     if (!target) return;
     const stillHere = navigationGuard();
     const sequence = ++controlSequence.current;
@@ -428,7 +424,13 @@ export default function Workspace({
     await action(async () => {
       await api('post', `comparisons/${target}/${path}`, data);
       const next = await api('get', `comparisons/${target}`);
-      if (current()) setRun(next);
+      if (!current()) return;
+      setRun(next);
+      setSavedComparisons(values => ({...values, [target]: next}));
+      if (terminal(next)) {
+        const saved = await api('get', `conversations/${chat}`);
+        if (current()) setContent(saved);
+      }
     }, {
       runId: target,
       wasActive: true,
@@ -436,7 +438,7 @@ export default function Workspace({
     });
   }
   const comparisonStop = () => comparisonControl('cancel', {});
-  const generatorAction = (generatorId, verb, data = {}) => comparisonControl(`generators/${generatorId}/${verb}`, data);
+  const generatorAction = (generatorId, verb, data = {}, comparisonId) => comparisonControl(`generators/${generatorId}/${verb}`, data, comparisonId);
   const judgeRetryAction = judgeId => comparisonControl(`judges/${judgeId}/retry`, {});
   async function resolveComparison(path, body) {
     if (!run?.comparison) return;
@@ -453,7 +455,10 @@ export default function Workspace({
         if (!current()) return;
         setContent(saved);
         const detail = await api('get', `comparisons/${target}`);
-        if (current()) setRun(detail);
+        if (current()) {
+          setRun(detail);
+          setSavedComparisons(values => ({...values, [target]: detail}));
+        }
       }, {isCurrent: current});
     } finally {
       setSelectionBusy(false);

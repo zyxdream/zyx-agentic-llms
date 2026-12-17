@@ -88,7 +88,8 @@ def test_atomic_admission_replay_and_single_model_exclusion(comparison):
     assert c.client.post(c.url + '/runs', json={'query': 'Another prompt'}).status_code == 400
     assert c.client.post(c.url + '/runs', json={**c.data, 'model_selection': 'openai-sol'}).status_code == 400
     view = c.client.get(c.url).json
-    assert view['history'] == []
+    assert [(item['query'], item['response']) for item in view['history']] == [(c.data['query'], None)]
+    assert ConversationTurn.query.count() == 0
     assert view['active_run']['comparison'] is True
 
 
@@ -98,7 +99,8 @@ def test_completed_comparison_survives_conversation_reload(comparison, monkeypat
     finish(a, monkeypatch, 'A answer')
     finish(b, monkeypatch, 'B answer')
     view = c.client.get(c.url).json
-    assert view['active_run'] is None and view['history'] == []
+    assert view['active_run'] is None
+    assert [(item['query'], item['response']) for item in view['history']] == [(c.data['query'], None)]
     assert view['pending_comparison_id'] == c.row.id
     db.session.expire_all()
     row = db.session.get(WorkspaceRun, c.row.id)
@@ -198,7 +200,7 @@ def test_discard_finishes_comparison_without_adoption(comparison, monkeypatch):
                          json={'generator_run_id': a.id}).status_code == 409
     restored = c.client.get(c.url).json
     assert restored['pending_comparison_id'] is None
-    assert restored['history'] == []
+    assert [(item['query'], item['response']) for item in restored['history']] == [(c.data['query'], None)]
     assert restored['document_version'] == before['document_version']
     assert restored['comparisons'][0]['selection']['kind'] == 'discarded'
 
@@ -271,7 +273,7 @@ def test_same_saved_start_and_independent_full_draft_loops(comparison, monkeypat
     assert workspace_store.load(c.row.chat_thread_id)['draft'] == original
     assert ConversationTurn.query.count() == 0
     assert json.loads(a.result_json)['text'] != json.loads(b.result_json)['text']
-    assert c.client.get(c.url).json['history'] == []
+    assert [item['query'] for item in c.client.get(c.url).json['history']] == [c.data['query']]
     output = c.client.get(f'/api/workspace/comparisons/{c.row.id}/generators/{a.id}/output')
     assert output.status_code == 200 and output.json['result']['candidate_id'] == a_head
     # A late delivery of completed work does not publish it or call a model.
@@ -433,6 +435,8 @@ def test_cancel_before_start_and_stale_start_delivery(comparison):
     finally:
         comparisons.start.pop_request()
     assert all(g.status == 'cancelled' for g in comparisons.generators(c.row))
+    history = c.client.get(c.url).json['history']
+    assert [(item['query'], item['status'], item['response']) for item in history] == [(c.data['query'], 'cancelled', None)]
 
 
 def test_api_ownership_and_membership(comparison, monkeypatch):
@@ -480,6 +484,8 @@ def test_failed_preparation_can_be_retried_without_changing_starting_information
     original = json.loads(c.row.data_json)['_comparison_start']
     service.stop(c.row, 'Preparation interrupted')
     assert c.row.status == 'failed'
+    history = c.client.get(c.url).json['history']
+    assert [(item['query'], item['status'], item['response']) for item in history] == [(c.data['query'], 'failed', None)]
     response = c.client.post(f'/api/workspace/comparisons/{c.row.id}/retry')
     assert response.status_code == 200, response.json
     a, b = start(c)
@@ -569,7 +575,7 @@ def test_normal_model_runs_still_work_and_cannot_see_comparison_files(comparison
     finish(row, monkeypatch, 'Normal answer')
     assert ConversationTurn.query.count() == 1
     history = c.client.get(c.url).json['history']
-    assert len(history) == 1 and history[0]['response'] == 'Normal answer'
+    assert [item['response'] for item in history] == [None, 'Normal answer']
 
 
 def test_generators_reject_changed_prepared_source_versions(comparison, monkeypatch):

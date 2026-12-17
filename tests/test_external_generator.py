@@ -364,8 +364,13 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
     assert public['value'].get('capture_outcome') == ('capture_failed' if confirmed else None)
     assert 'chatgpt_conversation_url' not in public['value'] and 'capture_state' not in public
     assert comparison_judges.judges(c.row)[0].status == 'pending'
-    summaries = c.client.get(c.url).json['comparisons']
-    assert next(item for item in summaries if item['run_id'] == c.row.id)['download_retry_available']
+    view = c.client.get(c.url).json
+    assert next(item for item in view['comparisons'] if item['run_id'] == c.row.id)['download_retry_available']
+    assert [turn['status'] for turn in view['history']] == ['cancelled', 'failed']
+    preview = view['history'][1]
+    assert preview['query'] == c.data['query'] and preview['response'] == json.loads(workspace_result)['response']
+    assert preview['metadata']['comparison_id'] == c.row.id
+    assert ConversationTurn.query.count() == 0
     assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 0
     assert not list((tmp_path / 'storage').rglob('partial.md'))
 
@@ -380,6 +385,9 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
     assert json.loads(db.session.get(WorkspaceRun, b.id).result_json)['capture_outcome'] == 'captured'
     assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 1
     assert db.session.get(WorkspaceRun, a.id).result_json == workspace_result
+    history = c.client.get(c.url).json['history']
+    assert [item['id'] for item in history] == [external_comparison.data['run_id'], preview['id']]
+    assert history[1]['metadata']['adopted_comparison_id'] == c.row.id
     assert comparison_judges.judges(c.row)[0].status == 'running'
     assert json.loads(ExternalAgentSession.query.one().uploaded_file_ids_json) == (['doc-1'] if confirmed else [])
 
@@ -415,6 +423,9 @@ def test_cancelled_worker_cannot_update_the_capture_checkpoint(external_comparis
     saved = db.session.get(WorkspaceRun, b.id)
     assert saved.status == 'cancelled'
     assert external_generators.capture_state(saved)['user_key'] == 'message:original'
+    history = c.client.get(c.url).json['history']
+    assert [(turn['query'], turn['status'], turn['response']) for turn in history] == [(c.data['query'], 'cancelled', None)]
+    assert ConversationTurn.query.count() == 0
 
 
 def test_auto_adoption_output_conflict_does_not_publish_and_requires_decision(
@@ -441,7 +452,7 @@ def test_auto_adoption_output_conflict_does_not_publish_and_requires_decision(
     assert result['auto_adoption_error']['code'] == 'comparison_output_changed'
     view = c.client.get(c.url).json
     assert view['document']['markdown'] == '# Edited while running'
-    assert view['history'] == []
+    assert [(item['query'], item['response']) for item in view['history']] == [(c.data['query'], 'A answer')]
     assert view['pending_comparison_id'] == row.id
 
 

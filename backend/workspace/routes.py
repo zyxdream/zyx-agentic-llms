@@ -98,6 +98,8 @@ def conversations(project_id):
 @auth_required
 @guarded
 def conversation(conversation_id):
+    from backend.workspace import comparisons
+
     value=owned_chat(conversation_id)
     if request.method in {'PATCH','DELETE'}:
         lock_project(value.projectId,current_user.id)
@@ -120,11 +122,27 @@ def conversation(conversation_id):
             meta['draft_version']=versions[meta['candidate_id']]
     known={t.run_id for t in stored_turns if t.run_id}
     saved_runs=WorkspaceRun.query.filter_by(chat_thread_id=value.id).order_by(WorkspaceRun.created_at,WorkspaceRun.id).all()
+    by_id = {run.id: run for run in saved_runs}
+    for item in history:
+        if item['metadata'].get('adopted_comparison_id') and item['run_id'] in by_id:
+            item['created_at'] = by_id[item['run_id']].created_at.isoformat()
     overlays=[]
     for run in saved_runs:
         if run.id in known:continue
         original=json.loads(run.data_json)
-        if original.get('_comparison'):
+        comparison = original.get('_comparison')
+        if comparison:
+            if comparison.get('kind') != 'comparison':
+                continue
+            # Show accepted submissions in the UI before publication, without
+            # making unadopted results part of the agent's conversation context.
+            generator_ids = comparison.get('run_ids', [])
+            workspace = by_id.get(generator_ids[0]) if generator_ids and comparisons.has_external_generator(run) else None
+            result = json.loads(workspace.result_json or '{}') if workspace and workspace.status == 'completed' else {}
+            overlays.append({'id': run.id, 'run_id': run.id, 'query': original['query'],
+                'response': result.get('response'), 'status': run.status, 'created_at': run.created_at.isoformat(),
+                'metadata': {'comparison_id': run.id, 'comparison_models': comparison.get('models', []),
+                    'prompt_attachments': original.get('promptAttachments', [])}})
             continue
         result=json.loads(run.result_json) if run.result_json else {}
         overlays.append({'id':run.id,'run_id':run.id,'query':original.get('display_user_message') or original['query'],
@@ -132,7 +150,6 @@ def conversation(conversation_id):
             'created_at':run.created_at.isoformat(), 'metadata':{'prompt_attachments':original.get('promptAttachments',[]), 'output_files':result.get('output_files',[])}})
     history=sorted(history+overlays,key=lambda t:(t['created_at'],t['id']))
     active=next((r for r in saved_runs if r.active_chat_thread_id==value.id),None)
-    from backend.workspace import comparisons
     pending=comparisons.pending_from_rows(saved_runs)
     result={**conversation_view(value),'document_id':document.public_id,'document':state['draft'],
         'document_version':document.draft_version,'history':history,'active_run':runs.status(active) if active else None,
