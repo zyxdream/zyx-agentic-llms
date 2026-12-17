@@ -558,6 +558,15 @@ def initialize(row):
             'gap prevents draft delivery, use that review ID with candidate_id=null, no selected files, '
             'and explain what is missing. A supported draft can still disclose a material limitation.\n'
         )
+    if data.get('_research_follow_up'):
+        instructions += (
+            '\nUse save_research_follow_up for specific research questions that could change a conclusion, edit, or '
+            'recommendation. Open a question before a targeted search or when a saved search, read, or analysis '
+            'reveals a material lead. Link later targeted searches with follow_up_id. Check the exact original '
+            'passage and save what the result changes, or record the observed reason and effect of a genuine '
+            'gap. Handle open questions from saved research before complete_task. Apply the outcomes to the deliverable. '
+            'Workspace renders saved findings and limitations with their source locations in the final reply.\n'
+        )
     messages = [
         {'role': 'system', 'content': instructions},
         {'role': 'user', 'content': '<project_context>\n' + escape(service.encode(project)) + '\n</project_context>'},
@@ -688,7 +697,9 @@ def model_request(row):
 def publish(row, args, step):
     """Publish atomically, including validation errors returned as observations."""
     try:
+        from backend.util import research_follow_up
         from backend.domains.legal import citation_review
+        research_follow_up.preflight(row)
         review = citation_review.preflight(row, args.citation_review_results)
         _prepare_answer_only_permission(row, args, step)
         from backend.util.output_files import preflight_output_files
@@ -782,12 +793,14 @@ def _publish(row, args, step, verification, review):
         state['draft'] = candidate['draft']
         workspace_state.merge_validated_cases(state, candidate.get('validated_cases', {}))
     draft = db.session.get(ChatThread, row.chat_thread_id)
+    from backend.util import research_follow_up
     response, _, _ = workspace_state.finalize_llm_response_for_display(args.response, state, None, verify_citations=False)
     if not response.strip():
         raise ValueError('The final response could not be prepared for display.')
     from backend.domains.legal import citation_review
     response += citation_review.render(review)
     from backend.util import document_reading
+    response += research_follow_up.completion_text(row)
     response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     service.lock_publication_chat(row.chat_thread_id)
     row = service.validate_execution(lock=True)
@@ -987,7 +1000,20 @@ def advance(self, workflow_id):
                     payload['agent_sources'] = list(sources.values())
                     row.payload_json = service.encode(payload)
                     working_draft.promote(row, step, result)
+                from backend.util import research_follow_up
+                operation = agent_tools.canonical_tool_name(step.name)
+                tracking_research = research_follow_up.enabled(row)
+                if tracking_research and operation in {
+                        'search_sources', 'search_legal_sources', 'web_search', 'read_sources', 'read_documents',
+                        'read_authority', 'analyze_material', 'lookup_courtlistener_citations'}:
+                    result['research_observation_id'] = step.id
                 step.result_json, step.state = (service.encode(result), 'ready')
+                if tracking_research and not result.get('error'):
+                    if operation in {'search_legal_sources', 'read_authority'}:
+                        from backend.domains.legal import research_follow_up as docket_follow_up
+                        docket_follow_up.observe(row, step)
+                    if operation in research_follow_up.READ_TOOLS:
+                        research_follow_up.reopen_after_read(row, step, result)
                 if step.name == 'load_skill' and not result.get('error'):
                     skill_state.activate(
                         row, result.get('loaded', []), step.sequence)
@@ -1004,20 +1030,20 @@ def advance(self, workflow_id):
                     step.summary_json = service.encode(metadata)
                 if rejection_key:
                     payload = json.loads(row.payload_json)
-                    if payload.get('draft_review_rejection') == rejection_key:
+                    previous_rejection = payload.get('completion_rejection', payload.get('draft_review_rejection'))
+                    if previous_rejection == rejection_key:
                         # On Retry the controller must see the rejection and make a fresh decision.
                         # Any still-queued calls came from the same model decision.
-                        skipped = {'error': True, 'message': 'Skipped after draft publication was rejected.'}
+                        skipped = {'error': True, 'message': 'Skipped after publication was rejected.'}
                         steps(row).order_by(None).filter(
                             AgentStep.sequence > step.sequence, AgentStep.state == 'queued').update(
                             {'state': 'ready', 'result_json': service.encode(skipped),
                              'summary_json': service.encode(skipped), 'updated_at': service.now()},
                             synchronize_session='fetch')
                         step.updated_at = service.now()
-                        service.stop(row, 'Draft publication still needs review. ' + result['message']
-                                     + ' Click Retry to resume from the saved review findings.')
+                        service.stop(row, result['message'] + ' Click Retry to resume from the saved findings.')
                         return {'stopped': True}
-                    payload['draft_review_rejection'] = rejection_key
+                    payload['completion_rejection'] = rejection_key
                     row.payload_json = service.encode(payload)
             step.updated_at = row.updated_at = row.last_progress_at = service.now()
             next_task_id = service.prepare_agent_dispatch(row)

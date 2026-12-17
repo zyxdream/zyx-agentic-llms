@@ -109,6 +109,30 @@ def test_repeated_draft_review_rejection_preserves_observation_and_retries_fresh
     assert a.status == 'completed' and json.loads(a.result_json)['response'] == 'Fresh final decision'
 
 
+def test_open_research_question_blocks_generator_publication_and_judge_dispatch(client, monkeypatch):
+    monkeypatch.setitem(client.application.config, 'WORKSPACE_RESEARCH_FOLLOW_UP', True)
+    comparison = admit(client, monkeypatch)
+    monkeypatch.setattr(comparison_judges.advance, 'apply_async',
+                        lambda **kwargs: pytest.fail('A judge was dispatched with an incomplete generator.'))
+    first, peer = start(comparison)
+    assert all(json.loads(row.data_json)['_research_follow_up'] for row in (comparison.row, first, peer))
+    finish(peer, monkeypatch, 'Saved peer result')
+    peer_result = peer.result_json
+
+    assert operation(first, monkeypatch, 'save_research_follow_up', {'action': 'open',
+        'question': 'When did recovery end?', 'consequence': 'Confirm the timeline in the summary.'}) == {'continued': True}
+    completion = {'response': 'The summary is ready.', 'candidate_id': None}
+    assert operation(first, monkeypatch, 'complete_task', completion) == {'continued': True}
+    assert operation(first, monkeypatch, 'complete_task', completion) == {'stopped': True}
+    rejected = AgentStep.query.filter_by(run_id=first.id, name='complete_task').all()
+    assert len(rejected) == 2 and all(step.state == 'ready' for step in rejected)
+    assert all(json.loads(step.result_json)['code'] == 'research_follow_up_pending' for step in rejected)
+    assert first.status == comparison.row.status == 'failed'
+    assert peer.status == 'completed' and peer.result_json == peer_result
+    assert comparison_judges.judges(comparison.row)[0].status == 'pending'
+    assert ConversationTurn.query.count() == 0
+
+
 def status(c):
     response = c.client.get('/api/workspace/comparisons/' + c.row.id)
     assert response.status_code == 200, response.json

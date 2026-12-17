@@ -174,6 +174,8 @@ def submit(user_id, data, *, commit=True):
     data['_source_context_version'] = 1
     if current_app.config.get('WORKSPACE_SAVED_DRAFT_REVIEW'):
         data['_saved_draft_review'] = True
+    if current_app.config.get('WORKSPACE_RESEARCH_FOLLOW_UP'):
+        data['_research_follow_up'] = True
     from backend.util import conversation_context
     data['_conversation_context_version'] = conversation_context.VERSION
     row = Workflow(id=workflow_id, user_id=user_id, chat_thread_id=draft_id, active_chat_thread_id=draft_id, draft_document_id=document.id, base_draft_version=document.draft_version, status='running', phase='agent', data_json=encode(data), draft_hash=fingerprint(draft_value(draft_id)), evidence_budget=int(current_app.config.get('WORKSPACE_EVIDENCE_TOKENS', 64000)), created_at=now(), updated_at=now(), last_progress_at=now(), deadline=now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600))))
@@ -469,10 +471,11 @@ def cancel(row):
         except Exception:
             current_app.logger.exception('Could not revoke cancelled Workspace task')
 
-def reset_draft_review_rejection(row):
+def reset_completion_rejection(row):
     payload = json.loads(row.payload_json or '{}')
-    if 'draft_review_rejection' in payload:
-        del payload['draft_review_rejection']
+    if 'completion_rejection' in payload or 'draft_review_rejection' in payload:
+        payload.pop('completion_rejection', None)
+        payload.pop('draft_review_rejection', None)
         row.payload_json = encode(payload)
 
 
@@ -508,7 +511,7 @@ def retry(row):
     row.deadline = now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600)))
     row.expected_task_id = row.lease_token = row.lease_until = None
     (row.dispatch_pending, row.updated_at, row.attempts) = (True, now(), 0)
-    reset_draft_review_rejection(row)
+    reset_completion_rejection(row)
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running', 'cancelled'))).update({'state': 'queued', 'summary_json': None, 'result_json': None, 'updated_at': now()}, synchronize_session='fetch')
     prepare_agent_dispatch(row)
     db.session.commit()

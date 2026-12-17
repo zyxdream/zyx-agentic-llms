@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.models import AgentArtifact, AgentStep
-from backend.util import draft_review_evidence, working_draft
+from backend.util import draft_review_evidence, research_follow_up, working_draft
 from backend.util import workspace_service as service
 from backend.util.agent_context import clarifications
 
@@ -84,6 +84,10 @@ def _open_findings(review):
     return [f for f in (review or {}).get('findings', []) if f['outcome'] in OPEN_OUTCOMES]
 
 
+def _follow_up_evidence_ids(follow_ups):
+    return [item['evidence']['artifact_id'] for item in follow_ups if item.get('evidence')]
+
+
 def _findings(result, draft, scope, prior_findings):
     from backend.util.document_drafts import draft_to_markdown
 
@@ -143,8 +147,10 @@ def analyze(ops, args):
     prior_findings = _open_findings(prior_review)
     retained_ids = (prior_review or {}).get('additional_ids', [])
     additional_ids = list(dict.fromkeys(args.material_ids))
+    follow_ups = research_follow_up.outcomes(ops.row)
     scope = draft_review_evidence.collect(ops.row, head, through=ops.step.sequence,
-                                          additional_ids=additional_ids, retained_ids=retained_ids)
+                                          additional_ids=[*additional_ids, *_follow_up_evidence_ids(follow_ups)],
+                                          retained_ids=retained_ids)
     if scope['required'] and not (scope['materials'] or scope['unavailable']):
         raise ValueError('Read original source ranges used by the draft before reviewing it. Search results alone do not supply evidence.')
     analysis = ops.model_setting('analysis')
@@ -153,9 +159,13 @@ def analyze(ops, args):
         + '\nSaved draft:\n' + service.encode({'title': draft.get('title'), 'markdown': draft_to_markdown(draft)})
         + '\nPrior open findings:\n' + service.encode(prior_findings)
         + '\nEvidence unavailable to this review:\n' + service.encode(scope['unavailable'])
+        + ('\nResolved research follow-ups:\n' + service.encode(follow_ups) if follow_ups else '')
         + '\nOriginal evidence:\n' + service.encode(scope['materials'])
     )
     procedure = REVIEW_INSTRUCTIONS + (('\n' + LEGAL_ANALYSIS_GUIDANCE) if domain == 'legal' else '')
+    if follow_ups:
+        procedure += ('\nCheck that the saved draft accounts for material findings and limitations from the '
+                      'research follow-ups. Use the original evidence to evaluate the findings.')
     service.before_call()
     try:
         result = chat_completion_parse(prompt, ReviewResult, model=analysis['model'],
@@ -185,6 +195,8 @@ def analyze(ops, args):
         'resolved_material_ids': [item['artifact_id'] for item in scope['materials']],
         'unavailable_evidence': scope['unavailable'], 'delivery': result.delivery, 'findings': findings,
     }
+    if follow_ups:
+        saved['research_follow_up_digest'] = service.fingerprint(follow_ups)
     review_id = ops.save(REVIEW_KIND, saved)
     return {'artifact_id': review_id, 'kind': REVIEW_KIND, 'candidate_id': head,
             'delivery': result.delivery, 'findings': findings, 'summary': result.summary,
@@ -203,26 +215,31 @@ def preflight(row, step, selected_candidate_id, review_id):
     digest = service.fingerprint(json.loads(candidate.content_json)['draft'])
     review = _latest(row, step.sequence)
     answers_digest = service.fingerprint(clarifications(row, step.sequence))
+    follow_ups = research_follow_up.outcomes(row)
+    follow_up_digest = service.fingerprint(follow_ups) if follow_ups else None
     retained_ids = review['additional_ids'] if review else ()
     try:
         scope = draft_review_evidence.collect(row, head, through=step.sequence,
+                                              additional_ids=_follow_up_evidence_ids(follow_ups),
                                               retained_ids=retained_ids, include_text=False)
     except ValueError as exc:
         raise DraftReviewValidationError('stale_draft_review', head,
             'Review the current draft again using evidence still authorized for this request.',
-            state=[digest, answers_digest]) from exc
-    if not scope['required'] and not _open_findings(review):
+            state=[digest, answers_digest, follow_up_digest]) from exc
+    if not scope['required'] and not _open_findings(review) and not follow_ups:
         return None
-    state = [digest, answers_digest, scope['manifest']]
+    state = [digest, answers_digest, scope['manifest'], follow_up_digest]
     if not review:
         raise DraftReviewValidationError('missing_draft_review', head,
             'Use analyze_material in saved_draft_review mode on the current working draft.', state=state)
     if (review['candidate_id'] != head or review['candidate_digest'] != digest
             or review['procedure_version'] != PROCEDURE_VERSION
             or review['clarifications_digest'] != answers_digest
+            or review.get('research_follow_up_digest') != follow_up_digest
             or review['evidence_manifest'] != scope['manifest']):
         raise DraftReviewValidationError('stale_draft_review', head,
-            'The draft, evidence or clarifications changed. Review the current working draft again.', state=state)
+            'The draft, evidence, clarifications or research follow-ups changed. Review the current working draft again.',
+            state=state)
     if review['review_id'] != review_id:
         raise DraftReviewValidationError('invalid_draft_review', head,
             'Supply the latest saved draft review artifact ID in draft_review_id.', state=state)
@@ -268,9 +285,12 @@ def validate_adoption(generator, accepted_review, saved_candidate):
     from backend.util.document_preparation import PreparationError
 
     try:
+        follow_ups = research_follow_up.outcomes(generator)
         scope = draft_review_evidence.collect(generator, saved_candidate.id, through=published_step.sequence,
+                                              additional_ids=_follow_up_evidence_ids(follow_ups),
                                               retained_ids=value['additional_ids'], include_text=False)
     except PreparationError as exc:
         raise ValueError('A source changed after the draft review. Run the comparison again with the current sources.') from exc
-    if scope['manifest'] != value['evidence_manifest']:
+    if (scope['manifest'] != value['evidence_manifest']
+            or value.get('research_follow_up_digest') != (service.fingerprint(follow_ups) if follow_ups else None)):
         raise ValueError('The evidence available for this draft changed after review. Run the comparison again.')

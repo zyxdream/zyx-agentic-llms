@@ -1773,10 +1773,11 @@ def read(ops, args):
             message = 'A prior read attempt already established this failure. ' + message
         details = _failure_details(failure)
         retry_after = details.pop('retry_after', None)
+        failed_opinion = failure.get('opinion_id') or opinion
         return _observation(uid, record, **match_info, **identity,
-            **details, source_id=source['id'], error=True,
+            **details, source_id=source['id'], opinion_id=failed_opinion, error=True,
             **reporting('source_unavailable'),
-            **opinion_fields(failure.get('opinion_id'), failure.get('opinion_type')),
+            **opinion_fields(failed_opinion, failure.get('opinion_type')),
             next_start=None, read_error=failure.get('error') or 'Source text is unavailable.',
             retryable=retryable, retry_suppressed=suppressed,
             retry_after=retry_after,

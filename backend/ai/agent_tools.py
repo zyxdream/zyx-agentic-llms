@@ -65,6 +65,7 @@ class SearchLocation(Arguments):
 class SearchRequest(Arguments):
     request_id: str = Field(min_length=1, pattern=r'\S')
     question: str = Field(min_length=1, pattern=r'\S', description='Information needed; describes intent, not a query to split into locations.')
+    follow_up_id: str | None = Field(description='Existing material research question to link to this request, or null.')
     query_candidates: list[str] = Field(description='Useful alternative lexical expressions based on the question or observed wording; no fixed count. [] reads a resolvable location without filtering. Within locations, nonempty queries select matching evidence, not the whole requested part. Unresolved restrict locations are not searched, even with queries. Discover candidate locations in a separate explicitly file-scoped search when needed.')
     exact_phrase: str | None = Field(description='Supplied or observed wording, label, heading or identifier to locate literally or with existing formatting tolerance. Consider when punctuation/order matters: lexical query candidates discard punctuation. A phrase hit is a candidate, not proof of location identity. null when unused.')
     locations: list[SearchLocation]
@@ -102,6 +103,7 @@ class Search(Arguments):
 
 class WebSearch(Arguments):
     query: str = Field(min_length=1, pattern=r'\S', description='Search the public web for the user\'s question. Include the requested date range and identifying details when relevant. No uploaded file or legal-research record is required.')
+    follow_up_id: str | None = Field(description='Existing material research question to link to this search, or null.')
 
 
 class SourceRange(Arguments):
@@ -187,6 +189,26 @@ class SaveReadingNotes(Arguments):
     brief: str = Field(min_length=1, pattern=r'\S', description='Updated task-wide brief retaining purposes, important findings, qualifications, source references, and pending work or checks. Max configured active-notes budget.')
     open_questions: list[str] = Field(description='Updated unresolved evidence questions and findings; [] if none. Track pending drafting work in brief.')
     entries: list[ReadingNote] = Field(description='Append or explicitly supersede detailed entries; entries may be session-linked or task-level. No per-batch requirement; [] permits brief-only updates.')
+
+
+class SaveResearchFollowUp(Arguments):
+    action: Literal['open', 'attach', 'resolve']
+    question_id: str | None = Field(description='Server-issued question ID for attach or resolve. Null for open.')
+    question: str | None = Field(description='For open, the specific evidence question that remains. Otherwise null.')
+    consequence: str | None = Field(description='For open, the conclusion, edit, or recommendation this research could change.')
+    origin_artifact_id: str | None = Field(description='Optional exact same-run search, read, or analysis artifact that prompted the question.')
+    source_artifact_id: str | None = Field(description='Saved search page, legal research snapshot, or original read artifact for the lead.')
+    source_id: str | None = Field(description='Exact result ID from the saved search page, legal source ID from the snapshot, or observed URL from a saved web search. Null for a standalone original read.')
+    opinion_id: int | None = Field(description='Exact available opinion ID when a particular opinion is required. Otherwise null.')
+    outcome: Literal['answered', 'unresolved', 'not_needed'] | None
+    finding: str | None = Field(description='Resolved finding and its effect on the answer, or the specific remaining gap and what it limits.')
+    evidence_artifact_id: str | None = Field(description='Saved original source passage for a finding supported by the read.')
+    quote: str | None = Field(description='Verbatim excerpt from the cited original passage or the relevant user clarification.')
+    replacement_reason: str | None = Field(description='Explain how a replacement passage answers the same question, or how a newly read passage changes an earlier finding when reopening it.')
+    attempt_step_id: str | None = Field(description='Saved matching failed read or empty search step for an unresolved question.')
+    reason: Literal['read_failed', 'unsupported_source', 'scope_changed', 'insufficient_evidence',
+                    'no_search_results', 'outside_scope'] | None
+    clarification_step_id: str | None = Field(description='Saved user clarification step supporting a narrowed assignment or source scope.')
 
 
 class ConfirmReadingNotesCurrent(Arguments):
@@ -389,6 +411,7 @@ LookupAuthorities = LookupCourtListenerCitations
 
 
 class SearchLegalSources(Arguments):
+    follow_up_id: str | None = Field(description='Existing material research question to link to this search, or null.')
     research_id: str = Field(description='The authority_research snapshot to extend. Use the newest snapshot; its generated summary and search previews are not source text.')
     authority_ids: list[str] = Field(description='Stable authority IDs from the research record; [] searches its broader research question.')
     query: str = Field(min_length=1, description='Search for a legal authority or public legal issue; include identifying facts useful to resolve uncertainty.')
@@ -431,6 +454,7 @@ TOOL_TYPES = {
     'read_documents': (ReadDocuments, 'Read uploaded documents for a purpose. Use when coverage, progress, status, cursors, or whole/selective traversal matters. Creates a version-bound reading session. Both read_sources and read_documents contribute presented original ranges to the same evidence ledger. Start full or selective sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist task-wide working notes independently of conversation compaction. Entries may cite presented original ranges or saved artifacts without starting a read_documents session; use reading_id only to link an entry to a reading session for session coverage. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
+    'save_research_follow_up': (SaveResearchFollowUp, 'Track a research question that could change a specific answer or edit. Open it before searching or from an original observation. Attach an exact saved lead when needed. Resolve it with a verified original passage and its effect, a recorded evidence gap, or a later user clarification narrowing the task. Use the application question IDs. Working notes do not close these questions.'),
     'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
     'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Use saved_draft_review for evidence-based verification of the current saved draft when required. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
@@ -473,12 +497,23 @@ def definitions(row=None, *, legal=None):
     until the model selects a tool and the worker dispatches that request.
     """
     legal = legal_enabled() if legal is None else legal
+    follow_up = json.loads(getattr(row, 'data_json', None) or '{}').get('_research_follow_up')
     tools = []
     for name, (schema, description) in available_tools(legal=legal).items():
+        if name == 'save_research_follow_up' and not follow_up:
+            continue
         if name == 'load_skill':
             description = skill_catalogue_text(legal=legal)
+        if follow_up and name == 'search_legal_sources':
+            description += (' Workspace may open a follow-up from a saved result that identifies a later '
+                            'filing on the same docket as an original stay ruling.')
+        parameters = schema.model_json_schema()
+        if not follow_up and name in {'search_legal_sources', 'search_sources', 'web_search'}:
+            request = parameters['$defs']['SearchRequest'] if name == 'search_sources' else parameters
+            request['properties'].pop('follow_up_id')
+            request['required'].remove('follow_up_id')
         tools.append({'type': 'function', 'name': name, 'description': description,
-                      'parameters': schema.model_json_schema(), 'strict': True})
+                      'parameters': parameters, 'strict': True})
     if row is not None:
         from backend.util.reading_checkpoints import pending
         if not pending(row):
@@ -528,6 +563,13 @@ def arguments(name, value):
         value = {**value, 'mode': 'overview'}
     if name == 'search_legal_sources' and isinstance(value, dict) and 'page' not in value:
         value = {**value, 'page': 1}
+    if name in {'search_legal_sources', 'web_search'} and isinstance(value, dict) and 'follow_up_id' not in value:
+        value = {**value, 'follow_up_id': None}
+    if name == 'search_sources' and isinstance(value, dict) and isinstance(value.get('requests'), list):
+        value = {**value, 'requests': [({'follow_up_id': None, **req} if isinstance(req, dict) else req)
+                                       for req in value['requests']]}
+    if name == 'save_research_follow_up' and isinstance(value, dict):
+        value = {**dict.fromkeys(SaveResearchFollowUp.model_fields.keys() - {'action'}), **value}
     # Older saved reader calls supplied only one phrase.
     if name == 'read_authority' and isinstance(value, dict) and 'alternative_queries' not in value:
         value = {**value, 'alternative_queries': []}
@@ -878,7 +920,11 @@ class Operations:
 
         Later analysis can reuse this search synthesis; it is not a directly read source passage.
         """
+        from backend.util import research_follow_up
         from backend.util.web_search import search
+
+        if args.follow_up_id:
+            research_follow_up.validate_question(self.row, args.follow_up_id)
 
         def check_execution():
             service.validate_execution()
@@ -904,8 +950,10 @@ class Operations:
         uid = self.save('web_search', value)
         message = result.get('error') or '; '.join(result.get('limitations') or []) or (
             'Web search summary and source links saved.' if result.get('results') else 'No source URLs were returned.')
-        return {**value, 'artifact_id': uid, 'error': bool(result.get('error')),
-                'message': message}
+        observation = {**value, 'artifact_id': uid, 'error': bool(result.get('error')), 'message': message}
+        if args.follow_up_id:
+            research_follow_up.link_search(self, args.follow_up_id, observation)
+        return observation
 
     def lookup_courtlistener_citations(self, args):
         """Run the legal-research engine for the controller's CourtListener lookup request."""
@@ -921,7 +969,13 @@ class Operations:
     def search_legal_sources(self, args):
         """Extend saved authority research with a CourtListener or web search."""
         from backend.domains.legal.authority_research import search
-        return search(self, args)
+        if not args.follow_up_id:
+            return search(self, args)
+        from backend.util import research_follow_up
+        research_follow_up.validate_question(self.row, args.follow_up_id)
+        result = search(self, args)
+        research_follow_up.link_search(self, args.follow_up_id, result)
+        return result
 
     def read_authority(self, args):
         """Read a chosen authority source and save passages for analysis or drafting."""
@@ -942,6 +996,10 @@ class Operations:
     def save_reading_notes(self, args):
         from backend.util.document_reading import save_notes
         return save_notes(self, args)
+
+    def save_research_follow_up(self, args):
+        from backend.util import research_follow_up
+        return research_follow_up.save(self, args)
 
     def read_sources(self, args):
         """Return original document text or a saved result selected by the agent.

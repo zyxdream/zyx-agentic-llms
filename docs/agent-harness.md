@@ -1117,6 +1117,30 @@ metadata. The cache also stores a classifier version, the derived decision and
 the structured answers. Schema or context-hash mismatch recomputes it; late
 workers cannot overwrite it after losing ownership.
 
+### Material research follow-up
+
+Set `WORKSPACE_RESEARCH_FOLLOW_UP=1` to enable follow-up tracking for new runs
+and their Workspace comparison generators. The controller opens a question with
+`save_research_follow_up` when an answer could change a conclusion, edit or
+recommendation. It can link a targeted search or attach a specific result or
+original passage. Workspace saves these questions independently of the reading
+notes, so progress survives context compaction and Retry.
+
+For a legal citation audit, Workspace can also open a question from a saved
+search result. It checks whether an original stay ruling identifies the federal
+court, docket and document number and whether the same saved research includes
+an unread later document in that docket with a recognized source URL. It follows
+the highest matching document number and makes no additional request to find it.
+
+`complete_task` requires an outcome for every open question, including for a
+reply without a draft. A verified answer needs an exact quotation from an
+authorized original read. An unresolved question needs a recorded limitation.
+A later user clarification can narrow the assignment and remove a question.
+Workspace includes saved findings and limitations in the reply, with a source
+location when available. With saved-draft review enabled, a changed outcome also
+requires a current review of the draft. Standalone web search summaries can
+identify leads. Workspace needs an available reader to verify their contents.
+
 ## Model settings
 
 Each run carries one role-based settings snapshot: `preparation`, `controller`,

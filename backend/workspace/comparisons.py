@@ -614,7 +614,7 @@ def status(row):
 
 def complete_generator(row, args, step, verification, review):
     from backend.agent_tasks import check_editor_write, preflight_saved_draft
-    from backend.util import working_draft, output_files, document_reading, skill_state
+    from backend.util import working_draft, output_files, document_reading, skill_state, research_follow_up
     from backend.workspace import state as workspace_state
     from backend.domains.legal import citation_review
     comparison = comparison_for(row)
@@ -643,6 +643,7 @@ def complete_generator(row, args, step, verification, review):
     if not response.strip():
         raise ValueError('The generator returned an empty response.')
     response += citation_review.render(review)
+    response += research_follow_up.completion_text(row)
     response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     lock_comparison(row)
     WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
@@ -798,7 +799,7 @@ def retry_generator(row):
     retry_phase = 'external' if is_external_generator(row) else 'agent'
     row.status, row.phase, row.result_json, row.error_message = 'running', retry_phase, None, None
     row.deadline, row.last_progress_at = deadline, service.now()
-    service.reset_draft_review_rejection(row)
+    service.reset_completion_rejection(row)
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running'))).update(
         {'state': 'queued', 'summary_json': None, 'result_json': None}, synchronize_session='fetch')
     service.prepare_agent_dispatch(row)
