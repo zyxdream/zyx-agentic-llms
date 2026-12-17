@@ -142,7 +142,8 @@ def execute(operations, args):
                         'hash': accepted[uid]['source_hash']}
     artifacts = {}
     for uid in dict.fromkeys(args.artifact_ids):
-        value = operations.artifact(uid)
+        value = ({'kind': 'draft', 'draft': operations.target(uid)}
+                 if uid == 'current_draft' else operations.artifact(uid))
         for reference in value.get('references', []):
             if reference not in references:
                 references.append(reference)

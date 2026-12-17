@@ -319,8 +319,8 @@ class PythonRun(Arguments):
         'For source offsets read with open(path, encoding="utf-8", newline="").read() to preserve line endings. '
         'Compute positions against unchanged text; transformed search text requires an original-position mapping. '
         'Preserve original wording and distinguish candidate matches, displayed previews and established source ranges. '
-        'input_artifacts maps saved result IDs to already-decoded Python objects; saved file artifact IDs map to read-only path strings instead. '
-        'For a saved draft, use draft = input_artifacts[draft_id]; markdown = draft["draft"]["markdown"]. '
+        'input_artifacts maps artifact_ids entries to already-decoded Python objects; saved file artifact IDs map to read-only path strings instead. '
+        'For a Markdown draft, use draft = input_artifacts[draft_id]; markdown = draft["draft"]["markdown"]. '
         'Do not pass an already-decoded dict or list to open(), json.load(), or json.loads(). '
         'For a saved generated workbook, use import pandas as pd; df = pd.read_excel(input_artifacts[workbook_id]). '
         'Use output_dir for requested CSV/XLSX exports, scratch_dir for temporary work, and assign a JSON-serializable result for structured findings. '
@@ -336,7 +336,10 @@ class PythonRun(Arguments):
         'tests nominated input/output relationships on disposable copies; choose actual cells and independently expected results. '
         'Each call starts fresh.'))
     file_ids: list[str] = Field(description='List of original file IDs selected from the document catalogue; XLSX/CSV originals and extracted text for other documents. Only these files enter the runner. Send a list, not a JSON-encoded string.')
-    artifact_ids: list[str] = Field(description='List of saved result or derived-file artifact IDs from this assignment or an earlier completed turn in this chat to reload; not prepared_artifact_id values. Send a list, not a JSON-encoded string.')
+    artifact_ids: list[str] = Field(description=(
+        'Use current_draft for the editor snapshot at the start of this run, and the exact saved artifact ID for a draft revision. '
+        'Also accepts saved result or derived-file artifact IDs from this assignment or an earlier completed turn in this chat; '
+        'not prepared_artifact_id values. Send a list, not a JSON-encoded string.'))
 
     @field_validator('file_ids', 'artifact_ids', mode='before')
     @classmethod

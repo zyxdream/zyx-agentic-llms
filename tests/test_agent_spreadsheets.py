@@ -15,7 +15,7 @@ from backend import agent_tasks as tasks, document_preparation_tasks as preparat
 from backend.ai import agent_tools, base
 from backend.database import db
 from backend.models import AgentArtifact, AgentStep, DocumentPreparation, UploadedFiles, WorkspaceRun
-from backend.util import attachment_parser, document_preparation as prep, python_execution
+from backend.util import attachment_parser, document_drafts, document_preparation as prep, python_execution
 from backend.util import workspace_service as service
 from backend.util.agent_catalogue import documents
 from backend.util.agent_python import file_hash, storage_root
@@ -281,6 +281,38 @@ def test_python_rejects_unselected_sources_and_foreign_artifacts_before_executio
     prepared = json.loads(agent.data_json)['document_snapshot']['files'][0]['artifact_id']
     operation(agent, monkeypatch, 'python_run', {'code': 'print(1)', 'file_ids': [], 'artifact_ids': [prepared]})
     assert last_result(agent)['error']
+
+
+def test_python_compares_starting_draft_with_saved_revision(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(document_drafts, 'write_document', lambda **kwargs: document_drafts.MarkdownDraftResult(
+        title='Revised', markdown='Revised facts.', update_court_format=False))
+    operation(agent, monkeypatch, 'revise_draft', {
+        'target': 'working_draft', 'revision_mode': 'general_revision',
+        'instructions': 'Revise the facts.', 'material_ids': [],
+    })
+    revision_id = last_result(agent)['working_candidate_id']
+    operation(agent, monkeypatch, 'read_sources', {
+        'artifact_id': 'current_draft', 'ranges': [], 'start': 0, 'end': None,
+    })
+    original = json.loads(last_result(agent)['text'])
+    assert original['draft']['title'] == 'Original'
+    expected = {'before': 'Original', 'after': 'Revised'}
+    runner = observed_run(tmp_path, expected)
+
+    def inspect_drafts(code, inputs, artifacts, **kwargs):
+        assert artifacts['current_draft'] == original
+        assert artifacts[revision_id]['draft']['markdown'] == 'Revised facts.'
+        return runner(code, inputs, artifacts, **kwargs)
+
+    monkeypatch.setattr(python_execution, 'run_python', inspect_drafts)
+    operation(agent, monkeypatch, 'python_run', {
+        'code': "result = {'before': input_artifacts['current_draft']['draft']['title'], "
+                f"'after': input_artifacts[{revision_id!r}]['draft']['title']}}",
+        'file_ids': [], 'artifact_ids': ['current_draft', revision_id],
+    })
+    result = last_result(agent)
+    assert not result['error'], result
+    assert result['result'] == expected
 
 
 def test_active_spreadsheet_bytes_survive_preparation_cleanup(agent, monkeypatch):
