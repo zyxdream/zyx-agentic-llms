@@ -23,7 +23,7 @@ import re
 import time
 import uuid
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 from flask import current_app
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,15 +49,36 @@ SOURCE_KIND = 'authority_source'
 EXTRACTION_CHARACTERS = 20_000
 CONTEXT_CHARACTERS = 1_500
 CHUNK_PLAN_VERSION = 5
-CASE_IDENTIFICATION_FIELDS = ('cluster_id', 'case_name', 'citations', 'court', 'date',
+CASE_IDENTIFICATION_FIELDS = ('cluster_id', 'case_name', 'citations', 'court', 'date', 'docket_number',
                               'case_header', 'case_header_source')
+
+
+def _justia_docket_document(url):
+    """Identify a federal civil docket document from Justia's URL structure."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if (parsed.scheme not in {'http', 'https'} or parsed.hostname != 'law.justia.com'
+            or parsed.username or parsed.password):
+        return None
+    match = re.fullmatch(r'/cases/federal/district-courts/[a-z]+/[a-z]+/'
+                         r'([0-9]+:[0-9]{4}cv[0-9]+)/[0-9]+/([0-9]+)/?', unquote(parsed.path))
+    if match:
+        return {'docket_number': match[1], 'document_number': match[2], 'identifiers_from': 'url'}
+    return None
 
 
 def _source_reference(source):
     """Case identity and observed conflicts, separate from cached bodies/passages."""
-    fields = ('id', 'provider', 'url', 'viewer_url', 'title', 'snippet', 'opinions',
+    fields = ('id', 'provider', 'url', 'viewer_url', 'title', 'snippet', 'snippet_is_source_text', 'opinions',
               'authority_ids', 'observations', *CASE_IDENTIFICATION_FIELDS)
     result = {key: copy.deepcopy(source[key]) for key in fields if key in source}
+    docket_document = _justia_docket_document(source.get('url'))
+    if docket_document is not None:
+        result['docket_document'] = docket_document
     if source.get('type') == 'courtlistener':
         from backend.domains.legal.authority_sources import opinion_catalogue, opinion_choices
         if 'opinions' in result:
@@ -1070,6 +1091,11 @@ def _source(ops, record, incoming, authority_ids):
         for field in fields:
             if field not in {'case_header', 'case_header_source'} and not found.get(field) and value.get(field):
                 found[field] = copy.deepcopy(value[field])
+        if found.get('title') == found.get('url') and value.get('title') not in (None, '', value.get('url')):
+            found['title'] = value['title']
+        if not found.get('snippet') and value.get('snippet'):
+            found['snippet'] = value['snippet']
+            found['snippet_is_source_text'] = False
         # Header text and its provenance must refer to the same observation.
         if not found.get('case_header') and value.get('case_header'):
             found['case_header'] = value['case_header']

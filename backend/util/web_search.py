@@ -56,18 +56,19 @@ def _observed_web_results(metadata):
         url = _observed_url(item)
         if url is None:
             continue
-        if url in by_url:
-            existing = by_url[url]
-            title = _value(item, 'title')
-            if existing['title'] == url and title:
-                existing['title'] = str(title)
-            continue
-        result = {'type': 'web', 'provider': 'web', 'url': url,
-                  'title': str(_value(item, 'title') or url),
-                  'snippet': str(_value(item, 'snippet') or ''),
-                  'snippet_is_source_text': False}
-        by_url[url] = result
-        results.append(result)
+        result = by_url.get(url)
+        if result is None:
+            result = {'type': 'web', 'provider': 'web', 'url': url, 'title': url,
+                      'snippet': '', 'snippet_is_source_text': False}
+            by_url[url] = result
+            results.append(result)
+        title = _value(item, 'title')
+        if result['title'] == url and title:
+            result['title'] = str(title)
+        for field in ('snippet', 'court', 'date', 'docket_number'):
+            value = _value(item, field)
+            if not result.get(field) and isinstance(value, str) and value.strip():
+                result[field] = value
     return results
 
 

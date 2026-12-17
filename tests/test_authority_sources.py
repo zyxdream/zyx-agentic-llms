@@ -214,6 +214,24 @@ def test_web_search_preserves_citation_occurrences_and_enriches_url_fallback_tit
     assert all(item['snippet'] == '' for item in result['results'])
 
 
+def test_web_search_combines_details_from_duplicate_provider_entries(monkeypatch):
+    from backend.ai import base
+    url = 'https://official.example/opinion'
+    second = 'https://official.example/earlier-order'
+    monkeypatch.setattr(base, 'web_search_completion', lambda *a, **kw: ('Generated summary', {
+        'sources': [{'url': url, 'court': 'District Court'}, {'url': second}],
+        'annotations': [{'url': url, 'title': 'Opinion and order', 'snippet': 'Search preview',
+                         'date': '2025-03-28', 'docket_number': '1:24-cv-00358'}],
+    }))
+    result = sources.search_sources('Find the case', 'web', model='test', reasoning_effort=None)
+    opinion, earlier = result['results']
+    assert opinion == {'url': url, 'type': 'web', 'provider': 'web', 'title': 'Opinion and order',
+                       'snippet': 'Search preview', 'snippet_is_source_text': False,
+                       'court': 'District Court', 'date': '2025-03-28', 'docket_number': '1:24-cv-00358'}
+    assert earlier['url'] == second and 'date' not in earlier
+    assert result['summary_is_source_text'] is False
+
+
 @pytest.mark.parametrize('start,end', [(-1, 5), (5, 5), (True, 5), ('0', 5), (None, 5)])
 def test_invalid_citation_offsets_do_not_discard_observed_url(monkeypatch, start, end):
     from backend.ai import base

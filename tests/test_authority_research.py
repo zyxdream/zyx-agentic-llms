@@ -115,6 +115,26 @@ def test_search_citation_and_link_references_carry_their_own_snapshot(ops, monke
     assert related['text'] == 'Readable rule.'
 
 
+def test_search_fills_in_later_provider_details_with_the_same_source_id(ops, monkeypatch):
+    initial = research.lookup(ops, lookup_args('Check the history of the case.'))
+    url = 'https://official.example/opinion'
+    raw = {'url': url, 'type': 'web', 'provider': 'web', 'title': url, 'snippet': ''}
+    enriched = {'title': 'Opinion and order', 'snippet': 'A search preview.',
+                'court': 'District Court', 'date': '2025-03-28', 'docket_number': '1:24-cv-00358'}
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {'results': [raw]})
+    args = SimpleNamespace(research_id=initial['research_id'], authority_ids=[], query='Find an opinion', provider='web')
+    first = research.search(ops, args)
+    first_ref = first['sources'][0]
+    args.research_id = first['research_id']
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {'results': [raw | enriched]})
+    second = research.search(ops, args)
+    second_ref = second['sources'][0]
+    assert second_ref['source_id'] == first_ref['source_id']
+    assert {key: second_ref[key] for key in enriched} == enriched
+    assert second_ref['snippet_is_source_text'] is False
+    assert record(first['research_id'])['sources'][0]['title'] == url
+
+
 @pytest.mark.parametrize('cached', [False, True], ids=['new-fetch', 'historical-cache'])
 def test_blocked_source_never_creates_a_passage_or_marks_a_read(ops, monkeypatch, cached):
     uid, source_id = add_web_source(ops, monkeypatch)
