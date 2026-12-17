@@ -158,6 +158,7 @@ def _adopt_generator(row, generator_id, user_id=None, *, automatic=False, allow_
         conflict('The selected model has no saved response.')
     candidate_id = result.get('candidate_id')
     draft = result.get('text')
+    saved_draft_review = result.get('draft_review')
     if candidate_id:
         saved = AgentArtifact.query.filter_by(id=candidate_id, run_id=generator.id, kind='draft').first()
         if saved is None:
@@ -169,6 +170,11 @@ def _adopt_generator(row, generator_id, user_id=None, *, automatic=False, allow_
             conflict('The selected model draft is no longer valid.')
         if not isinstance(draft, dict) or not draft:
             conflict('The selected model draft is empty.')
+        from backend.util import draft_review
+        try:
+            draft_review.validate_adoption(generator, saved_draft_review, saved)
+        except ValueError as exc:
+            conflict(str(exc), code='draft_review_invalid')
     else:
         draft = None
     try:
@@ -185,6 +191,8 @@ def _adopt_generator(row, generator_id, user_id=None, *, automatic=False, allow_
             'candidate_id': candidate_id, 'output_files': result.get('output_files', []),
             'comparison_models': value.get('models', []),
             'document_scope': json.loads(generator.data_json).get('document_snapshot')}
+    if saved_draft_review:
+        meta['draft_review'] = saved_draft_review
     if automatic:
         meta['auto_adopted'] = True
     draft_version = document.draft_version
@@ -605,7 +613,7 @@ def status(row):
 
 
 def complete_generator(row, args, step, verification, review):
-    from backend.agent_tasks import check_editor_write
+    from backend.agent_tasks import check_editor_write, preflight_saved_draft
     from backend.util import working_draft, output_files, document_reading, skill_state
     from backend.workspace import state as workspace_state
     from backend.domains.legal import citation_review
@@ -636,7 +644,12 @@ def complete_generator(row, args, step, verification, review):
         raise ValueError('The generator returned an empty response.')
     response += citation_review.render(review)
     response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
+    lock_comparison(row)
+    WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
     row = service.validate_execution(lock=True)
+    candidate_id = working_draft.publication_target(row, candidate_id)
+    saved_draft_review = preflight_saved_draft(row, args, step, candidate_id)
+    withheld = bool(saved_draft_review and saved_draft_review.get('withheld'))
     files = output_files.resolve_output_files(row, args.output_file_ids, verification=verification)
     completion = {}
     if details(row).get('judge_input_version') == 3:
@@ -648,18 +661,27 @@ def complete_generator(row, args, step, verification, review):
         if prompt is None or not any(c.get('name') == 'complete_task' and c.get('call_id') == step.call_id for c in calls):
             raise ValueError('The successful completion must have its own captured model prompt.')
         completion['completion_prompt_id'] = prompt.id
-    row.result_json = service.encode({'response': response, 'text': draft,
-        'candidate_id': candidate_id, 'output_files': files, 'file_verification': verification,
-        'citation_review': review, 'comparison_id': comparison.id, **completion})
-    row.status, row.phase = 'completed', 'finalize'
+    result = {'response': response, 'text': None if withheld else draft,
+              'candidate_id': candidate_id, 'output_files': files, 'file_verification': verification,
+              'citation_review': review, 'comparison_id': comparison.id, **completion}
+    if saved_draft_review:
+        result['draft_review'] = saved_draft_review
+    if withheld:
+        result.update(error_code='draft_withheld',
+                      error_message=saved_draft_review.get('summary') or 'Draft withheld because required evidence is missing.')
+    row.result_json = service.encode(result)
+    row.status, row.phase = ('failed' if withheld else 'completed'), 'finalize'
     row.lease_token = row.lease_until = None
     row.dispatch_pending = False
-    row.error_message = None
+    row.error_message = result.get('error_message')
     row.updated_at = row.last_progress_at = service.now()
     step.state, step.updated_at = 'ready', service.now()
-    step.result_json = service.encode({'saved': True, 'published': False, 'candidate_id': candidate_id,
-                                     'output_files': files, 'file_verification': verification})
-    step.summary_json = service.encode({'message': 'Generator result saved; Output unchanged.'})
+    saved = {'saved': True, 'published': False, 'candidate_id': candidate_id,
+             'output_files': files, 'file_verification': verification}
+    if saved_draft_review:
+        saved['draft_review'] = saved_draft_review
+    step.result_json = service.encode(saved)
+    step.summary_json = service.encode({'message': row.error_message or 'Generator result saved; Output unchanged.'})
     skill_state.clear(row)
     db.session.commit()
     refresh(comparison)
@@ -755,6 +777,8 @@ def retry_generator(row):
     row = WorkspaceRun.query.filter_by(id=row.id).populate_existing().with_for_update().one()
     if comparison.status == 'cancelled' or row.status != 'failed':
         raise ValueError('Only a failed generator in a non-cancelled comparison can be retried.')
+    if json.loads(row.result_json or '{}').get('error_code') == 'draft_withheld':
+        raise ValueError('Send a new request with the missing evidence to produce this draft.')
     if is_external_generator(row):
         from backend.workspace.external_generators import retry_mode
         if retry_mode(row) == 'blocked':
@@ -774,6 +798,7 @@ def retry_generator(row):
     retry_phase = 'external' if is_external_generator(row) else 'agent'
     row.status, row.phase, row.result_json, row.error_message = 'running', retry_phase, None, None
     row.deadline, row.last_progress_at = deadline, service.now()
+    service.reset_draft_review_rejection(row)
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running'))).update(
         {'state': 'queued', 'summary_json': None, 'result_json': None}, synchronize_session='fetch')
     service.prepare_agent_dispatch(row)

@@ -243,6 +243,10 @@ class MaterialRequest(Arguments):
 
 
 class AnalyzeRequest(MaterialRequest):
+    mode: Literal['analysis', 'saved_draft_review'] = Field(description=(
+        'Use saved_draft_review to check the exact current saved draft using the application review procedure. '
+        'Set target_ids to ["working_draft"] or its current candidate ID. material_ids may add original passages. '
+        'The application supplies the required evidence and review criteria. Use analysis for other assessments.'))
     target_ids: list[str] = Field(description=(
         'Zero or more saved artifacts, draft aliases or candidate IDs that are the subject of the analysis '
         'or review. [] means assess the conversation and assignment only. Supporting evidence belongs in '
@@ -304,6 +308,10 @@ class Complete(Arguments):
         'omit internal extraction detail and do not repeat reading-coverage diagnostics appended '
         'by the application. Include concrete recommendations only when the findings support them.'))
     candidate_id: str | None = Field(description='Use working_draft to publish the current working candidate (or its exact ID); older candidates are rejected. null leaves the editor draft unchanged.')
+    draft_review_id: str | None = Field(description=(
+        'Exact artifact_id returned by saved_draft_review for the current candidate when required. '
+        'For a review that says to withhold the draft, supply its ID with candidate_id=null and explain the evidence gap. '
+        'Use null when no saved-draft review applies.'))
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
 
 
@@ -424,7 +432,7 @@ TOOL_TYPES = {
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist task-wide working notes independently of conversation compaction. Entries may cite presented original ranges or saved artifacts without starting a read_documents session; use reading_id only to link an entry to a reading session for session coverage. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
     'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
-    'analyze_material': (AnalyzeRequest, 'Analyze or review explicit targets against supporting materials. Saves analysis separately from original evidence; read_sources reads the result.'),
+    'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Use saved_draft_review for evidence-based verification of the current saved draft when required. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
     'lookup_courtlistener_citations': (LookupCourtListenerCitations, 'Discover authorities in explicitly selected text and look up case citations in CourtListener only. This tool does not search the web or other legal databases. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Discovery identifies sources and does not read opinions or verify support. Generated summaries and citation lists are leads. A CourtListener miss is not invalidity. Use search_legal_sources(provider="web") for official court opinions, orders, dockets, statutes, regulations, rules or agency publications when CourtListener has no match, is unavailable, or lacks the needed opinion. Does not automatically search the web or read every opinion.'),
     'search_legal_sources': (SearchLegalSources, 'Search CourtListener or official/primary web sources for selected authorities or the research question. Adds observed sources to the selected research snapshot. CourtListener is the first-pass case-law index, not the only legal source; after an empty, failed or unmatched CourtListener search, search official/primary web sources before treating the authority as unavailable. CourtListener results are paged: a single page is not exhaustive; use next_page when has_more is true. The generated search summary and previews are navigation leads, not source passages or authority; read the official/primary source before relying on its legal reasoning.'),
@@ -533,6 +541,8 @@ def arguments(name, value):
         value = {**value, 'output_file_ids': []}
     if name == 'complete_task' and isinstance(value, dict) and 'citation_review_results' not in value:
         value = {**value, 'citation_review_results': []}
+    if name == 'complete_task' and isinstance(value, dict) and 'draft_review_id' not in value:
+        value = {**value, 'draft_review_id': None}
     # Saved calls predate per-operation domain and material purposes.
     if name in {'analyze_material', 'create_draft', 'revise_draft'}:
         if isinstance(value, dict) and 'domain' not in value:
@@ -543,6 +553,8 @@ def arguments(name, value):
             value = {**value, 'skill_ids': []}
     if name == 'analyze_material' and isinstance(value, dict) and 'target_ids' not in value:
         value = {**value, 'target_ids': []}
+    if name == 'analyze_material' and isinstance(value, dict) and 'mode' not in value:
+        value = {**value, 'mode': 'analysis'}
     return TOOL_TYPES[name][0].model_validate(value)
 
 
@@ -996,6 +1008,9 @@ class Operations:
         from backend.util import conversation_context
         if args.domain == 'legal' and not legal_enabled():
             raise ValueError('Legal analysis is disabled')
+        if args.mode == 'saved_draft_review':
+            from backend.util import draft_review
+            return draft_review.analyze(self, args)
         selected_skills = resolve_skills(args.skill_ids, legal=legal_enabled())
         targets, target_uses, target_resolution = self.selected_targets(args)
         materials, material_uses, resolution = self.selected_materials(args)

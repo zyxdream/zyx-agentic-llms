@@ -1058,6 +1058,26 @@ know whether the provider call completed.
 Draft candidate, conversation turn, confirmed version, output files and run result
 commit together. A failure leaves the previous Output and turn intact.
 
+### Saved-draft review
+
+Set `WORKSPACE_SAVED_DRAFT_REVIEW=1` to require an evidence review on new runs
+that create or change the wording of a source-based Workspace draft. Admission
+freezes the setting for the run and its Workspace comparison generators. The
+controller uses `analyze_material(mode="saved_draft_review")` on the current
+candidate. The analysis role receives the complete draft, the assignment and
+clarifications, required original passages from saved source records, and prior
+open findings. Additional original passages may extend that evidence.
+
+The application records the exact draft, evidence scope and review findings.
+`complete_task` checks the saved review after the final lease and source checks.
+Changed draft wording, new evidence or a later clarification requires a current
+review. Correctable material findings must be addressed. A genuine evidence gap
+can support a qualified draft. If the gap prevents useful delivery, Workspace
+saves the explanation and keeps the previous Output. A withheld draft or failed
+generator leaves the comparison without a verdict until both products deliver.
+An execution failure uses the existing Retry path. The review records the
+model's assessment and the application verifies its scope and references.
+
 The final response is user-facing prose, not a progress log. The controller is
 instructed to open with the result, organize multi-part answers with short Markdown
 headings, one-idea bullets or compact comparison tables, attribute material facts to
@@ -1181,9 +1201,8 @@ recoverable provider error instead of letting the worker be killed.
 - **New evidence source.** Save it as an immutable artifact with a stable ID and
   a location note, then let the controller select it by ID.
 
-Deliberately absent: dynamic tool installation, MCP discovery, packaged skills,
-a mandatory reviewer stage, a fixed task pipeline and multi-agent delegation
-inside one run. These are product decisions, not missing plumbing.
+The run engine uses a shared tool loop with optional publication checks. The
+tool catalogue is registered by the application and each run uses one controller.
 
 ## Observability
 

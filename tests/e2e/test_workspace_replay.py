@@ -392,3 +392,132 @@ def test_real_queue_first_uploaded_edit_uses_shared_engine_then_controller_reads
         from backend.models import UploadedFiles
         assert AgentArtifact.query.filter_by(kind='draft').count()==1
         assert UploadedFiles.query.filter_by(unique_id=uid).one().content==raw.decode()
+
+
+@pytest.mark.parametrize('domain,assignment,source,fault,correction,unchanged', [
+    pytest.param(
+        'general', 'Publish the incident report from the supplied timeline.',
+        'At 09:42 the on-call engineer started rollback. Recovery was confirmed at 09:58. '
+        'The incident commander coordinated updates.',
+        'Rollback completed at 09:42.',
+        'Rollback started at 09:42. Recovery was confirmed at 09:58.',
+        'The incident commander coordinated updates.', id='incident-report'),
+    pytest.param(
+        'legal', 'Publish a draft addressing notice after the March 4 withdrawal motion. '
+        'Keep the separate request for monetary relief unchanged.',
+        'Rule 5(b): Serve appearing counsel unless the court orders personal service. '
+        'Rule 90(b): Counsel may withdraw only by court order. The record contains the March 4 motion only.',
+        'Counsel withdrew upon filing the March 4 motion.',
+        'The March 4 motion does not establish withdrawal. Serve appearing counsel unless the court orders personal service.',
+        'The separate request for monetary relief remains unchanged.', id='umi-notice'),
+])
+def test_real_queue_saved_draft_review_repairs_source_error(
+        replay, monkeypatch, domain, assignment, source, fault, correction, unchanged):
+    replay.app.config['WORKSPACE_SAVED_DRAFT_REVIEW'] = True
+    raw = source.encode()
+    group = replay.client.post('/api/workspace/upload-groups', json={
+        'scope': 'chat', 'scopeId': replay.chat, 'selectionId': 'saved-draft-review',
+        'documents': [{'client_upload_id': 'evidence', 'filename': 'evidence.txt', 'file_size': len(raw)}],
+    })
+    assert group.status_code == 201
+    entry, = group.json['documents']
+    file_id = entry['document_id']
+    upload = replay.client.post('/api/workspace/upload-groups/' + group.json['group_id'] + '/files', data={
+        'clientUploadIds': json.dumps([entry['clientUploadId']]), 'files': (io.BytesIO(raw), 'evidence.txt'),
+    }, content_type='multipart/form-data')
+    assert upload.status_code == 202
+    deadline = time.monotonic() + 15
+    while True:
+        catalogue = replay.client.get('/api/workspace/document-preparation',
+                                      query_string={'conversation_id': replay.chat}).json
+        document, = catalogue['documents']
+        if document['status'] == 'ready':
+            break
+        assert time.monotonic() < deadline, catalogue
+        time.sleep(.02)
+
+    initial = f'# Draft\n\n{fault}\n\n{unchanged}'
+    final = initial.replace(fault, correction)
+    references, checked = {}, []
+
+    def parse(prompt, schema, **kwargs):
+        if schema is agent_tasks.EditorWriteCheck:
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False,
+                          source_preservation_requested=False, reason='User requests publication.', supporting_wording='')
+        if schema is document_drafts.MarkdownDraftResult:
+            assert source in prompt
+            return schema(title='Draft', markdown=initial, update_court_format=False)
+        if schema is document_drafts.MarkdownRevisionResult:
+            assert json.loads(prompt)['target_document']['markdown'] == initial
+            return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+                          replacements=[{'old_text': fault, 'new_text': correction}])
+        evidence = json.loads(prompt.rsplit('Original evidence:\n', 1)[1])
+        original, = [item for item in evidence if source in item['text']]
+        previous = references.get('finding')
+        excerpt = correction if previous else fault
+        assert excerpt in prompt
+        checked.append(excerpt)
+        return schema.model_validate({'delivery': 'draft', 'summary': 'Compared the draft against the original source.',
+            'findings': [{'previous_finding_id': previous, 'issue': 'Timing and effect of the event',
+                'draft_excerpt': excerpt, 'evidence_ids': [original['artifact_id']],
+                'outcome': 'supported' if previous else 'needs_revision',
+                'explanation': 'The corrected text matches the record.' if previous else 'The record supports a narrower statement.',
+                'missing_evidence': None}]})
+
+    def draft_request(request):
+        references['source'] = outputs(request)[-1]['artifact_id']
+        return 'create_draft', {'instructions': assignment, 'material_ids': [references['source']], 'domain': domain}
+
+    def review_request():
+        return 'analyze_material', {'mode': 'saved_draft_review', 'target_ids': ['working_draft'],
+                                   'material_ids': [], 'instructions': 'Review the current draft.', 'domain': domain}
+
+    def publish_request(review_id):
+        return 'complete_task', {'response': 'Draft saved in Output.', 'candidate_id': 'working_draft',
+                                 'draft_review_id': review_id}
+
+    def after_missing_review(request):
+        assert outputs(request)[-1]['code'] == 'missing_draft_review'
+        return review_request()
+
+    def after_first_review(request):
+        review = outputs(request)[-1]
+        references['first_review'] = review['artifact_id']
+        references['finding'] = review['findings'][0]['finding_id']
+        return publish_request(references['first_review'])
+
+    def revise(request):
+        assert outputs(request)[-1]['code'] == 'draft_review_needs_revision'
+        return 'revise_draft', {'target': 'working_draft', 'revision_mode': 'general_revision',
+                              'instructions': 'Patch the finding and preserve the unrelated paragraph.',
+                              'material_ids': [references['source']], 'domain': domain}
+
+    def after_stale_review(request):
+        assert outputs(request)[-1]['code'] == 'stale_draft_review'
+        return review_request()
+
+    monkeypatch.setattr(base, 'chat_completion_parse', parse)
+    replay.actions = [
+        ('read_sources', {'artifact_id': None, 'ranges': [{'file_id': file_id, 'start': 0, 'end': len(source)}],
+                          'start': 0, 'end': None}),
+        draft_request,
+        publish_request(None),
+        after_missing_review,
+        after_first_review,
+        revise,
+        lambda request: publish_request(references['first_review']),
+        after_stale_review,
+        lambda request: publish_request(outputs(request)[-1]['artifact_id']),
+    ]
+    start = time.perf_counter()
+    replay.submit(assignment, promptAttachments=[{'file_id': file_id}])
+    replay.wait('completed')
+    replay.timings['saved_draft_review_seconds'] = round(time.perf_counter() - start, 3)
+    replay.timings['saved_draft_review_calls'] = len(checked)
+    assert checked == [fault, correction]
+    history = replay.history()
+    assert history['document']['markdown'] == final
+    assert len(history['history']) == 1
+    with replay.app.app_context():
+        result = json.loads(db.session.get(WorkspaceRun, replay.run_id).result_json)
+        assert result['draft_review']['candidate_id'] == history['document']['revision_id']

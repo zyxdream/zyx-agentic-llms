@@ -172,6 +172,8 @@ def submit(user_id, data, *, commit=True):
     data['conversation_id'] = data['chat_thread_id'] = chat.public_id
     data['draft_document_id'] = document.public_id
     data['_source_context_version'] = 1
+    if current_app.config.get('WORKSPACE_SAVED_DRAFT_REVIEW'):
+        data['_saved_draft_review'] = True
     from backend.util import conversation_context
     data['_conversation_context_version'] = conversation_context.VERSION
     row = Workflow(id=workflow_id, user_id=user_id, chat_thread_id=draft_id, active_chat_thread_id=draft_id, draft_document_id=document.id, base_draft_version=document.draft_version, status='running', phase='agent', data_json=encode(data), draft_hash=fingerprint(draft_value(draft_id)), evidence_budget=int(current_app.config.get('WORKSPACE_EVIDENCE_TOKENS', 64000)), created_at=now(), updated_at=now(), last_progress_at=now(), deadline=now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600))))
@@ -294,7 +296,7 @@ def owned(workflow_id, user_id):
     owned_scope(user_id, 'chat', row.chat_thread_id)
     return row
 
-def stage_publication(row, response, draft, *, output_files=None):
+def stage_publication(row, response, draft, *, output_files=None, draft_review=None):
     """Stage workflow completion with its draft and conversation writes.
 
     The publication caller owns the single commit; helpers must not publish a
@@ -303,7 +305,11 @@ def stage_publication(row, response, draft, *, output_files=None):
     from backend.util import workspace_store
     document = workspace_store.document_for_chat(row.chat_thread_id, row.draft_document_id)
     chat = db.session.get(ChatThread, row.chat_thread_id)
-    row.result_json = encode({'response': response, 'text': draft, 'output_files': output_files or [], 'chat_thread_id': chat.public_id, 'draft_document_id': document.public_id})
+    result = {'response': response, 'text': draft, 'output_files': output_files or [],
+              'chat_thread_id': chat.public_id, 'draft_document_id': document.public_id}
+    if draft_review:
+        result['draft_review'] = draft_review
+    row.result_json = encode(result)
     (row.status, row.phase, row.active_chat_thread_id) = ('completed', 'finalize', None)
     row.lease_token = row.lease_until = None
     (row.error_message, row.dispatch_pending, row.updated_at) = (None, False, now())
@@ -326,7 +332,8 @@ def complete_published_answer(row):
         from backend.models import AgentArtifact
         candidate = db.session.get(AgentArtifact, metadata.get('candidate_id')) if metadata.get('candidate_id') else None
         draft = json.loads(candidate.content_json)['draft'] if candidate and candidate.kind == 'draft' else workspace_store.load(row.chat_thread_id)['draft']
-    stage_publication(row, turn.assistant_text, draft, output_files=metadata.get('output_files', []))
+    stage_publication(row, turn.assistant_text, draft, output_files=metadata.get('output_files', []),
+                      draft_review=metadata.get('draft_review'))
     db.session.commit()
     return True
 
@@ -462,6 +469,13 @@ def cancel(row):
         except Exception:
             current_app.logger.exception('Could not revoke cancelled Workspace task')
 
+def reset_draft_review_rejection(row):
+    payload = json.loads(row.payload_json or '{}')
+    if 'draft_review_rejection' in payload:
+        del payload['draft_review_rejection']
+        row.payload_json = encode(payload)
+
+
 def retry(row):
     from backend.workspace import comparisons
     if comparisons.is_comparison(row):
@@ -494,6 +508,7 @@ def retry(row):
     row.deadline = now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600)))
     row.expected_task_id = row.lease_token = row.lease_until = None
     (row.dispatch_pending, row.updated_at, row.attempts) = (True, now(), 0)
+    reset_draft_review_rejection(row)
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running', 'cancelled'))).update({'state': 'queued', 'summary_json': None, 'result_json': None, 'updated_at': now()}, synchronize_session='fetch')
     prepare_agent_dispatch(row)
     db.session.commit()

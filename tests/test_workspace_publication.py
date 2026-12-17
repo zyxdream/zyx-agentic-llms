@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import agent_tasks
+from backend.ai import base
 from backend.workspace import state as everything, routes as views
 from backend.database import db
 from backend.models import ConversationTurn, Drafts, TextEntry
@@ -48,6 +49,44 @@ def test_answer_only_publication_and_later_editor_save_preserve_each_other(agent
     assert restored['chat_history'] == [[json.loads(agent.data_json)['query'], 'Durable answer.']]
     assert restored['chat_history_meta'][0]['workflow_completed']
     assert agent.status == 'completed'
+
+
+@pytest.mark.parametrize(('attempt_editor_write', 'prohibited'), [(True, True), (False, True), (False, False)],
+                         ids=['cached-refusal', 'direct-answer', 'required-draft'])
+def test_answer_only_completion_checks_editor_permission_for_source_drafts(agent, monkeypatch, attempt_editor_write, prohibited):
+    data = json.loads(agent.data_json)
+    query = 'Analyze the content only. Do not change the editor.' if prohibited else 'Save a summary in the editor.'
+    agent.data_json = workflow.encode({**data, '_saved_draft_review': True,
+                                       'query': query})
+    db.session.commit()
+    before = workspace_store.load(agent.draft_id)
+    file_id = data['document_snapshot']['files'][0]['file_id']
+    assert operation(agent, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+        'ranges': [{'file_id': file_id, 'start': 0, 'end': 1}]}) == {'continued': True}
+    uid = candidate(agent, monkeypatch)
+    calls = []
+
+    def editor_permission(prompt, schema, **kwargs):
+        assert schema is agent_tasks.EditorWriteCheck
+        calls.append(prompt)
+        return agent_tasks.EditorWriteCheck(explicit_editor_write_requested=not prohibited,
+            explicit_editor_change_prohibited=prohibited, source_preservation_requested=False,
+            supporting_wording=query, reason='The editor instruction is explicit.')
+
+    monkeypatch.setattr(base, 'chat_completion_parse', editor_permission)
+    if attempt_editor_write:
+        assert operation(agent, monkeypatch, 'complete_task', {'response': 'Attempted output.',
+                         'candidate_id': uid}) == {'continued': True}
+        assert 'prohibited editor changes' in last_result(agent)['message']
+    result = operation(agent, monkeypatch, 'complete_task', {'response': 'Analysis only.', 'candidate_id': None})
+    assert len(calls) == 1
+    after = workspace_store.load(agent.draft_id)
+    assert after['draft'] == before['draft'] and after['draft_version'] == before['draft_version']
+    if prohibited:
+        assert result == {'completed': True} and after['chat_history'][0][1] == 'Analysis only.'
+    else:
+        assert result == {'continued': True} and not after['chat_history']
+        assert last_result(agent)['code'] == 'missing_draft_review'
 
 
 def test_editor_change_before_publication_keeps_freshness_protection(agent, app, monkeypatch):
