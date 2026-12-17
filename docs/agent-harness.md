@@ -296,6 +296,10 @@ Backend actions:
   and confirm its user message after a timeout. Both actions reuse the original
   submission and attachments. Workspace blocks retry if a possibly submitted
   prompt has no saved conversation URL.
+  Turn confirmation uses the last stable message or turn ID when available.
+  Without one, it requires a unique exact prompt that was absent before Send and
+  has one identifiable assistant response. Older pending checkpoints still use
+  their saved transcript boundary.
   No automatic restart of a terminal failed generator occurs. Source/Output
   changes or another active conversation request reject retry.
 - `POST /api/workspace/comparisons/<id>/cancel`: invalidate all unfinished runs

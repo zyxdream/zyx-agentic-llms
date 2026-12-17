@@ -190,12 +190,13 @@ MARKDOWN_JS = r"""(el) => {
   return norm(renderContainer(el));
 }"""
 
-MESSAGES_JS = r"""async ({promptHash, promptLength}) => {
+MESSAGES_JS = r"""async ({promptHash, promptLength, includeUnansweredPrompt}) => {
   const root = document.querySelector('main') || document;
   const userStyle = '[data-markdown-text-style^="user-message"], [data-testid="user-message"]';
   const selector = '[data-message-author-role], [data-turn="user"], [data-turn="assistant"], [data-markdown-text-style="assistant-message"], ' + userStyle;
   const rows = [];
   const recognizedUsers = new Set();
+  const responseScopes = new Map();
   const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'
     && !node.closest('[hidden], [aria-hidden="true"]');
   const fileSelector = '[data-file-id], [data-attachment-id], [data-filename], [data-testid*="attachment"], [data-testid*="file"], button, [role="button"], [title]';
@@ -256,7 +257,9 @@ MESSAGES_JS = r"""async ({promptHash, promptLength}) => {
       duplicate.fileLinks.push(...fileLinks);
       continue;
     }
+    if (role === 'assistant' && !responseScopes.has(boundary)) responseScopes.set(boundary, responseScopes.size);
     rows.push({boundary, key, role, turnId, messageId, text, filenames, fileIds, fileLinks,
+      responseScope: responseScopes.get(boundary) ?? null,
       renderedPath: !key && annotation ? elementPath(body) : null,
       complete: boundary.matches('[data-message-complete="true"]') || [...boundary.querySelectorAll(
         '[data-message-complete="true"], [data-testid="copy-turn-action-button"], button[aria-label="Copy response"], button[aria-label="Good response"], button[aria-label="Bad response"]'
@@ -265,7 +268,8 @@ MESSAGES_JS = r"""async ({promptHash, promptLength}) => {
     });
   }
   // Some live chats mark only assistant messages. Identify a unique exact
-  // prompt in the transcript, before an assistant turn and outside its subtree.
+  // prompt outside assistant turns. The pre-Send scan includes the transcript
+  // tail so an earlier unanswered prompt also counts as already present.
   if (promptHash && promptLength) {
     const assistants = rows.filter(row => row.role === 'assistant');
     const recognized = [...recognizedUsers, ...assistants.map(row => row.boundary)];
@@ -275,7 +279,8 @@ MESSAGES_JS = r"""async ({promptHash, promptLength}) => {
       if (!visible(node) || node.closest(composer) || node.querySelector(composer)
           || recognized.some(boundary => boundary.contains(node) || node.contains(boundary))
           || matches.some(row => node.contains(row.node))
-          || !assistants.some(row => node.compareDocumentPosition(row.boundary) & Node.DOCUMENT_POSITION_FOLLOWING))
+          || (!includeUnansweredPrompt && !assistants.some(row =>
+            node.compareDocumentPosition(row.boundary) & Node.DOCUMENT_POSITION_FOLLOWING)))
         continue;
       const text = normalize(node.innerText);
       if (text.length !== promptLength) continue;
@@ -304,7 +309,8 @@ MESSAGES_JS = r"""async ({promptHash, promptLength}) => {
         fileLinks: files.flatMap(file => file.matches('a[href]') ? [file.getAttribute('href')] : [])});
     }
     for (const {node, ...row} of matches) {
-      const index = rows.findIndex(other => node.compareDocumentPosition(other.boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
+      let index = rows.findIndex(other => node.compareDocumentPosition(other.boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (index < 0 && includeUnansweredPrompt) index = rows.length;
       if (index >= 0) rows.splice(index, 0, row);
     }
   }
@@ -511,6 +517,10 @@ def _filename_pattern(name):
 def _matches_attachment_names(message, filenames):
     return all(any(re.search(_filename_pattern(name), label) for label in message['filenames'])
                for name in filenames)
+
+
+def _assistant_response_scopes(messages):
+    return {message['responseScope'] for message in messages if message['role'] == 'assistant' and message['key']}
 
 
 def _file_id(element=None, href=''):
@@ -740,8 +750,9 @@ class ChatGPTPage:
             raise ChatGPTBrowserError('navigation_failed',
                 'The saved ChatGPT conversation has no loaded messages.')
 
-    def messages(self, prompt_sha256=None, length=None):
-        rows = self.page.evaluate(MESSAGES_JS, {'promptHash': prompt_sha256, 'promptLength': length})
+    def messages(self, prompt_sha256=None, length=None, *, include_unanswered_prompt=False):
+        rows = self.page.evaluate(MESSAGES_JS, {'promptHash': prompt_sha256, 'promptLength': length,
+                                                'includeUnansweredPrompt': include_unanswered_prompt})
         for row in rows:
             if row['role'] == 'user' and not row['key'] and row['text'].strip():
                 # Some layouts mark the user text but omit its provider message ID.
@@ -751,8 +762,53 @@ class ChatGPTPage:
                 row['key'] = 'rendered-answer:' + _prompt_hash(row['text'])
         return rows
 
-    def conversation_boundary(self):
-        return [message['key'] for message in self.messages()]
+    def submission_baseline(self, prompt_sha256, length):
+        messages = self.messages(prompt_sha256, length, include_unanswered_prompt=True)
+        last_key = (messages[-1]['key'] or '') if messages else ''
+        return {'boundary': [message['key'] for message in messages], 'pre_send': {
+            'last_turn_key': last_key if last_key.startswith(('message:', 'turn:')) else None,
+            'matching_prompt_count': sum(message['role'] == 'user' and _prompt_hash(message['text']) == prompt_sha256
+                                         for message in messages),
+        }}
+
+    @staticmethod
+    def _submission_users(messages, state):
+        baseline = state.get('pre_send')
+        if baseline is None:
+            # Pending checkpoints saved by older workers only have the exact prefix.
+            boundary = state['boundary']
+            if [message['key'] for message in messages[:len(boundary)]] != boundary:
+                return [], 'conversation_boundary_changed'
+            return [message for message in messages[len(boundary):] if message['role'] == 'user'], None
+
+        last_key = baseline['last_turn_key']
+        if last_key:
+            field = 'messageId' if last_key.startswith('message:') else 'turnId'
+            identifier = last_key.partition(':')[2]
+            anchors = [index for index, message in enumerate(messages) if message.get(field) == identifier]
+            if len(anchors) != 1:
+                return [], 'conversation_boundary_changed'
+            boundary_end = anchors[0] + 1
+            prior_matches = sum(message['role'] == 'user' and _prompt_hash(message['text']) == state['prompt_sha256']
+                                for message in messages[:boundary_end])
+            if prior_matches < baseline['matching_prompt_count']:
+                return [], 'ambiguous_user_message'
+            return [message for message in messages[boundary_end:] if message['role'] == 'user'], None
+
+        if baseline['matching_prompt_count']:
+            return [], 'ambiguous_user_message'
+        users = [(index, message) for index, message in enumerate(messages) if message['role'] == 'user']
+        matches = [(index, message) for index, message in users
+                   if _prompt_hash(message['text']) == state['prompt_sha256']]
+        if not matches:
+            return [], 'user_message_missing'
+        if len(matches) != 1 or matches[0][0] != users[-1][0]:
+            return [], 'ambiguous_user_message'
+        index, user = matches[0]
+        scopes = _assistant_response_scopes(messages[index + 1:])
+        if len(scopes) != 1:
+            return [], 'assistant_turn_ambiguous' if scopes else 'assistant_turn_missing'
+        return [user], None
 
     def confirm_submission(self, state, timeout_ms=None, *, expected_url=None, checkpoint=None):
         boundary = state['boundary']
@@ -775,10 +831,10 @@ class ChatGPTPage:
             if not state.get('observed_conversation_url'):
                 _remember(state, checkpoint, observed_conversation_url=url, conversation_observed_at=time.time())
             messages = self.messages(state['prompt_sha256'], state.get('prompt_length'))
-            if [message['key'] for message in messages[:len(boundary)]] != boundary:
-                reason = 'conversation_boundary_changed'
+            users, problem = self._submission_users(messages, state)
+            if problem:
+                reason = problem
                 return None
-            users = [message for message in messages[len(boundary):] if message['role'] == 'user']
             if len(users) != 1:
                 reason = 'ambiguous_user_message' if users else 'user_message_missing'
                 return None
@@ -993,6 +1049,8 @@ class ChatGPTPage:
             if message['role'] == 'user':
                 break
             assistants.append(message)
+        if user_key.startswith('prompt:') and len(_assistant_response_scopes(assistants)) > 1:
+            raise ChatGPTBrowserError('turn_unconfirmed', 'Multiple ChatGPT responses follow the saved prompt.')
         return user, assistants
 
     def wait_for_completion(self, user_key, prompt_sha256, timeout_ms=None, *, assistant_key=None,
@@ -1503,7 +1561,7 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
                      'filenames': [item.get('filename') or Path(item['staged_path']).name for item in staged]}
 
             def before_send():
-                state['boundary'] = page.conversation_boundary()
+                state.update(page.submission_baseline(state['prompt_sha256'], state['prompt_length']))
                 if checkpoint is not None:
                     checkpoint(state)
 

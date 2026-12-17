@@ -318,14 +318,15 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
     @contextmanager
     def stage(row, *, already_uploaded_file_ids, root_dir):
         stage_calls.append(root_dir)
-        yield {'query': c.data['query'], 'files': [{'file_id': 'doc-1'}]}
+        yield {'query': c.data['query'], 'files': [{'file_id': 'doc-1'}] if confirmed else []}
 
     def failed_after_send(*, checkpoint, download_dir, **kwargs):
         checkpoint({'send_started': True, 'prompt_sha256': 'saved-digest', 'boundary': []})
         on_send.append(db.session.get(WorkspaceRun, b.id).lease_token)
         if not confirmed:
-            checkpoint({'observed_conversation_url': url, 'submission_failure': 'attachments_mismatch'})
-            raise chatgpt_browser.ChatGPTBrowserError('submission_unconfirmed', 'Wait for the attachment.')
+            checkpoint({'observed_conversation_url': url, 'submission_failure': 'user_message_missing',
+                        'pre_send': {'last_turn_key': None, 'matching_prompt_count': 0}})
+            raise chatgpt_browser.ChatGPTBrowserError('submission_unconfirmed', 'Wait for the user turn.')
         checkpoint({'conversation_url': url, 'user_key': 'message:user'})
         checkpoint({'assistant_key': 'message:assistant', 'response': 'B saved answer',
                     'output_draft': None, 'expected_files': ['file:one']})
@@ -340,6 +341,8 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
         db.session.rollback()
         if not confirmed:
             assert 'user_key' not in state and state['observed_conversation_url'] == url
+            assert state['pre_send'] == {'last_turn_key': None, 'matching_prompt_count': 0}
+            assert state['staged_ids'] == []
             checkpoint({'conversation_url': url, 'user_key': 'message:user', 'submission_failure': None})
         download_dir.mkdir(parents=True)
         path = download_dir / 'report.md'
@@ -378,7 +381,7 @@ def test_download_retry_keeps_the_saved_turn_and_activates_judge_only_after_capt
     assert AgentArtifact.query.filter_by(run_id=b.id, kind='external_file').count() == 1
     assert db.session.get(WorkspaceRun, a.id).result_json == workspace_result
     assert comparison_judges.judges(c.row)[0].status == 'running'
-    assert json.loads(ExternalAgentSession.query.one().uploaded_file_ids_json) == ['doc-1']
+    assert json.loads(ExternalAgentSession.query.one().uploaded_file_ids_json) == (['doc-1'] if confirmed else [])
 
 
 def test_unconfirmed_send_is_never_dispatched_again(external_comparison, monkeypatch):

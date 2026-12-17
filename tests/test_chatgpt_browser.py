@@ -160,9 +160,9 @@ class FakeTurnPage:
     def upload_files(self, files, timeout_ms=None):
         self._record('upload_files', files, timeout_ms=timeout_ms)
 
-    def conversation_boundary(self):
-        self._record('conversation_boundary')
-        return self.baseline
+    def submission_baseline(self, prompt_sha256, length):
+        self._record('submission_baseline', prompt_sha256, length)
+        return {'boundary': self.baseline, 'pre_send': {'last_turn_key': self.baseline[-1], 'matching_prompt_count': 0}}
 
     def send_prompt(self, prompt, timeout_ms=None, *, before_send=None):
         if before_send:
@@ -210,7 +210,7 @@ def test_run_turn_new_chat_uploads_files_submits_prompt_and_returns_result(brows
     assert result.generated_files == page.generated
     assert result.chatgpt_conversation_url == 'https://chatgpt.com/c/abc-123'
     names = [entry[0] for entry in page.calls]
-    assert names == ['open_new_chat', 'upload_files', 'conversation_boundary', 'send_prompt',
+    assert names == ['open_new_chat', 'upload_files', 'submission_baseline', 'send_prompt',
                      'confirm_submission', 'wait_for_completion',
                      'extract_canvas_draft', 'download_generated_files', 'extract_response']
     assert page.calls[0][1] == ()
@@ -234,6 +234,15 @@ def test_run_turn_follow_up_uses_saved_conversation_url(browser_app, monkeypatch
     assert page.calls[1][0] == 'upload_files'
     assert page.calls[1][1][0] == [file]
     assert not any(call[0] == 'open_new_chat' for call in page.calls)
+
+
+def test_legacy_submission_checkpoint_still_requires_exact_boundary():
+    original = {'key': 'rendered-answer:old', 'role': 'assistant'}
+    changed = {'key': 'rendered-answer:changed', 'role': 'assistant'}
+    user = {'key': 'prompt:new', 'role': 'user'}
+    checkpoint = {'boundary': [original['key']]}
+    assert browser.ChatGPTPage._submission_users([original, user], checkpoint) == ([user], None)
+    assert browser.ChatGPTPage._submission_users([changed, user], checkpoint) == ([], 'conversation_boundary_changed')
 
 
 def test_run_turn_validates_inputs_before_opening_browser(browser_app, monkeypatch, tmp_path):

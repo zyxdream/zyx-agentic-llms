@@ -87,6 +87,22 @@ function preview(card) {
   // Keep the viewer non-modal so the fixture also has unrelated visible Download controls.
   dialog.show();
 }
+function renderEarlierTurns(changed) {
+  if (!settings.bare_history) return;
+  document.querySelectorAll('[data-turn-id="old-user"], [data-turn-id="old-answer"], .earlier-turn')
+    .forEach(node => node.remove());
+  const turns = [1, 2, 3].map(turn => {
+    const prompt = settings.old_exact && turn === 3 ? 'Prepare the register.' : 'Earlier request ' + turn;
+    const reply = changed && turn === 3 ? 'Earlier answer with a changed rendering' : 'Earlier answer ' + turn;
+    return '<div class="earlier-turn">' + prompt + '</div>' +
+      '<section class="earlier-turn" data-response-annotation-target>' +
+      '<div data-markdown-text-style="assistant-message">' + reply + '</div>' +
+      '<button aria-label="Open preview of old.md" data-file-id="older-' + turn +
+      '" onclick="preview(this)">Earlier file</button></section>';
+  }).join('');
+  const unanswered = settings.old_tail && !changed ? '<div class="earlier-turn">Prepare the register.</div>' : '';
+  document.getElementById('insert').insertAdjacentHTML('beforebegin', turns + unanswered);
+}
 function answer() {
   const alternateUser = settings.styled_user || settings.bare_user;
   const userTurn = alternateUser ? '<section data-testid="conversation-turn-17">' :
@@ -119,6 +135,9 @@ function answer() {
       '<div data-markdown-text-style="assistant-message"><p>The register is ready.</p></div>';
     document.getElementById('stop').outerHTML = settings.bare_answer ? '' :
       '<button data-testid="copy-turn-action-button">Copy</button>';
+    if (settings.extra_answer) document.getElementById('insert').insertAdjacentHTML('beforeend',
+      '<section data-response-annotation-target><div data-markdown-text-style="assistant-message">' +
+      'An unrelated answer</div></section>');
     if (settings.later) document.getElementById('insert').insertAdjacentHTML('beforeend',
       '<section data-turn="user" data-turn-id="later-user"><div data-message-author-role="user" data-message-id="later-user-message">Prepare the register.</div></section>' +
       '<section data-turn="assistant" data-turn-id="later-answer"><div data-message-author-role="assistant" data-message-id="later-answer-message">A newer but unrelated answer</div>' +
@@ -127,7 +146,8 @@ function answer() {
   if (settings.files) setTimeout(() => {
     document.getElementById('cards').innerHTML =
       card('first', 'First') + (settings.missing ? '' : card('second', 'Second')) +
-      '<a href="/backend-api/files/input">Input file</a><a href="https://example.com/citation.pdf" download>Citation</a>';
+      (settings.upload ? '<a href="/backend-api/files/input">Input file</a>' : '') +
+      '<a href="https://example.com/citation.pdf" download>Citation</a>';
     document.getElementById('outputs').insertAdjacentHTML('beforeend',
       '<a href="/backend-api/files/first">Duplicate listing</a>' +
       '<a href="/backend-api/files/user-owned-panel" data-source-message-id="new-user-message">Input panel entry</a>' +
@@ -138,11 +158,16 @@ function answer() {
 document.getElementById('send').onclick = async () => {
   const text = document.getElementById('prompt-textarea').innerText;
   await fetch('/fixture/send', {method:'POST', body:text});
-  setTimeout(() => history.replaceState(null, '', '/c/offline-capture'), settings.url_delay || 0);
+  if (settings.changed_url) history.replaceState(null, '', '/c/another-conversation');
+  else setTimeout(() => history.replaceState(null, '', '/c/offline-capture'), settings.url_delay || 0);
   document.getElementById('prompt-textarea').innerText = '';
   document.getElementById('upload-status').innerText = '';
-  answer();
+  if (settings.rerender_old_user) document.querySelector('[data-message-id="old-user-message"]')
+    .setAttribute('data-message-id', 'remounted-old-user-message');
+  renderEarlierTurns(true);
+  if (!settings.hide_live_turn) answer();
 };
+renderEarlierTurns(settings.reopened);
 if (settings.reopened) answer();
 </script>
 """
@@ -174,7 +199,8 @@ def chatgpt_fixture(chromium, browser_app, monkeypatch):
             events.append(('unexpected_host', parsed.hostname))
             route.abort()
         elif parsed.path in ('/', '/c/offline-capture'):
-            data = {**options, 'reopened': parsed.path != '/'}
+            reopened = parsed.path != '/' and (not options.get('follow_up') or ('/fixture/send', PROMPT) in events)
+            data = {**options, 'reopened': reopened}
             route.fulfill(body=PAGE.replace('SETTINGS', json.dumps(data)), content_type='text/html')
         elif parsed.path.startswith('/fixture/'):
             event = ('download', parsed.path.rsplit('/', 1)[1]) if parsed.path.startswith('/fixture/download/') else (
@@ -259,6 +285,18 @@ def test_confirmation_waits_for_url_and_attachment_and_merges_duplicate_user_ren
     assert [event[0] for event in chatgpt_fixture.events].count('/fixture/send') == 1
 
 
+def test_stable_last_turn_allows_older_rendering_changes_and_repeated_prompt(chatgpt_fixture, tmp_path):
+    fixture = chatgpt_fixture
+    fixture.options.update(follow_up=True, rerender_old_user=True, files=False, upload=False)
+    checkpoint = {}
+    result = browser.run_turn(prompt=PROMPT, files=[], conversation_url=CONVERSATION,
+                              download_dir=tmp_path / 'files', timeout_seconds=5, checkpoint=checkpoint.update)
+    assert checkpoint['pre_send'] == {'last_turn_key': 'message:old-answer-message', 'matching_prompt_count': 1}
+    assert 'message:old-user-message' in checkpoint['boundary']
+    assert checkpoint['user_key'] == 'message:new-user-message'
+    assert result.response == 'The register is ready.' and fixture.events == [('/fixture/send', PROMPT)]
+
+
 @pytest.mark.parametrize('markup', ['styled_user', 'bare_user'])
 def test_unconfirmed_turn_can_reopen_observed_url_without_uploading_or_sending(
         chatgpt_fixture, tmp_path, monkeypatch, markup):
@@ -298,3 +336,55 @@ def test_attachment_in_earlier_answer_does_not_confirm_unmarked_user_turn(
     assert error.value.details['reason'] == 'attachments_mismatch'
     assert checkpoint['observed_conversation_url'] == CONVERSATION and 'user_key' not in checkpoint
     assert checkpoint['attachment_check']['expected_names_visible_on_page'] == 1
+
+
+@pytest.mark.parametrize('recover', [False, True], ids=['confirm-after-send', 'verify-after-reopen'])
+def test_follow_up_survives_rerendered_unmarked_history(chatgpt_fixture, tmp_path, monkeypatch, recover):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 500)
+    fixture = chatgpt_fixture
+    fixture.options.update(follow_up=True, bare_history=True, bare_user=True, bare_answer=True, upload=False,
+                           hide_live_turn=recover)
+    checkpoint = {}
+    args = {'prompt': PROMPT, 'files': [], 'conversation_url': CONVERSATION, 'timeout_seconds': 5,
+            'checkpoint': checkpoint.update}
+    if recover:
+        with pytest.raises(browser.ChatGPTBrowserError) as raised:
+            browser.run_turn(download_dir=tmp_path / 'first', **args)
+        assert raised.value.details['reason'] == 'user_message_missing'
+        assert checkpoint['observed_conversation_url'] == CONVERSATION and 'user_key' not in checkpoint
+        assert fixture.pages[0].is_closed()
+        result = browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'recovered',
+                                        timeout_seconds=5, checkpoint=checkpoint.update)
+        assert len(fixture.pages) == 2
+    else:
+        result = browser.run_turn(download_dir=tmp_path / 'first', **args)
+
+    assert len(checkpoint['boundary']) == 3
+    assert all(key.startswith('rendered-answer:') for key in checkpoint['boundary'])
+    assert checkpoint['pre_send'] == {'last_turn_key': None, 'matching_prompt_count': 0}
+    assert checkpoint['user_key'] == 'prompt:' + browser._prompt_hash(PROMPT)
+    assert result.capture_outcome == 'captured' and result.response == 'The register is ready.'
+    assert [file['text'].strip() for file in result.generated_files] == ['# Saved first', '# Saved second']
+    assert fixture.events == [('/fixture/send', PROMPT), ('download', 'first'), ('download', 'second')]
+
+
+@pytest.mark.parametrize('change, reason, preexisting', [
+    ('old_exact', 'ambiguous_user_message', 1),
+    ('old_tail', 'ambiguous_user_message', 1),
+    ('ambiguous', 'ambiguous_user_message', 0),
+    ('extra_answer', 'assistant_turn_ambiguous', 0),
+    ('changed_url', 'conversation_changed', 0),
+])
+def test_follow_up_rejects_unsafe_unmarked_match(chatgpt_fixture, tmp_path, monkeypatch, change, reason, preexisting):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 400)
+    fixture = chatgpt_fixture
+    fixture.options.update(follow_up=True, bare_history=True, bare_user=True, bare_answer=True, upload=False)
+    fixture.options[change] = True
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError) as raised:
+        browser.run_turn(prompt=PROMPT, files=[], conversation_url=CONVERSATION, download_dir=tmp_path / 'files',
+                         timeout_seconds=4, checkpoint=checkpoint.update)
+    assert raised.value.details['reason'] == reason
+    assert checkpoint['pre_send']['matching_prompt_count'] == preexisting
+    assert 'user_key' not in checkpoint and 'assistant_key' not in checkpoint
+    assert fixture.events == [('/fixture/send', PROMPT)]
