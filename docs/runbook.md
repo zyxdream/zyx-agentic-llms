@@ -57,7 +57,9 @@ brew install --cask docker
 - `redis` — the `redis-server` executable; Workspace starts its own process.
 - `antiword` — legacy `.doc` extraction.
 - Docker Desktop — isolated Python, LibreOffice recalculation and PDF export.
-- Optional: `brew install tesseract` for local image OCR.
+- Optional: `brew install tesseract` for local image OCR, including scanned
+  public PDFs read by the Workspace agent worker. The worker needs Tesseract
+  with the English language data on its path.
 
 Verify:
 
@@ -318,6 +320,20 @@ Backend, offline (mocked providers, temporary databases, no paid calls):
 
 ```sh
 ZYX_E2E=1 .venv/bin/python -m pytest -q -p tests.offline_guard
+```
+
+To replay the scanned *Brooks* and *Dill* orders, place their original two-page
+PDFs in `instance/evaluation-inputs/model-benchmark-umi/reviewer-only/` as
+`brooks-official-141780.pdf` and `dill-official-140040.pdf`. The test checks
+their SHA-256 hashes before running local Tesseract. The downloads are fixture
+setup. The replay itself uses the saved bytes and blocks external network
+calls. [Brooks order](https://courts.delaware.gov/opinions/download.aspx?ID=141780)
+· [Dill order](https://courts.delaware.gov/opinions/download.aspx?ID=140040)
+
+```sh
+ZYX_E2E=1 ZYX_AUTHORITY_OCR_REPLAY=1 \
+  .venv/bin/python -m pytest -q -p tests.offline_guard \
+  tests/test_authority_research.py -k official_scanned_pinpoints
 ```
 
 Backend with real isolated Redis/Celery and Docker:

@@ -1,5 +1,6 @@
 """Provider-boundary and real text-extraction tests for authority retrieval."""
 import hashlib
+from io import BytesIO
 import json
 import socket
 from types import SimpleNamespace
@@ -415,7 +416,8 @@ def test_article_about_captcha_or_access_restrictions_remains_readable(public_we
     assert result['status'] == 'read' and 'This article explains' in result['text']
 
 
-def test_http_access_failure_preserves_status_and_final_url(public_web):
+def test_http_access_failure_preserves_status_and_final_url(public_web, monkeypatch):
+    monkeypatch.setattr(sources, '_ocr_pdf_page', lambda *args: pytest.fail('A blocked source cannot reach OCR'))
     public_web[0].extend([Response(status=302, headers={'Location': '/restricted'}), Response(status=403)])
     result = sources.fetch_source({'type': 'web', 'url': 'https://official.example/law'})
     assert result['http_status'] == 403 and result['error_code'] == 'source_blocked'
@@ -428,12 +430,26 @@ def _pdf(*page_texts):
     with fitz.open() as document:
         for text in page_texts:
             page = document.new_page()
-            if text:
+            if isinstance(text, bytes):
+                page.insert_image(fitz.Rect(72, 72, 312, 192), stream=text)
+            elif text:
                 page.insert_text((72, 72), text)
         return document.tobytes()
 
 
-def test_pdf_retains_original_page_numbers_and_extraction_gaps(public_web):
+@pytest.fixture
+def scanned_page():
+    from PIL import Image, ImageDraw
+
+    image = Image.new('L', (240, 120), 255)
+    ImageDraw.Draw(image).text((8, 8), 'Scanned court order.', fill=0)
+    stream = BytesIO()
+    image.save(stream, format='PNG')
+    return stream.getvalue()
+
+
+def test_pdf_retains_original_page_numbers_and_extraction_gaps(public_web, monkeypatch):
+    monkeypatch.setattr(sources, '_ocr_pdf_page', lambda *args: pytest.fail('Native and blank pages skip OCR'))
     public_web[0].append(Response(_pdf('Section 1. Actual provision.', '', 'Section 2. Additional text.'), headers={'Content-Type': 'application/pdf'}))
     result = sources.fetch_source({'type': 'web', 'url': 'https://official.example/statutes.pdf'})
     assert result['status'] == 'read'
@@ -443,10 +459,96 @@ def test_pdf_retains_original_page_numbers_and_extraction_gaps(public_web):
         assert result['text'][block['start']:block['end']].startswith('Section')
 
 
-def test_image_only_pdf_is_explicitly_unreadable(public_web):
-    public_web[0].append(Response(_pdf(''), headers={'Content-Type': 'application/pdf'}))
+def test_pdf_uses_ocr_only_for_image_pages_and_keeps_original_page_numbers(public_web, scanned_page, monkeypatch):
+    import pytesseract
+
+    calls = []
+
+    def recognize(image, *, lang, timeout):
+        calls.append((image.mode, lang, timeout))
+        if len(calls) == 2:
+            raise RuntimeError('Tesseract process timeout')
+        return 'Scanned court order.\n'
+
+    monkeypatch.setattr(pytesseract, 'image_to_string', recognize)
+    public_web[0].append(Response(
+        _pdf('Native first page.', scanned_page, scanned_page, 'Native fourth page.'),
+        headers={'Content-Type': 'application/pdf'}))
+    result = sources.fetch_source({'type': 'web', 'url': 'https://official.example/order.pdf'})
+    assert result['status'] == 'read'
+    assert calls == [('L', 'eng', 8), ('L', 'eng', 8)]
+    assert result['unreadable_pages'] == [3] and result['extraction_complete'] is False
+    first, scanned, last = result['blocks']
+    assert [block['page'] for block in (first, scanned, last)] == [1, 2, 4]
+    assert 'extraction_method' not in first and 'extraction_method' not in last
+    assert scanned['extraction_method'] == 'ocr'
+    assert scanned['location'] == 'PDF page 2'
+    assert result['text'][scanned['start']:scanned['end']] == 'Scanned court order.'
+
+
+def test_scanned_pdf_without_tesseract_reports_the_missing_engine(public_web, scanned_page, monkeypatch):
+    import pytesseract
+
+    def missing_engine(*args, **kwargs):
+        raise pytesseract.TesseractNotFoundError()
+
+    monkeypatch.setattr(pytesseract, 'image_to_string', missing_engine)
+    public_web[0].append(Response(_pdf(scanned_page), headers={'Content-Type': 'application/pdf'}))
     result = sources.fetch_source({'type': 'web', 'url': 'https://official.example/statutes.pdf'})
-    assert result['status'] == 'unavailable' and 'OCR was not performed' in result['error']
+    assert result['status'] == 'unavailable' and 'Local PDF OCR requires Tesseract' in result['error']
+    assert result['text'] == '' and result['blocks'] == []
+
+
+@pytest.mark.parametrize('limit', ['pages', 'time'])
+def test_pdf_ocr_keeps_readable_pages_when_budget_expires(scanned_page, monkeypatch, limit):
+    import pytesseract
+
+    now = 0
+    calls = []
+
+    def recognize(image, *, lang, timeout):
+        nonlocal now
+        calls.append(timeout)
+        if limit == 'time':
+            now = sources.PDF_OCR_TOTAL_SECONDS
+        return 'Scanned court order.'
+
+    monkeypatch.setattr(sources, 'time', SimpleNamespace(monotonic=lambda: now))
+    if limit == 'pages':
+        monkeypatch.setattr(sources, 'MAX_PDF_OCR_PAGES', 1)
+    monkeypatch.setattr(pytesseract, 'image_to_string', recognize)
+    text, blocks, unreadable = sources._pdf_text(_pdf(scanned_page, scanned_page, 'Native third page.'))
+    assert calls == [8]
+    assert unreadable == [2] and [item['page'] for item in blocks] == [1, 3]
+    assert text == 'Scanned court order.\n\nNative third page.'
+
+
+def test_pdf_ocr_skips_rendering_oversize_pages(scanned_page, monkeypatch):
+    import fitz
+
+    monkeypatch.setattr(sources, 'MAX_PDF_OCR_PIXELS', 1)
+    monkeypatch.setattr(fitz.Page, 'get_pixmap', lambda *args, **kwargs: pytest.fail('Oversize page rendered'))
+    with pytest.raises(sources.SourceUnavailable, match='OCR image size limit'):
+        sources._pdf_text(_pdf(scanned_page))
+
+
+def test_pdf_ocr_propagates_cancellation_instead_of_reporting_an_unreadable_page(scanned_page, monkeypatch):
+    import pytesseract
+
+    stopped = False
+
+    def recognize(*args, **kwargs):
+        nonlocal stopped
+        stopped = True
+        raise RuntimeError('Tesseract process timeout')
+
+    def check_execution():
+        if stopped:
+            raise WorkflowStopped('cancelled during OCR')
+
+    monkeypatch.setattr(pytesseract, 'image_to_string', recognize)
+    with pytest.raises(WorkflowStopped, match='cancelled during OCR'):
+        sources._pdf_text(_pdf(scanned_page), check_execution)
 
 
 def test_multi_opinion_case_lists_metadata_without_reading_every_opinion(api):

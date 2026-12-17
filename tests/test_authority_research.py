@@ -1,6 +1,9 @@
 """Authority research uses real SQL artifacts with offline provider boundaries."""
 import copy
+import hashlib
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
@@ -17,6 +20,7 @@ from tests.test_document_preparation import app
 
 CITATION = '123 U.S. 456'
 REAL_DISCOVER_MENTIONS = research._discover_mentions
+REAL_FETCH_SOURCE = sources.fetch_source
 
 
 def target(text=None, **kwargs):
@@ -759,6 +763,84 @@ def test_read_returns_exact_passage_and_reuses_cached_body_across_pages(ops, mon
     saved = record(second['research_id'])
     assert len(saved['sources'][0]['passage_artifact_ids']) == 2
     assert saved['authorities'] == []  # No authorities were invented from an uncited research question.
+
+
+@pytest.mark.skipif(os.environ.get('ZYX_AUTHORITY_OCR_REPLAY') != '1',
+                    reason='Opt in with ZYX_AUTHORITY_OCR_REPLAY=1 and stage the signed court PDFs.')
+@pytest.mark.parametrize('filename,file_id,digest,checks', [
+    ('brooks-official-141780.pdf', '141780',
+     '94748a927a088c57be9ec7b7f65dc6424d08abf06b023b91262d3a5526d27364', [
+         ('CPU5-10-001263', 1),
+         ('Ms. Brooks has thirty days', 2),
+         ('file an Answer on her behalf', 2),
+         ('Otherwise, a default judgment may be entered', 2),
+     ]),
+    ('dill-official-140040.pdf', '140040',
+     '8abd993d3fc028ee5e582910c71f95bc04ae47d69f7d5d64754d89a31a428c81', [
+         ('CPU5-09-002797', 1),
+         ('Motion to Dismiss is stricken', 1),
+         ('Motion for Entry of Default Judgment is denied', 1),
+         ('The defendant has thirty days', 1),
+         ('file an Answer on her behalf', 2),
+         ('Otherwise, a default judgment may be entered', 2),
+     ]),
+], ids=['brooks', 'dill'])
+def test_read_authority_official_scanned_pinpoints(ops, monkeypatch, filename, file_id, digest, checks):
+    import pytesseract
+
+    folder = Path(__file__).resolve().parents[1] / 'instance/evaluation-inputs/model-benchmark-umi/reviewer-only'
+    fixture = folder / filename
+    assert fixture.is_file(), f'Missing offline replay fixture: {fixture}'
+    body = fixture.read_bytes()
+    assert hashlib.sha256(body).hexdigest() == digest
+    assert 'eng' in pytesseract.get_languages(), 'Install Tesseract with the English language data.'
+
+    url = f'https://courts.delaware.gov/opinions/download.aspx?ID={file_id}'
+    downloads, ocr_calls = [], []
+    recognize = pytesseract.image_to_string
+
+    def read_fixture(requested_url, check_execution):
+        assert requested_url == url
+        downloads.append(url)
+        return url, body, 'application/pdf'
+
+    def count_ocr(*args, **kwargs):
+        ocr_calls.append(1)
+        return recognize(*args, **kwargs)
+
+    monkeypatch.setattr(sources, '_download', read_fixture)
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH_SOURCE)
+    monkeypatch.setattr(sources, 'search_sources', lambda *args, **kwargs: {'results': [web_result(url)]})
+    monkeypatch.setattr(pytesseract, 'image_to_string', count_ocr)
+    initial = research.lookup(ops, lookup_args('Verify the official scanned order.'))
+    found = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[], query=url, provider='web'))
+    research_id, source_id = found['research_id'], found['sources'][0]['id']
+
+    cache_ids = set()
+    for phrase, expected_page in checks:
+        result = research.read(ops, read_args(research_id, source_id, query=phrase))
+        assert result['read_status'] == 'passage_returned', result.get('read_error')
+        assert result['original_query_found'], phrase
+        assert result['url'] == url
+        assert result['extraction_complete'] and result['unreadable_pages'] == []
+        assert result['matched_published_pages'] is None
+        assert 'OCR text' in result['location_note']
+        matching_locations = [location for location in result['locations']
+            if location['start'] < result['match_end'] and location['end'] > result['match_start']]
+        assert [(location['page'], location['extraction_method'])
+                for location in matching_locations] == [(expected_page, 'ocr')], phrase
+        passage = record(result['passage_artifact_id'])
+        assert passage['url'] == url and passage['source_sha256'] == digest
+        assert passage['locations'] == result['locations']
+        cache_ids.add(result['source_artifact_id'])
+        research_id = result['research_id']
+
+    assert len(cache_ids) == 1 and downloads == [url] and ocr_calls == [1, 1]
+    (cache_id,) = cache_ids
+    cache = record(cache_id)
+    assert cache['sha256'] == digest
+    assert [(block['page'], block['extraction_method']) for block in cache['blocks']] == [(1, 'ocr'), (2, 'ocr')]
 
 
 def test_opinion_metadata_does_not_read_all_opinions_or_claim_support(ops, monkeypatch):

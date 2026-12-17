@@ -30,6 +30,11 @@ DEFAULT_API_TIMEOUT_SECONDS = 20
 DEFAULT_SOURCE_TIMEOUT_SECONDS = 45
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 5
+PDF_OCR_DPI = 200
+MAX_PDF_OCR_PAGES = 20
+MAX_PDF_OCR_PIXELS = 6_000_000
+PDF_OCR_PAGE_SECONDS = 8
+PDF_OCR_TOTAL_SECONDS = 30
 TRACKING_QUERY_PREFIXES = ('utm_',)
 TRACKING_QUERY_KEYS = frozenset({'gclid', 'fbclid', 'mc_cid', 'mc_eid'})
 
@@ -544,15 +549,68 @@ def reject_blocked_source(value):
             'error': reason, 'text': '', 'blocks': [], 'links': [], 'extraction_complete': False}
 
 
+def _check_pdf_ocr_time(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SourceUnavailable('The PDF OCR time budget was exhausted.')
+    return remaining
+
+
+def _ocr_pdf_page(page, deadline, check_execution):
+    """Read a downloaded scan using the worker's local OCR engine."""
+    import fitz
+    from PIL import Image
+    import pytesseract
+
+    _check_pdf_ocr_time(deadline)
+    bounds = (page.rect * (PDF_OCR_DPI / 72)).irect
+    if bounds.width * bounds.height > MAX_PDF_OCR_PIXELS:
+        raise SourceUnavailable('A scanned page exceeds the PDF OCR image size limit.')
+    try:
+        pixels = page.get_pixmap(dpi=PDF_OCR_DPI, colorspace=fitz.csGRAY, alpha=False)
+        image = Image.frombytes('L', (pixels.width, pixels.height), pixels.samples)
+    except (RuntimeError, ValueError) as exc:
+        raise SourceUnavailable('A scanned PDF page could not be rendered for OCR.') from exc
+    _check(check_execution)
+    timeout = min(PDF_OCR_PAGE_SECONDS, _check_pdf_ocr_time(deadline))
+    try:
+        text = pytesseract.image_to_string(image, lang='eng', timeout=timeout).strip()
+    except pytesseract.TesseractNotFoundError as exc:
+        raise SourceUnavailable('Local PDF OCR requires Tesseract.') from exc
+    except pytesseract.TesseractError as exc:
+        raise SourceUnavailable('Tesseract could not read a scanned PDF page.') from exc
+    except RuntimeError as exc:
+        raise SourceUnavailable('Local PDF OCR exceeded its per-page time budget.') from exc
+    finally:
+        _check(check_execution)
+    if not text:
+        raise SourceUnavailable('Local OCR returned no readable text from a scanned PDF page.')
+    return text
+
+
 def _pdf_text(body, check_execution=None):
-    """Extract native PDF text with page locations and report unreadable pages without performing OCR."""
+    """Read native text and scanned pages, retaining original PDF page numbers."""
     import fitz
     parts, blocks, offset, empty = [], [], 0, []
+    ocr_deadline, ocr_attempts, ocr_errors = None, 0, set()
     try:
         with fitz.open(stream=body, filetype='pdf') as document:
             for index, page in enumerate(document):
                 _check(check_execution)
                 text = page.get_text('text').strip()
+                ocr_block = {}
+                if not text and page.get_image_info():
+                    if ocr_attempts >= MAX_PDF_OCR_PAGES:
+                        ocr_errors.add('The PDF OCR page limit was reached.')
+                    else:
+                        if ocr_deadline is None:
+                            ocr_deadline = time.monotonic() + PDF_OCR_TOTAL_SECONDS
+                        ocr_attempts += 1
+                        try:
+                            text = _ocr_pdf_page(page, ocr_deadline, check_execution)
+                            ocr_block = {'extraction_method': 'ocr'}
+                        except SourceUnavailable as exc:
+                            ocr_errors.add(str(exc))
                 if not text:
                     empty.append(index + 1)
                     continue
@@ -563,12 +621,13 @@ def _pdf_text(body, check_execution=None):
                 parts.append(text)
                 offset += len(text)
                 blocks.append({'start': start, 'end': offset, 'page': index + 1,
-                               'location': f'PDF page {index + 1}'})
+                               'location': f'PDF page {index + 1}', **ocr_block})
     except (RuntimeError, ValueError) as exc:
         raise SourceUnavailable('The PDF could not be read.') from exc
     text = ''.join(parts)
     if not text:
-        raise SourceUnavailable('The PDF has no readable native text; OCR was not performed.')
+        detail = ' '.join(sorted(ocr_errors))
+        raise SourceUnavailable(f'The PDF has no readable text. {detail}'.rstrip())
     return text, blocks, empty
 
 

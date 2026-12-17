@@ -616,6 +616,15 @@ Web and PDF source downloads use `LEGAL_SOURCE_TIMEOUT_SECONDS` (default 45
 seconds). The source deadline bounds retrieval, not PDF text extraction after
 the download completes. Invalid or non-positive values fall back to the defaults.
 
+For downloaded public PDFs, the reader uses native text where available and
+local Tesseract on pages that contain images and lack native text. It renders
+at 200 DPI and bounds OCR to 20 pages, six million pixels per page, eight
+seconds per page, and 30 seconds per PDF. Locations from OCR carry
+`extraction_method="ocr"` and the original one-based PDF page. The reader
+returns readable pages, reports gaps in `unreadable_pages`, and saves the OCR
+text in the source cache. Use these locations for PDF citations. Reporter or
+LEXIS pinpoints require separate pagination evidence.
+
 For a CourtListener source, read results also identify the selected opinion's
 `opinion_role` and the case's `case_opinions` list. Phrase-search results include
 `opinion_search.scope='selected_opinion'`: a hit or miss covers that opinion
