@@ -39,13 +39,16 @@ def test_uploaded_revision_bridge_does_not_perform_legacy_lookup(agent, monkeypa
 
 def test_new_tool_schemas_are_explicit_and_strict():
     definitions = {item['name']: item for item in agent_tools.definitions()}
-    for name in ('lookup_authorities', 'search_legal_sources', 'read_authority'):
+    for name in ('lookup_courtlistener_citations', 'search_legal_sources', 'read_authority'):
         tool = definitions[name]
         assert tool['strict'] and tool['parameters']['additionalProperties'] is False
         assert set(tool['parameters']['required']) == set(tool['parameters']['properties'])
-    mode = definitions['lookup_authorities']['parameters']['properties']['mode']
+    assert 'lookup_authorities' not in definitions
+    assert agent_tools.canonical_tool_name('lookup_authorities') == 'lookup_courtlistener_citations'
+    mode = definitions['lookup_courtlistener_citations']['parameters']['properties']['mode']
     assert mode['enum'] == ['overview', 'audit']
     assert 'default' not in mode
+    assert 'page' in definitions['search_legal_sources']['parameters']['properties']
     with pytest.raises(ValueError):
         agent_tools.arguments('search_legal_sources', {'research_id': 'r', 'authority_ids': [],
             'query': 'section 1', 'provider': 'invented'})
@@ -61,9 +64,12 @@ def test_lookup_mode_is_explicit_with_a_documented_old_call_default():
         agent_tools.LookupAuthorities.model_validate(legacy)
     for mode in ('overview', 'audit'):
         assert agent_tools.arguments('lookup_authorities', {**legacy, 'mode': mode}).mode == mode
+        assert agent_tools.arguments('lookup_courtlistener_citations', {**legacy, 'mode': mode}).mode == mode
     for invalid in ('automatic', '', None):
         with pytest.raises(ValueError):
             agent_tools.arguments('lookup_authorities', {**legacy, 'mode': invalid})
+    assert agent_tools.arguments('search_legal_sources', {
+        'research_id': 'r', 'authority_ids': [], 'query': 'section 1', 'provider': 'web'}).page == 1
 
 
 @pytest.mark.parametrize('mode', ['overview', 'audit'])
@@ -77,7 +83,7 @@ def test_controller_dispatches_explicit_lookup_mode_and_unchanged_source_range(a
         return {'mode': args.mode, 'targets': [item.model_dump() for item in args.targets],
             'coverage': {'complete': True}}
     monkeypatch.setattr(authority_research, 'lookup', lookup)
-    assert operation(agent, monkeypatch, 'lookup_authorities', {
+    assert operation(agent, monkeypatch, 'lookup_courtlistener_citations', {
         'targets': [requested], 'mode': mode, 'purpose': 'Identify the selected authorities.',
         'research_id': None}) == {'continued': True}
     assert seen == [{'targets': [requested], 'mode': mode,

@@ -210,7 +210,8 @@ def for_run(row):
         values = record.get('review_scopes', {})
         step = db.session.get(AgentStep, saved.step_id)
         candidates = (_reporting_scopes(record) if values else
-                      [_legacy_scope(record, row)] if step and step.name == 'lookup_authorities' else [])
+                      [_legacy_scope(record, row)] if step and step.name in {
+                          'lookup_authorities', 'lookup_courtlistener_citations'} else [])
         for scope in candidates:
             if not scope or scope.get('run_id') != row.id:
                 continue

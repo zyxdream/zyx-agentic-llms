@@ -1,7 +1,7 @@
 # Citation-review completion validation
 
 The controller chooses its research actions. When it declares a citation audit
-scope using `lookup_authorities(mode="audit")`, publication requires an outcome
+scope using `lookup_courtlistener_citations(mode="audit")`, publication requires an outcome
 for every identified citation use in that scope. An overview lookup records
 examples and variants; it does not create an exhaustive occurrence audit.
 

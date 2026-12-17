@@ -10,6 +10,7 @@ from backend.util import document_reading as reading
 
 OBSERVATION_TOOLS = frozenset({
     'read_documents', 'read_sources', 'search_sources', 'lookup_authorities',
+    'lookup_courtlistener_citations',
     'search_legal_sources', 'read_authority', 'web_search', 'analyze_material',
     'python_run',
 })

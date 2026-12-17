@@ -436,8 +436,8 @@ new range-boundary validation or whole-request coverage enforcement.
 | Reading | `confirm_reading_notes_current` | Review decision without changing notes; advertised only for a pending pre-compaction checkpoint |
 | Skills | `load_skill` | Late-loads trusted controller procedure for one or more skills; not evidence and no permissions |
 | Context | `web_search` | Generated search summary plus observed links (not full page text) |
-| Research | `lookup_authorities` | Citation discovery, CourtListener lookup, coverage and conflicts |
-| Research | `search_legal_sources` | CourtListener or web search added to one research record |
+| Research | `lookup_courtlistener_citations` | Citation discovery, CourtListener-only citation lookup, coverage and conflicts |
+| Research | `search_legal_sources` | CourtListener or web search added to one research record, with pagination and fallback hints |
 | Research | `read_authority` | One opinion/web/PDF passage, its cache and continuation IDs |
 | Analysis | `analyze_material` | Analyze explicit target_ids against supporting materials; saved separately from evidence |
 | Analysis | `python_run` | Isolated Python execution, saved result or structured error |
@@ -530,7 +530,7 @@ Controller procedure is split by task:
 | `legal-drafting` | Document-type posture, citation placement, attribution and coverage in legal writing. |
 | `legal-source-referencing` | Source locations, reporter pinpoints and page-evidence judgment. |
 
-Tool descriptions, schemas and results own exact mechanics: `lookup_authorities`
+Tool descriptions, schemas and results own exact mechanics: `lookup_courtlistener_citations`
 modes and scope, `read_authority` opinion selection, fallback, continuation and
 result fields, and `complete_task` citation-review accounting and validation.
 Skills retain judgment and problem recognition; they do not repeat tool fields.
@@ -549,12 +549,37 @@ Authority means a primary legal source or official record: court opinions,
 orders, judgments and dockets; statutes, regulations and procedural rules;
 official legislative, executive, agency and government publications; patent and
 trademark records; and other official registers. CourtListener is a reliable
-case-law provider, but its retrieved passage still has to be read. Commercial
-databases that reproduce primary text can be reliable carriers. Blogs, law-firm
-marketing pages and client alerts, news summaries, Wikipedia and secondary
-commentary are leads, not authority for a legal proposition; their status must
-be disclosed. The provider path (`courtlistener` or `web`) records retrieval, not
-legal authority status.
+case-law provider and the first-pass case-law index, not the only legal
+authority source and not a hard boundary; its retrieved passage still has to be
+read. Commercial databases that reproduce primary text can be reliable carriers.
+Blogs, law-firm marketing pages and client alerts, news summaries, Wikipedia and
+secondary commentary are leads, not authority for a legal proposition; their
+status must be disclosed. The provider path (`courtlistener` or `web`) records
+retrieval, not legal authority status.
+
+When outside research is allowed, a CourtListener miss is not authority
+invalidity and not the end of research. After an empty, failed or unmatched
+CourtListener lookup or search, the controller must search official/primary web
+sources with `search_legal_sources(provider="web")` using the exact citation,
+case name, court, docket number and date terms, then read the official source
+with `read_authority`. Disclose a gap only after both paths fail or the official
+source is unavailable. When the user limits review to supplied materials, keep
+searches, lookups and reads within those materials.
+
+`lookup_courtlistener_citations` is CourtListener-only by design and says so in
+its name and description. Saved steps created under its former name
+`lookup_authorities` remain executable and readable through a compatibility
+alias; the model-facing catalogue exposes only the current name.
+
+CourtListener search results are paged (`page_size=20`). `search_legal_sources`
+returns `page`, `provider_count`, `has_more` and `next_page`; a single page is
+not exhaustive. A CourtListener search with no sources or a provider error
+returns `next_action="search_web_for_official_source"` and
+`suggested_provider="web"`. A web search with no sources returns
+`next_action="refine_query_or_disclose_gap"`. `lookup_courtlistener_citations`
+returns `unresolved_authorities`, `unresolved_authority_ids` and `next_actions`
+when case references have no CourtListener candidate, while keeping `error`
+false for a valid provider miss.
 
 Web source identity uses a canonical URL: any query parameter whose name starts
 with `utm_`, plus configured non-UTM tracking keys, is removed; fragments are
@@ -578,7 +603,7 @@ invalid.
 Legal research tool results are operation-scoped. Every result carries
 `research_id`, counts, `coverage_summary` and `extraction_summary`, but the full
 `coverage` object, full extraction report, complete authority index and
-interruption recovery stay in the saved research artifact. `lookup_authorities`
+interruption recovery stay in the saved research artifact. `lookup_courtlistener_citations`
 and `search_legal_sources` keep a compact authority index and their own
 operation output; `read_authority` returns the passage and source identity only.
 Use `list_documents` for the compact research head and `read_sources` with the
@@ -1275,7 +1300,7 @@ paragraph-extraction regex is introduced.
 
 ### Citation locations and attributed quotations
 
-The extraction model used by `lookup_authorities` identifies references using supplied
+The extraction model used by `lookup_courtlistener_citations` identifies references using supplied
 `unit_id`, `citation_as_written` and `occurrence_index`, retaining `kind`, nullable
 `case_name` and nullable interpreted `proposition`. New strict responses also
 contain per-mention `quotations`, `unattributed_quotations` and `limitations`.

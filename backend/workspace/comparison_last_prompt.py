@@ -181,7 +181,8 @@ def _tool_value(value, tool, origin, materials, uploads):
         elif key in ('generated_summary', 'brief', 'open_questions'):
             result[key] = materials.include(item, 'model_generated_notes_or_summary')
         elif key in ('sources', 'results', 'links', 'citations') and tool in (
-                'web_search', 'lookup_authorities', 'search_legal_sources', 'read_authority'):
+                'web_search', 'lookup_authorities', 'lookup_courtlistener_citations',
+                'search_legal_sources', 'read_authority'):
             entries = item if isinstance(item, list) else [item]
             result[key] = [_tool_value(entry, 'search_metadata',
                 'external_search_metadata_or_snippet', materials, uploads) for entry in entries]

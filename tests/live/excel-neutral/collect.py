@@ -80,7 +80,8 @@ def main():
                 reasons.append('operation selected legal fragment')
             if a.get('domain') == 'legal':
                 reasons.append('operation selected legal domain')
-            if s['name'] in {'lookup_authorities', 'search_legal_sources', 'read_authority'}:
+            if s['name'] in {'lookup_authorities', 'lookup_courtlistener_citations',
+                             'search_legal_sources', 'read_authority'}:
                 reasons.append('legal authority tool')
             if reasons:
                 report['legal_events'].append({'turn': turn['id'], **operation, 'reasons': reasons})

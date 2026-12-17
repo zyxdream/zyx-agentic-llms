@@ -5,7 +5,7 @@ from backend.ai import agent_tools, base, tool_budget
 from tests.test_document_preparation import app
 
 
-LEGAL = {'lookup_authorities', 'search_legal_sources', 'read_authority'}
+LEGAL = {'lookup_courtlistener_citations', 'search_legal_sources', 'read_authority'}
 
 
 def test_definitions_legal_override_and_config_default(app, monkeypatch):

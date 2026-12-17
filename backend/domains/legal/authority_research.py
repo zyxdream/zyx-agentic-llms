@@ -1338,16 +1338,46 @@ def lookup(ops, args):
         meta.get('extraction', {}).get('status') == 'complete' for meta, _, _ in targets)
     if review_scope_id:
         citation_review.finish(record, review_scope_id)
-    record['operations'].append({'operation': 'lookup_authorities', 'purpose': args.purpose,
+    record['operations'].append({'operation': 'lookup_courtlistener_citations', 'purpose': args.purpose,
         **copy.deepcopy(plan)})
     uid = _persist(ops, record, parent)
     provider_failures = [item for item in record['coverage']['failed_chunks'] if item['stage'] == 'courtlistener']
     provider_outcomes = [outcome for item in record['authorities'] for outcome in item.get('provider_outcomes', [])]
     review = citation_review.for_run(ops.row) if review_scope_id else {}
     return _observation(uid, record, include_authorities=True, include_recovery=True,
-        include_extraction=True, **review, sources=[_source_reference(source) for source in record['sources']
+        include_extraction=True, **review, **_lookup_next_actions(record),
+        sources=[_source_reference(source) for source in record['sources']
         if source.get('type') == 'courtlistener'], error=bool(provider_failures and not any(
         outcome.get('status') in (200, 300, 400, 404) for outcome in provider_outcomes)))
+
+
+def _lookup_next_actions(record):
+    """Surface unresolved case references without treating a miss as invalidity."""
+    unresolved = []
+    for item in record.get('authorities') or []:
+        if item.get('kind') != 'case':
+            continue
+        if item.get('candidates') or item.get('source_ids'):
+            continue
+        if not (item.get('provider_outcomes') or item.get('lookup_citation') or item.get('case_name')):
+            continue
+        unresolved.append({'authority_id': item['id'],
+            'citation': item.get('lookup_citation') or item.get('citation_as_written'),
+            'case_name': item.get('case_name')})
+    if not unresolved:
+        return {}
+    ids = [entry['authority_id'] for entry in unresolved]
+    return {
+        'unresolved_authorities': unresolved,
+        'unresolved_authority_ids': ids,
+        'next_actions': [{
+            'action': 'search_web_for_official_source',
+            'suggested_provider': 'web',
+            'authority_ids': ids,
+            'reason': ('CourtListener returned no candidate for these case references. '
+                       'A miss is not invalidity; search official/primary sources.'),
+        }],
+    }
 
 
 def _selected(record, authority_ids):
@@ -1374,8 +1404,9 @@ def search(ops, args):
         selected = _selected(record, args.authority_ids)
     _check(ops)
     research = ops.model_setting('research')  # Legal/web source synthesis.
+    page = getattr(args, 'page', 1) or 1
     result = authority_sources.search_sources(args.query, args.provider, model=research['model'],
-        reasoning_effort=research['effort'], check_execution=lambda: _check(ops))
+        reasoning_effort=research['effort'], check_execution=lambda: _check(ops), page=page)
     found = []
     for value in result.get('results') or []:
         source = _source(ops, record, {**value, 'provider': value.get('provider') or args.provider}, args.authority_ids)
@@ -1406,13 +1437,33 @@ def search(ops, args):
         'citations': linked_citations,
         'retrieved_at': result.get('retrieved_at'),
         'limitations': copy.deepcopy(result.get('limitations') or [])}
+    search_meta = {}
+    if args.provider == 'courtlistener':
+        search_meta = {'page': result.get('page', page),
+            'provider_count': result.get('provider_count'),
+            'has_more': bool(result.get('has_more')),
+            'next_page': result.get('next_page')}
+    hints = {}
+    if args.provider == 'courtlistener' and result.get('has_more'):
+        hints = {'next_action': 'continue_courtlistener_page',
+            'next_page': result.get('next_page'),
+            'reason': 'More CourtListener results are available; this page is not exhaustive.'}
+    elif not found:
+        if args.provider == 'courtlistener':
+            hints = {'next_action': 'search_web_for_official_source',
+                'suggested_provider': 'web',
+                'reason': ('CourtListener returned no matching source. A miss is not invalidity; '
+                           'search official/primary web sources before treating the authority as unavailable.')}
+        else:
+            hints = {'next_action': 'refine_query_or_disclose_gap'}
     record['queries'].append({'provider': args.provider, 'query': args.query,
         'authority_ids': args.authority_ids, 'source_ids': [item['id'] for item in found],
-        'error': result.get('error'), **copy.deepcopy(findings)})
+        'error': result.get('error'), **copy.deepcopy(search_meta), **copy.deepcopy(hints),
+        **copy.deepcopy(findings)})
     uid = _persist(ops, record, parent)
     previews = [_source_reference(value) for value in found[:5]]
     return _observation(uid, record, include_authorities=True, include_recovery=True,
-        **findings, sources=previews, source_count=len(found),
+        **{**findings, **search_meta, **hints}, sources=previews, source_count=len(found),
         sources_truncated=len(found) > 5, search_error=result.get('error'), error=bool(result.get('error')))
 
 

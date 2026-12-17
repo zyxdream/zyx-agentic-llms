@@ -198,7 +198,7 @@ the controller still chooses subsequent source reads and substantive checks.
 
 ## Citation-review completion accounting
 
-Current-request `lookup_authorities(mode="audit")` calls declare source-version and
+Current-request `lookup_courtlistener_citations(mode="audit")` calls declare source-version and
 range-specific review scopes. Lookup saves and returns stable `review_items` for
 identified citation uses. Overlapping selections deduplicate the same original
 occurrence; different uses remain separate. Provider references without confirmed

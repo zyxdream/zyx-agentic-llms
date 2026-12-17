@@ -141,8 +141,21 @@ def test_courtlistener_search_returns_metadata_and_does_not_fetch_opinion_bodies
     assert case['opinions'][0]['id'] == 12
     assert case['url'] == 'https://www.courtlistener.com/opinion/10/alpha/'
     assert case['snippet_is_source_text'] is False
-    assert len(seen) == 1 and seen[0][2]['params']['page_size'] == 5
+    assert len(seen) == 1 and seen[0][2]['params']['page_size'] == 20
+    assert seen[0][2]['params']['page'] == 1
     assert result['next_url'] == 'provider-next'
+    assert result['page'] == 1 and result['has_more'] is True and result['next_page'] == 2
+    assert result['provider_count'] is None
+
+
+def test_courtlistener_search_exposes_page_and_counts(api):
+    queue, seen = api
+    queue.append(Response({'count': 40, 'results': [], 'next': None}))
+    result = sources.search_sources('Alpha Beta', 'courtlistener', model='test',
+        reasoning_effort=None, page=2)
+    assert seen[0][2]['params']['page'] == 2
+    assert result['page'] == 2 and result['provider_count'] == 40
+    assert result['has_more'] is False and result['next_page'] is None
 
 
 def test_web_search_uses_only_observed_sources_and_labels_generated_summary(monkeypatch):

@@ -141,7 +141,8 @@ def _step_materials(row, uploads, selected_candidate):
                     generated.append({'origin': 'previous_generated_file_read' if saved is not None and saved.kind == 'derived_file'
                                       else 'agent_generated_or_unclassified_artifact_read',
                                       'independent_evidence': False, 'kind': saved.kind if saved else 'draft', **record})
-        if step.name in ('lookup_authorities', 'search_legal_sources', 'read_authority'):
+        if step.name in ('lookup_authorities', 'lookup_courtlistener_citations',
+                         'search_legal_sources', 'read_authority'):
             info = _pick(observation, ('error', 'message', 'error_code', 'read_status', 'text_origin',
                 'source_id', 'research_id', 'url', 'opinion_id', 'opinion_type', 'match_found',
                 'original_query_found', 'retry_suppressed', 'coverage'))

@@ -62,7 +62,7 @@ def test_optional_legal_and_removed_products(client):
  from flask import current_app
  current_app.config['WORKSPACE_LEGAL_ENABLED']=False
  names={t['name'] for t in agent_tools.definitions()}
- assert 'lookup_authorities' not in names and 'web_search' in names and 'create_draft' in names
+ assert 'lookup_courtlistener_citations' not in names and 'web_search' in names and 'create_draft' in names
  assert 'Legal research is optional' not in agent_tasks.system_instructions()
  assert 'legal-core' not in agent_tasks.system_instructions()
  load_skill=next(t for t in agent_tools.definitions() if t['name']=='load_skill')

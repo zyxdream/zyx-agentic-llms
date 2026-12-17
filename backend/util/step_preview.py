@@ -99,7 +99,8 @@ def preview(row, step):
     if name == 'read_sources':
         items = args.get('items') or []
         return {'target_count': len(items)} if items else {}
-    if name in {'lookup_authorities', 'search_legal_sources', 'read_authority'}:
+    if name in {'lookup_authorities', 'lookup_courtlistener_citations',
+                'search_legal_sources', 'read_authority'}:
         query = args.get('citation') or args.get('case_name') or args.get('query') or args.get('authority_id')
         return {'purpose': _line(query)} if _line(query) else {}
     if name == 'python_run':

@@ -14,19 +14,19 @@ Command:
 
 ## Measured values
 
-Recorded 2026-12-04 on the committed catalogue:
+Recorded 2026-12-17 on the committed catalogue:
 
 | Measure | Value |
 | --- | ---: |
 | General tools | 17 |
-| General schema | 7,938 tokens |
-| General schema share of a representative first call | 68.1% |
+| General schema | 8,433 tokens |
+| General schema share of a representative first call | 66.2% |
 | Legal tools | 20 |
-| Legal schema | 10,210 tokens |
-| Legal schema share of a representative first call | 73.0% |
-| Legal overhead | 3 tools, 2,272 tokens |
-| Legal overhead / general schema | 28.6% |
-| Legal overhead / general first call | 19.5% |
+| Legal schema | 11,163 tokens |
+| Legal schema share of a representative first call | 71.8% |
+| Legal overhead | 3 tools, 2,730 tokens |
+| Legal overhead / general schema | 32.4% |
+| Legal overhead / general first call | 21.4% |
 | Skill catalogue | 199 tokens |
 
 The representative first call is the system prompt plus a short assignment and
@@ -37,24 +37,24 @@ Largest schemas:
 
 | Tool | Schema tokens |
 | --- | ---: |
-| `read_authority` | 1,003 |
+| `read_authority` | 1,220 |
+| `complete_task` | 1,007 |
 | `revise_draft` | 914 |
+| `save_reading_notes` | 896 |
+| `lookup_courtlistener_citations` | 894 |
 | `search_sources` | 883 |
-| `lookup_authorities` | 832 |
-| `complete_task` | 779 |
-| `python_run` | 768 |
+| `python_run` | 815 |
 | `analyze_material` | 765 |
-| `save_reading_notes` | 746 |
 | `create_draft` | 698 |
-| `read_documents` | 609 |
+| `read_documents` | 648 |
 
 ## Strategies
 
 | Strategy | General schema | Legal schema | Changes per run | Trade-off |
 | --- | ---: | ---: | --- | --- |
-| Static superset (Option A) | 7,938 | 10,210 | 0 | Stable schema and continuation; 2,272-token legal overhead on general turns |
-| Session domain packs | 7,938 | 10,210 | 0 | Saves legal overhead on general runs; cannot add legal tools mid-run |
-| Activation-time changes | 7,938 to 10,210 | 10,210 | one or more | Lower initial schema; mutates the tool list and risks cache/replay disruption |
+| Static superset (Option A) | 8,433 | 11,163 | 0 | Stable schema and continuation; 2,730-token legal overhead on general turns |
+| Session domain packs | 8,433 | 11,163 | 0 | Saves legal overhead on general runs; cannot add legal tools mid-run |
+| Activation-time changes | 8,433 to 11,163 | 11,163 | one or more | Lower initial schema; mutates the tool list and risks cache/replay disruption |
 
 ## Decision
 
@@ -62,13 +62,13 @@ Largest schemas:
 
 Reasons:
 
-- The absolute legal overhead is 2,272 tokens, about 0.2% of a 1.05M-token
+- The absolute legal overhead is 2,730 tokens, about 0.3% of a 1.05M-token
   context window and well below the compaction target.
 - The schema can grow to the 16,000-token ceiling before review is required.
   The legal overhead can grow to 4,000 tokens or 40% of the general schema.
 - Option A keeps the tool list stable across every controller step, preserving
   provider continuation and prompt-cache behavior.
-- Session packs would save 2,272 tokens on general runs but add an escalation
+- Session packs would save 2,730 tokens on general runs but add an escalation
   path for legal work that starts mid-run.
 - Activation-time changes would mutate the schema during a run without a
   measured benefit that justifies the replay and continuation risk.

@@ -191,7 +191,8 @@ def test_umi_u3_checks_the_supplied_notice_rules_before_revising(agent, monkeypa
     step(row, monkeypatch, 'complete_task', {'response': UMI_U3_NOTICE, 'candidate_id': candidate['artifact_id']})
     draft = state(row)['draft']['markdown']
     assert UMI_U3_NOTICE in draft and draft.replace(UMI_U3_NOTICE, UMI_NOTICE) == UMI_U2
-    assert not {'web_search', 'lookup_authorities', 'search_legal_sources', 'read_authority'}.intersection(
+    assert not {'web_search', 'lookup_authorities', 'lookup_courtlistener_citations',
+                'search_legal_sources', 'read_authority'}.intersection(
         item.name for item in agent_tasks.steps(row).filter_by(kind='tool'))
 
 

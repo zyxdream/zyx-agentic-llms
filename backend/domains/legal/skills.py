@@ -21,7 +21,7 @@ LEGAL_CORE = Skill(
     title='Legal core',
     description='Legal issue framing and routing.',
     triggers=('legal', 'strategy', 'review'),
-    tools=('lookup_authorities', 'search_legal_sources', 'read_authority'),
+    tools=('lookup_courtlistener_citations', 'search_legal_sources', 'read_authority'),
     capability='legal',
     controller=LEGAL_CORE_CONTROLLER,
 )
@@ -31,7 +31,7 @@ LEGAL_AUTHORITY_RESEARCH = Skill(
     title='Legal authority research',
     description='Authority discovery, source reading and coverage.',
     triggers=('authority', 'case law', 'citation lookup', 'research'),
-    tools=('lookup_authorities', 'search_legal_sources', 'read_authority'),
+    tools=('lookup_courtlistener_citations', 'search_legal_sources', 'read_authority'),
     capability='legal',
     controller=LEGAL_AUTHORITY_RESEARCH_CONTROLLER,
     analysis=(
@@ -46,7 +46,8 @@ LEGAL_CITATION_REVIEW = Skill(
     title='Legal citation review',
     description='Citation audit accounting and completion.',
     triggers=('citation audit', 'citation review', 'verify citations'),
-    tools=('lookup_authorities', 'list_documents', 'complete_task'),
+    tools=('lookup_courtlistener_citations', 'search_legal_sources', 'read_authority',
+           'list_documents', 'complete_task'),
     capability='legal',
     controller=LEGAL_CITATION_REVIEW_CONTROLLER,
     analysis=(

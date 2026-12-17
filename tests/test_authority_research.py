@@ -659,6 +659,75 @@ def test_search_without_summary_metadata_preserves_provider_outcome(ops, monkeyp
     assert result['search_error'] == saved['error'] == error
 
 
+@pytest.mark.parametrize('error', [None, 'CourtListener unavailable.'])
+def test_courtlistener_empty_or_failed_search_returns_web_fallback(ops, monkeypatch, error):
+    initial = research.lookup(ops, lookup_args('Research a case.'))
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [], 'error': error, 'provider': 'courtlistener',
+        'page': 1, 'provider_count': 0, 'has_more': False, 'next_page': None})
+    result = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[], query='Smith v. Jones 123 U.S. 456', provider='courtlistener'))
+    assert result['next_action'] == 'search_web_for_official_source'
+    assert result['suggested_provider'] == 'web'
+    assert result['error'] is bool(error)
+    saved = record(result['research_id'])['queries'][-1]
+    assert saved['next_action'] == 'search_web_for_official_source'
+    assert saved['page'] == 1 and saved['has_more'] is False
+
+
+def test_web_search_zero_results_returns_refine_hint(ops, monkeypatch):
+    initial = research.lookup(ops, lookup_args('Research a rule.'))
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [], 'error': None, 'provider': 'web'})
+    result = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[], query='unknown rule', provider='web'))
+    assert result['next_action'] == 'refine_query_or_disclose_gap'
+    assert 'suggested_provider' not in result
+
+
+def test_lookup_unresolved_case_returns_web_fallback_hint(ops, monkeypatch):
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: (
+        [case_result(status=404, cluster_id=None, citation='99 F.4th 222')], None))
+    result = research.lookup(ops, lookup_args('99 F.4th 222'))
+    assert result['error'] is False
+    assert result['unresolved_authority_ids'] == [result['authorities'][0]['id']]
+    action = result['next_actions'][0]
+    assert action['action'] == 'search_web_for_official_source'
+    assert action['suggested_provider'] == 'web'
+    assert action['authority_ids'] == result['unresolved_authority_ids']
+
+
+def test_lookup_resolved_case_has_no_web_fallback_hint(ops, monkeypatch):
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([case_result()], None))
+    result = research.lookup(ops, lookup_args(CITATION))
+    assert 'unresolved_authority_ids' not in result
+    assert 'next_actions' not in result
+
+
+def test_search_records_courtlistener_pagination_and_continues(ops, monkeypatch):
+    initial = research.lookup(ops, lookup_args('Research a case.'))
+    seen = []
+
+    def search_sources(query, provider, **kwargs):
+        page = kwargs.get('page')
+        seen.append(page)
+        return {'results': [], 'error': None, 'provider': 'courtlistener', 'page': page,
+                'provider_count': 40, 'has_more': page == 1,
+                'next_page': 2 if page == 1 else None}
+
+    monkeypatch.setattr(sources, 'search_sources', search_sources)
+    first = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[], query='case', provider='courtlistener', page=1))
+    assert first['has_more'] is True and first['next_page'] == 2
+    assert first['next_action'] == 'continue_courtlistener_page'
+    assert seen == [1]
+    second = research.search(ops, SimpleNamespace(research_id=first['research_id'],
+        authority_ids=[], query='case', provider='courtlistener', page=2))
+    assert second['has_more'] is False
+    assert second['next_action'] == 'search_web_for_official_source'
+    assert seen == [1, 2]
+
+
 def test_read_returns_exact_passage_and_reuses_cached_body_across_pages(ops, monkeypatch):
     rid, sid = add_web_source(ops, monkeypatch)
     body = 'First page. ' * 1500 + 'Important holding.' + ' More text.' * 1500

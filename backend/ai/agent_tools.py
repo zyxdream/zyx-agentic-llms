@@ -367,7 +367,7 @@ class AuthorityTarget(Arguments):
     end: int | None = Field(gt=0, description='Optional exclusive end in original text; null with start=null covers the full target.')
 
 
-class LookupAuthorities(Arguments):
+class LookupCourtListenerCitations(Arguments):
     targets: list[AuthorityTarget] = Field(description='Selected whole files, saved draft revisions, original ranges, or explicit text/questions. [] continues the last selected scope of research_id; older records without a saved scope reuse their pinned targets. Both modes process exactly the selected files/ranges and never silently sample or substitute passages.')
     mode: Literal['overview', 'audit'] = Field(description='overview identifies distinct reference/caption variants with representative source examples. audit is required when the user requests occurrence-by-occurrence review, including repetitions and short forms, and creates review items for complete_task. Both modes process exactly the selected files/ranges; overview does not establish occurrence-by-occurrence coverage. Mode does not automatically search, read opinions or verify propositions.')
     # The controller derives this research goal from the user's request; it is
@@ -376,11 +376,16 @@ class LookupAuthorities(Arguments):
     research_id: str | None = Field(description='Prior immutable authority_research snapshot artifact ID to extend; null starts new research. Use the newest snapshot and retain conflicts/uncertainty rather than replacing them.')
 
 
+# Saved tests and callers may still reference the pre-rename schema name.
+LookupAuthorities = LookupCourtListenerCitations
+
+
 class SearchLegalSources(Arguments):
     research_id: str = Field(description='The authority_research snapshot to extend. Use the newest snapshot; its generated summary and search previews are not source text.')
     authority_ids: list[str] = Field(description='Stable authority IDs from the research record; [] searches its broader research question.')
     query: str = Field(min_length=1, description='Search for a legal authority or public legal issue; include identifying facts useful to resolve uncertainty.')
-    provider: Literal['courtlistener', 'web'] = Field(description='Use courtlistener for case-law search; web for official legislation, court, docket, agency, patent/trademark and government publications. Web results and secondary commentary are navigation leads, not authority.')
+    provider: Literal['courtlistener', 'web'] = Field(description='CourtListener first for case-law opinions and available dockets; web for official court opinions, orders, dockets, statutes, regulations, rules, agency decisions and government publications. Use web when CourtListener returns no match, is unavailable, or lacks the needed opinion. Web results and secondary commentary are navigation leads, not authority until read and classified.')
+    page: int = Field(ge=1, description='1-based CourtListener result page. Use next_page from the previous result when has_more is true. Ignored for web search.')
 
 
 class ReadAuthority(Arguments):
@@ -421,8 +426,8 @@ TOOL_TYPES = {
     'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
     'analyze_material': (AnalyzeRequest, 'Analyze or review explicit targets against supporting materials. Saves analysis separately from original evidence; read_sources reads the result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
-    'lookup_authorities': (LookupAuthorities, 'Discover authorities in explicitly selected text and look up case citations in CourtListener. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Discovery identifies sources and does not read opinions or verify support. Generated summaries and citation lists are leads. Missing database coverage is not invalidity. Does not automatically search the web or read every opinion.'),
-    'search_legal_sources': (SearchLegalSources, 'Search CourtListener or official/primary web sources for selected authorities or the research question. Adds observed sources to the selected research snapshot. The generated search summary and previews are navigation leads, not source passages or authority; read the official/primary source before relying on its legal reasoning.'),
+    'lookup_courtlistener_citations': (LookupCourtListenerCitations, 'Discover authorities in explicitly selected text and look up case citations in CourtListener only. This tool does not search the web or other legal databases. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Discovery identifies sources and does not read opinions or verify support. Generated summaries and citation lists are leads. A CourtListener miss is not invalidity. Use search_legal_sources(provider="web") for official court opinions, orders, dockets, statutes, regulations, rules or agency publications when CourtListener has no match, is unavailable, or lacks the needed opinion. Does not automatically search the web or read every opinion.'),
+    'search_legal_sources': (SearchLegalSources, 'Search CourtListener or official/primary web sources for selected authorities or the research question. Adds observed sources to the selected research snapshot. CourtListener is the first-pass case-law index, not the only legal source; after an empty, failed or unmatched CourtListener search, search official/primary web sources before treating the authority as unavailable. CourtListener results are paged: a single page is not exhaustive; use next_page when has_more is true. The generated search summary and previews are navigation leads, not source passages or authority; read the official/primary source before relying on its legal reasoning.'),
     'read_authority': (ReadAuthority, 'Read a selected authority passage; pinpoints are separate. Prefer primary/official sources. A blog, law-firm commentary page, news summary or other secondary page is not authority for a legal proposition; treat it as a lead and disclose its status. On source unavailable, inspect retryable, retry_suppressed, next_action, authority_attempts and alternative_source_ids. Do not retry a terminal 404/403/blocked/extraction failure; use a returned alternative or search for a corrected official source. A retrieval failure is not authority invalidity. Returns one passage: passage_artifact_id for material_ids, source_artifact_id for cache, research_id for continuation. read_status distinguishes passage delivery, phrase miss, end, opinion selection and unavailable text. Invalid opinion selection returns choices, not source unavailability. text_origin reports retrieved/saved_text/unavailable, not auxiliary metadata requests. Tries query then alternatives. Results identify the selected opinion\'s role and the case\'s opinion list; a phrase miss covers only the selected opinion, and a dissent or concurrence hit is not a majority holding. opinion_search.complete=false or failed/unsearched opinion IDs mean a miss is not a case-wide absence finding. search_remaining_opinions=true requires a non-null query; use false with query=null and when reading source text or a chunk. With search_remaining_opinions=true, a selected-opinion miss triggers one bounded pass over the other opinions in supplied order; failed, timed-out or unsearched opinions are disclosed and are not treated as no-match. original_query_found reports the unchanged query; matched_query identifies success. match_found=True can mean an alternative matched, not verified wording/support; null when no search occurred, including query=null. match_start/match_end locate original text, end exclusive; null without a match. continuation.next_occurrence gives the next phrase search and continuation.next_chunk the next read. reading_progress counts unique returned characters of this saved text, not understanding or legal review; overlap is informational and rereading remains allowed.'),
     'list_draft_versions': (NoArguments, 'List confirmed Output versions for this document, including explicit manual saves and final agent publications. Intermediate candidates are not rollback versions. Returns metadata and exact version_id values, without changing the working draft.'),
     'restore_draft': (RestoreDraft, 'Only for an explicit user rollback request: copy a confirmed version into a new working candidate. Never edit the old version. Publish the restored working_draft with complete_task when ready; Output remains unchanged until then. Identical content is a no-op.'),
@@ -434,7 +439,17 @@ TOOL_TYPES = {
 
 
 
-LEGAL_TOOLS = {'lookup_authorities', 'search_legal_sources', 'read_authority'}
+LEGACY_TOOL_ALIASES = {
+    'lookup_authorities': 'lookup_courtlistener_citations',
+}
+
+
+def canonical_tool_name(name):
+    """Map a saved legacy tool name to its current model-facing name."""
+    return LEGACY_TOOL_ALIASES.get(name, name)
+
+
+LEGAL_TOOLS = {'lookup_courtlistener_citations', 'search_legal_sources', 'read_authority'}
 
 def legal_enabled():
     return not has_app_context() or current_app.config.get('WORKSPACE_LEGAL_ENABLED', True)
@@ -489,6 +504,7 @@ def arguments(name, value):
 
     This prepares inputs for execution; it does not perform the requested work.
     """
+    name = canonical_tool_name(name)
     if name not in available_tools():
         raise ValueError(f'Unknown application tool: {name}')
     if name == 'search_sources' and isinstance(value, dict) and 'queries' in value:
@@ -500,8 +516,10 @@ def arguments(name, value):
                      'locations': [], 'location_use': 'none'}]}
     # Saved calls from before discovery modes remain replayable. The model-facing
     # strict schema still requires a mode on newly generated lookup calls.
-    if name == 'lookup_authorities' and isinstance(value, dict) and 'mode' not in value:
+    if name == 'lookup_courtlistener_citations' and isinstance(value, dict) and 'mode' not in value:
         value = {**value, 'mode': 'overview'}
+    if name == 'search_legal_sources' and isinstance(value, dict) and 'page' not in value:
+        value = {**value, 'page': 1}
     # Older saved reader calls supplied only one phrase.
     if name == 'read_authority' and isinstance(value, dict) and 'alternative_queries' not in value:
         value = {**value, 'alternative_queries': []}
@@ -877,12 +895,16 @@ class Operations:
         return {**value, 'artifact_id': uid, 'error': bool(result.get('error')),
                 'message': message}
 
-    def lookup_authorities(self, args):
-        """Run the legal-research engine for the controller's lookup request."""
+    def lookup_courtlistener_citations(self, args):
+        """Run the legal-research engine for the controller's CourtListener lookup request."""
         from backend.domains.legal.authority_research import lookup
         # self is this Operations instance: it supplies the selected request's
         # authorized source access and artifact-saving helpers to the engine.
         return lookup(self, args)
+
+    def lookup_authorities(self, args):
+        """Compatibility alias for saved steps created before the CourtListener-specific name."""
+        return self.lookup_courtlistener_citations(args)
 
     def search_legal_sources(self, args):
         """Extend saved authority research with a CourtListener or web search."""
@@ -1180,7 +1202,10 @@ class Operations:
     def execute(self, name, args):
         """Call the registered Python tool selected by the controller LLM.
 
-        For name="lookup_authorities", getattr(self, name) finds this object's
-        lookup_authorities method, and (args) calls it with the validated inputs.
+        Legacy saved step names are mapped to the current tool method when no
+        method exists under the saved name.
         """
-        return getattr(self, name)(args)
+        method = getattr(self, name, None)
+        if method is None:
+            method = getattr(self, canonical_tool_name(name))
+        return method(args)

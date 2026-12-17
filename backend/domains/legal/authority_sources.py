@@ -353,7 +353,7 @@ def _case_result(row):
                if row.get('filepath_json_harvard') else {})}
 
 
-def search_sources(query, provider, *, model, reasoning_effort, check_execution=None):
+def search_sources(query, provider, *, model, reasoning_effort, check_execution=None, page=1):
     """Find candidates through direct CourtListener HTTP search or existing LLM-backed web search.
 
     Return discovery metadata and summaries, distinct from source text actually read.
@@ -367,8 +367,13 @@ def search_sources(query, provider, *, model, reasoning_effort, check_execution=
     if provider == 'courtlistener':
         _check(check_execution)
         try:
-            payload, _ = _api_json('GET', 'search/', params={'q': query, 'type': 'o', 'page_size': 5},
-                                   check_execution=check_execution)
+            page_number = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page_number = 1
+        try:
+            payload, _ = _api_json('GET', 'search/', params={
+                'q': query, 'type': 'o', 'page_size': 20, 'page': page_number},
+                check_execution=check_execution)
             if not isinstance(payload, dict) or not isinstance(payload.get('results'), list):
                 raise SourceUnavailable('CourtListener returned unexpected search results.')
             results, errors = [], []
@@ -377,11 +382,16 @@ def search_sources(query, provider, *, model, reasoning_effort, check_execution=
                     results.append(_case_result(row))
                 except (ValueError, AttributeError, TypeError) as exc:
                     errors.append(str(exc))
+            has_more = bool(payload.get('next'))
             return {'results': results, 'error': '; '.join(errors) or None,
-                    'provider': provider, 'query': query, 'next_url': payload.get('next'),
-                    'retrieved_at': _now()}
+                    'provider': provider, 'query': query, 'page': page_number,
+                    'provider_count': payload.get('count'), 'has_more': has_more,
+                    'next_page': page_number + 1 if has_more else None,
+                    'next_url': payload.get('next'), 'retrieved_at': _now()}
         except (requests.RequestException, SourceUnavailable) as exc:
-            return {'results': [], 'error': str(exc), 'provider': provider, 'query': query}
+            return {'results': [], 'error': str(exc), 'provider': provider, 'query': query,
+                    'page': page_number, 'provider_count': None, 'has_more': False,
+                    'next_page': None}
     from backend.util.web_search import search
     return search(query, model=model, reasoning_effort=reasoning_effort,
         check_execution=check_execution,

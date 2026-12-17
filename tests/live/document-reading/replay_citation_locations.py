@@ -70,7 +70,7 @@ def replay(run, database):
     before = hashlib.sha256(path.read_bytes()).hexdigest()
     evidence = json.loads(path.read_text())
     selected = next((r, s) for r in evidence['runs'] for s in r['steps']
-                    if s.get('name') == 'lookup_authorities' and s.get('result', {}).get('review_items')
+                    if s.get('name') in {'lookup_authorities', 'lookup_courtlistener_citations'} and s.get('result', {}).get('review_items')
                     and s['result'].get('coverage', {}).get('failed_chunks'))
     recorded_run, step = selected
     items = [i for i in step['result']['review_items'] if i.get('location_uncertain') and i.get('context')]
