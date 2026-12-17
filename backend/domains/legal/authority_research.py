@@ -2082,6 +2082,11 @@ def read(ops, args):
         'next_chunk': ({'query': None, 'alternative_queries': [], 'start': next_start}
                        if next_start is not None else None),
     }
+    locations = _passage_locations(fetched.get('blocks') or [], lo, hi)
+    location_note = authority_sources.page_location_note(fetched, AUTHORITY_LOCATION_NOTE,
+        requested=getattr(args, 'resolve_page_metadata', False))
+    if any(location.get('extraction_method') == 'ocr' for location in locations):
+        location_note += ' OCR text is transcribed from the indicated PDF pages and can contain recognition errors.'
     passage = {'kind': SOURCE_KIND, 'role': 'passage', 'source_id': source['id'], **match_info,
         **delivery, 'text_sha256': hashlib.sha256(body.encode('utf-8')).hexdigest(),
         'research_id': parent,
@@ -2089,9 +2094,7 @@ def read(ops, args):
         **identity,
         'title': fetched.get('title') or source.get('title'), 'start': lo, 'end': hi,
         'total_characters': len(body), 'next_start': next_start, 'continuation': continuation,
-        'locations': _passage_locations(fetched.get('blocks') or [], lo, hi),
-        'location_note': authority_sources.page_location_note(fetched, AUTHORITY_LOCATION_NOTE,
-            requested=getattr(args, 'resolve_page_metadata', False)),
+        'locations': locations, 'location_note': location_note,
         **{key: copy.deepcopy(fetched[key]) for key in ('publication_source', 'pagination_resolution')
            if key in fetched},
         'opinion_id': fetched.get('opinion_id'), 'opinion_type': fetched.get('opinion_type'),
@@ -2127,6 +2130,8 @@ def read(ops, args):
         continuation=passage['continuation'],
         url=passage['url'],
         total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],
+        **{key: passage[key] for key in ('extraction_complete', 'unreadable_pages')
+           if fetched.get('content_type') == 'application/pdf'},
         opinion_id=passage['opinion_id'],
         opinion_type=passage['opinion_type'],
         **opinion_meta,
