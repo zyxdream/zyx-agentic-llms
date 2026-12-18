@@ -109,7 +109,7 @@ def test_controller_describes_scope_modes_without_automatic_verification():
     assert document_drafts.LEGAL_SOURCE_GUIDANCE not in system
     assert 'Load legal-core' in system
     assert 'Legal tools being visible does not make the task legal' in system
-    for phrase in ('Frame the issue', 'A miss is not invalidity',
+    for phrase in ('Frame the issue', 'A search miss leaves the authority unresolved',
                    'Distinguish what a document attributes', 'Disclose incomplete coverage',
                    'hallucinations', 'review-versus-revise intent'):
         assert phrase in core

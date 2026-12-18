@@ -13,6 +13,72 @@ from backend.domains.legal import authority_sources as sources
 from backend.util.workspace_service import WorkflowStopped
 
 
+def test_courtconnect_case_candidates_preserve_exact_number_and_offer_county_prefixes():
+    def search(number):
+        return sources.search_sources(number, 'courtconnect', model=None, reasoning_effort=None)
+
+    assert [value['docket_number'] for value in search('N10C-02-044')['results']] == ['N10C-02-044']
+    assert [value['docket_number'] for value in search('10C-02-044')['results']] == [
+        'N10C-02-044', 'K10C-02-044', 'S10C-02-044']
+    assert search('SN09J-08-1008')['results'][0]['url'].endswith('?case_id=SN09J-08-1008')
+    assert search('N10C-02-044&other=1')['error']
+
+
+def test_courtconnect_navigation_is_not_a_readable_docket(monkeypatch):
+    url = 'https://courtconnect.courts.delaware.gov/cc/cconnect/ck_public_qry_main.cp_main_idx'
+    monkeypatch.setattr(sources, '_download', lambda *args: (
+        url, b'<html><title>CourtConnect</title><frameset><frame src="menu"></frameset></html>',
+        'text/html'))
+    result = sources.fetch_source({'type': 'web', 'url': url})
+    assert result['status'] == 'unavailable'
+    assert result['error_code'] == 'source_navigation'
+    assert 'provider="courtconnect"' in result['error']
+
+
+def test_web_accepts_an_exact_public_url_without_a_model_search(monkeypatch):
+    monkeypatch.setattr(sources, '_public_url', lambda url: url.split('#', 1)[0])
+    from backend.util import web_search
+    monkeypatch.setattr(web_search, 'search', lambda *a, **kw: pytest.fail('No web search expected'))
+    found = sources.search_sources('https://court.example/opinion.pdf#page=2', 'web',
+                                   model=None, reasoning_effort=None)
+    assert found['results'][0]['url'] == 'https://court.example/opinion.pdf'
+    assert 'text' not in found['results'][0]
+
+
+def test_courtconnect_report_preserves_each_filing_and_validates_caption(monkeypatch):
+    url = ('https://courtconnect.courts.delaware.gov/cc/cconnect/'
+           'ck_public_qry_doct.cp_dktrpt_docket_report?case_id=N10C-02-044')
+    html = b"""
+    <html><b>Report Selection Criteria</b>
+    <table><tr><td>&nbsp;<td><b>Case ID:</b><td>&nbsp;N10C-02-044</table>
+    <b>Case Description</b>
+    <table><tr><td>&nbsp;<td><b>Case ID:</b><td>&nbsp;N10C-02-044
+    - Example v. Example
+    <tr><td>&nbsp;<td><b>Filing Date:</b><td>&nbsp;2010</table>
+    <table><tr><th>Filing Date</th><th>Description</th><th>Name</th><th>Monetary</th></tr>
+    <tr><td>26-FEB-2013<br>07:33 PM</td><td>MOTION FOR DEFAULT JUDGMENT
+    <tr><td>Entry:</td><td colspan="3">Default motion with exhibits. TRANSACTION ID: 49818444
+    <tr><td>26-FEB-2013<br>07:33 PM</td><td>LETTER
+    <tr><td>Entry:</td><td colspan="3">Courtesy cover letter. TRANSACTION ID: 49818444
+    <tr><td>27-FEB-2013<br>05:02 PM</td><td>NOTICE
+    <tr><td>Entry:</td><td colspan="3">Hearing notice. TRANSACTION ID: 49837847
+    </table></html>
+    """
+    monkeypatch.setattr(sources, '_download', lambda request, _: (request, html, 'text/html'))
+    result = sources.fetch_source({'type': 'web', 'url': url})
+    assert result['status'] == 'read'
+    body = result['text']
+    entries = [body[item['start']:item['end']] for item in result['blocks']]
+    assert len(entries) == 4 and entries[0] == 'Case ID: N10C-02-044 — Example v. Example'
+    assert 'MOTION FOR DEFAULT JUDGMENT' in entries[1] and '49818444' in entries[1]
+    assert 'LETTER' in entries[2] and '49818444' in entries[2]
+    assert '49837847' in entries[3]
+    assert result['blocks'][1]['location'] != result['blocks'][2]['location']
+    wrong_case = sources.fetch_source({'type': 'web', 'url': url.replace('N10C', 'K10C')})
+    assert wrong_case['status'] == 'unavailable'
+    assert 'requested case number' in wrong_case['error']
+
+
 class Response:
     def __init__(self, body=b'', status=200, headers=None):
         self.body = json.dumps(body).encode() if isinstance(body, (dict, list)) else body

@@ -47,7 +47,7 @@ def test_legal_skills_split_procedure_by_task():
     drafting = skills.get_skill('legal-drafting')
     assert 'legal-authority-research' in core and 'legal-citation-review' in core
     assert 'choose overview for distinct reference variants' in research
-    assert 'Missing results are not invalidity' in research
+    assert 'Choose whether further research would resolve a material question' in research
     assert 'citation_review checklist' in audit
     assert 'A search hit locates wording' in quotation
     assert 'Accept explicit matching pagination' in source

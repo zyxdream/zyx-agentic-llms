@@ -1261,6 +1261,89 @@ def test_terminal_source_failure_lists_alternatives_and_suppresses_retry(ops, mo
     assert corrected['text'] == 'Readable alternative.'
 
 
+def test_blocked_opinion_recovery_promotes_matching_sources_without_automatic_fetch(ops, monkeypatch):
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: (
+        [case_result(status=404, cluster_id=None)], None))
+    initial = research.lookup(ops, lookup_args(CITATION))
+    authority_id = initial['authorities'][0]['id']
+    blocked = 'https://publisher.example/smith.pdf'
+    official = 'https://court.example/opinions/smith.pdf'
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [{**web_result(blocked), 'title': f'Smith v. Jones, {CITATION}'}]})
+    discovered = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[], query='Smith v. Jones', provider='web'))
+    source_id = discovered['sources'][0]['id']
+    calls = []
+
+    def fetch(source, **kwargs):
+        calls.append(source['url'])
+        if source['url'] == blocked:
+            return {'status': 'unavailable', 'error': 'The source returned HTTP 403.',
+                    'http_status': 403, 'error_code': 'source_blocked'}
+        return {'status': 'read', 'text': 'The underlying opinion text.'}
+
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    failure = research.read(ops, read_args(discovered['research_id'], source_id))
+    assert failure['read_status'] == 'source_unavailable' and failure['http_status'] == 403
+    assert failure['authority_targets'][0]['authority_id'] == authority_id
+    unrelated = [web_result(f'https://court.example/other/{index}') for index in range(7)]
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {'results': [
+        *unrelated, {**web_result(official), 'title': f'Smith v. Jones, {CITATION}'}
+    ]})
+    recovered = research.search(ops, SimpleNamespace(research_id=failure['research_id'],
+        authority_ids=[authority_id], query='Smith v. Jones official court copy', provider='web'))
+    assert recovered['sources'][0]['url'] == official
+    assert calls == [blocked]
+    again = research.read(ops, read_args(recovered['research_id'], source_id))
+    assert again['retry_suppressed'] and again['alternative_sources'][0]['url'] == official
+    assert calls == [blocked]
+    result = research.read(ops, read_args(recovered['research_id'], recovered['sources'][0]['id']))
+    assert result['read_status'] == 'passage_returned'
+    assert result['text'] == 'The underlying opinion text.'
+    assert calls == [blocked, official]
+
+
+def test_grouped_web_search_keeps_blocked_opinion_attempts_separate(ops, monkeypatch):
+    second_citation = '124 U.S. 457'
+    monkeypatch.setattr(sources, 'lookup_citations', lambda *a, **kw: ([
+        case_result(status=404, cluster_id=None, citation=citation)
+        for citation in (CITATION, second_citation)
+    ], None))
+    initial = research.lookup(ops, lookup_args(f'{CITATION}; {second_citation}'))
+    authority_ids = {item['lookup_citation']: item['id'] for item in initial['authorities']}
+    first_id, second_id = authority_ids[CITATION], authority_ids[second_citation]
+    blocked_urls = [f'https://publisher.example/first/{index}' for index in range(3)]
+    second_url = 'https://court.example/second.pdf'
+    unidentified = 'https://publisher.example/unidentified'
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {'results': [
+        *({**web_result(url), 'title': CITATION} for url in blocked_urls),
+        {**web_result(second_url), 'title': second_citation},
+        web_result(unidentified),
+    ]})
+    found = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[first_id, second_id], query='Search for both opinions', provider='web'))
+    by_url = {item['url']: item for item in found['sources']}
+    assert by_url[unidentified]['authority_ids'] == []
+    assert by_url[second_url]['authority_ids'] == [second_id]
+    assert all(by_url[url]['authority_ids'] == [first_id] for url in blocked_urls)
+
+    def fetch(source, **kwargs):
+        if source['url'] == second_url:
+            return {'status': 'read', 'text': 'Second opinion text.'}
+        return {'status': 'unavailable', 'http_status': 403, 'error_code': 'source_blocked'}
+
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    research_id = found['research_id']
+    for url in blocked_urls:
+        blocked = research.read(ops, read_args(research_id, by_url[url]['id']))
+        assert [item['authority_id'] for item in blocked['authority_targets']] == [first_id]
+        assert second_url not in [item['url'] for item in blocked['alternative_sources']]
+        research_id = blocked['research_id']
+    assert blocked['authority_attempts'] == 3
+    result = research.read(ops, read_args(research_id, by_url[second_url]['id']))
+    assert result['text'] == 'Second opinion text.'
+
+
 def test_retryable_source_failure_allows_one_controller_retry(ops, monkeypatch):
     rid, _, by_url = authority_web_sources(ops, monkeypatch, ['https://official.example/a'])
     sid = by_url['https://official.example/a']

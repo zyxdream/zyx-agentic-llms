@@ -31,7 +31,8 @@ def test_banner_is_recognition_only_and_core_routes_by_task():
     for name in LEGAL_IDS[1:]:
         assert name in core
     assert 'Frame the issue' in core
-    assert 'A miss is not invalidity' in core
+    assert 'A search miss leaves the authority unresolved' in core
+    assert 'Choose the sources and further checks' in core
     assert 'opinion_id=null' not in core
     assert 'set search_remaining_opinions=true' not in core
     assert 'Account for EVERY' not in core
@@ -82,16 +83,17 @@ def test_authority_sources_distinguish_primary_from_secondary():
     assert 'Prefer primary/official sources' in read_description
     assert 'secondary page is not authority' in read_description
     provider = agent_tools.SearchLegalSources.model_fields['provider'].description
-    assert 'CourtListener first' in provider
-    assert 'official court opinions' in provider
-    assert 'secondary commentary are navigation leads' in provider
+    assert 'CourtListener for case-law search' in provider
+    assert 'courtconnect for Delaware public docket reports' in provider
+    assert 'web for public sources' in provider
+    assert 'Search results are leads until read and classified' in provider
     research = skills.get_skill('legal-authority-research').controller
     assert 'Prefer primary/official sources' in research
     assert 'secondary commentary is a lead' in research
-    assert 'search_legal_sources(provider="web")' in research
-    assert 'not the only legal authority source' in research
+    assert 'CourtListener is one case-law index' in research
+    assert 'Choose whether further research' in research
     audit = skills.get_skill('legal-citation-review').controller
-    assert 'CourtListener miss is not a finding' in audit
+    assert 'CourtListener miss leaves the citation unresolved' in audit
     assert 'search_legal_sources' in skills.get_skill('legal-citation-review').tools
 
 
