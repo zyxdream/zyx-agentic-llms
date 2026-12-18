@@ -3,6 +3,7 @@ import hashlib
 from io import BytesIO
 import json
 import socket
+import ssl
 from types import SimpleNamespace
 
 from flask import Flask
@@ -150,7 +151,10 @@ def public_web(monkeypatch):
         def urlopen(self, method, path, **kwargs):
             requests_seen.append((method, path, kwargs))
             assert responses, 'Unexpected public source request'
-            return responses.pop(0)
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
 
         def close(self):
             self.closed = True
@@ -418,10 +422,65 @@ def test_web_reader_pins_validated_address_and_preserves_exact_html_evidence(pub
     assert result['links'] == [{'url': 'https://official.example/chapter', 'title': 'Chapter'}]
     assert result['blocks'][0]['end'] == len(result['text'])
     assert pools[0].host == '8.8.8.8'
+    context = pools[0].options['ssl_context']
+    assert isinstance(context, sources.truststore.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert pools[0].options['cert_reqs'] == 'CERT_REQUIRED'
+    assert 'ca_certs' not in pools[0].options
     assert pools[0].options['server_hostname'] == pools[0].options['assert_hostname'] == 'official.example'
     assert seen[0][2]['headers']['Host'] == 'official.example'
     assert seen[0][2]['redirect'] is False
     assert response.closed and pools[0].closed
+
+
+@pytest.mark.parametrize('reason', [
+    'certificate verify failed: unable to get local issuer certificate',
+    'certificate verify failed: hostname mismatch',
+])
+@pytest.mark.parametrize('wrapped', [False, True], ids=['direct', 'urllib3-wrapped'])
+def test_tls_failures_return_specific_diagnostics_without_source_text(public_web, wrapped, reason):
+    failure = ssl.SSLCertVerificationError(reason)
+    if wrapped:
+        failure = sources.urllib3.exceptions.SSLError(failure)
+    public_web[0].append(failure)
+    url = 'https://official.example/section'
+
+    result = sources.fetch_source({'type': 'web', 'url': url})
+
+    assert result['status'] == 'unavailable'
+    assert result['error_code'] == 'source_tls_error'
+    assert result['requested_url'] == result['url'] == url
+    assert reason in result['error']
+    assert result['text'] == '' and result['blocks'] == []
+    assert result['http_status'] is None
+    assert len(public_web[2]) == 1 and public_web[1][0].closed
+
+
+def test_tls_failure_after_redirect_identifies_failing_url(public_web):
+    original = 'https://official.example/old'
+    target = 'https://other-official.example/section'
+    redirect = Response(status=302, headers={'Location': target})
+    public_web[0].extend([redirect, sources.urllib3.exceptions.SSLError('TLS handshake failed')])
+
+    result = sources.fetch_source({'type': 'web', 'url': original})
+
+    assert result['error_code'] == 'source_tls_error'
+    assert result['requested_url'] == original and result['url'] == target
+    assert 'TLS handshake failed' in result['error']
+    assert redirect.closed and all(pool.closed for pool in public_web[1])
+
+
+def test_tls_diagnostic_is_bounded_and_preserves_exception_cause(public_web):
+    failure = ssl.SSLError('handshake failed\n' + 'detail ' * 100)
+    public_web[0].append(failure)
+
+    with pytest.raises(sources.SourceUnavailable) as caught:
+        sources._download('https://official.example/section', None)
+
+    assert caught.value.__cause__ is failure
+    assert caught.value.error_code == 'source_tls_error'
+    assert '\n' not in str(caught.value) and len(str(caught.value)) < 500
+    assert public_web[1][0].closed
 
 
 def test_every_redirect_is_validated_before_connection(public_web):

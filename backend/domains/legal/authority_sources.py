@@ -15,12 +15,13 @@ import json
 import os
 import re
 import socket
+import ssl
 import time
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
-import certifi
 import requests
+import truststore
 import urllib3
 
 from backend.domains.legal import courtconnect
@@ -470,7 +471,8 @@ def _download(url, check_execution):
         # during the connection. TLS still verifies the original hostname.
         if parsed.scheme == 'https':
             pool = urllib3.HTTPSConnectionPool(address, port, timeout=timeout,
-                cert_reqs='CERT_REQUIRED', ca_certs=certifi.where(),
+                cert_reqs='CERT_REQUIRED',
+                ssl_context=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
                 assert_hostname=hostname, server_hostname=hostname)
         else:
             pool = urllib3.HTTPConnectionPool(address, port, timeout=timeout)
@@ -491,6 +493,11 @@ def _download(url, check_execution):
                                         if response.status == 429 else None)
             body = _body(response, check_execution, deadline=deadline)
             return current, body, response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+        except (urllib3.exceptions.SSLError, ssl.SSLError) as exc:
+            reason = ' '.join(str(exc).split())[:400]
+            raise SourceUnavailable(
+                f'The source HTTPS/TLS connection failed ({type(exc).__name__}): {reason}',
+                url=current, error_code='source_tls_error') from exc
         except (urllib3.exceptions.HTTPError, OSError) as exc:
             raise SourceUnavailable(f'The source could not be retrieved ({type(exc).__name__}).') from exc
         finally:

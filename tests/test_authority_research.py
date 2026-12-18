@@ -1235,7 +1235,13 @@ def test_tracking_parameter_variants_share_source_identity(ops, monkeypatch):
     assert by_url['https://official.example/rule']
 
 
-def test_terminal_source_failure_lists_alternatives_and_suppresses_retry(ops, monkeypatch):
+@pytest.mark.parametrize('failure', [
+    {'status': 'unavailable', 'error': 'The source returned HTTP 404.',
+     'http_status': 404, 'error_code': 'source_unavailable'},
+    {'status': 'unavailable', 'error': 'The source HTTPS/TLS connection failed: certificate verify failed.',
+     'error_code': 'source_tls_error'},
+], ids=['not-found', 'tls'])
+def test_terminal_source_failure_lists_alternatives_and_suppresses_retry(ops, monkeypatch, failure):
     rid, _, by_url = authority_web_sources(ops, monkeypatch, [
         'https://official.example/a', 'https://official.example/b'])
     failed_id = by_url['https://official.example/a']
@@ -1245,13 +1251,19 @@ def test_terminal_source_failure_lists_alternatives_and_suppresses_retry(ops, mo
     def fetch(source, **kwargs):
         calls.append(source['id'])
         if source['id'] == failed_id:
-            return {'status': 'unavailable', 'error': 'The source returned HTTP 404.',
-                    'http_status': 404, 'error_code': 'source_unavailable'}
+            return failure
         return {'status': 'read', 'text': 'Readable alternative.'}
 
     monkeypatch.setattr(sources, 'fetch_source', fetch)
     first = research.read(ops, read_args(rid, failed_id))
     assert first['attempts'] == 1 and first['retryable'] is False
+    assert first['remaining_attempts'] == 0
+    assert not first.get('passage_artifact_id')
+    saved = next(item for item in record(first['research_id'])['sources'] if item['id'] == failed_id)
+    assert saved['read_errors'][-1]['error_code'] == failure['error_code']
+    assert saved['read_errors'][-1]['error'] == failure['error']
+    assert not saved.get('reads')
+    assert not next(item for item in record(rid)['sources'] if item['id'] == failed_id).get('read_errors')
     assert alternative_id in first['alternative_source_ids']
     assert first['next_action'] == 'choose_another_source'
     second = research.read(ops, read_args(first['research_id'], failed_id))
@@ -1259,6 +1271,40 @@ def test_terminal_source_failure_lists_alternatives_and_suppresses_retry(ops, mo
     assert calls == [failed_id]
     corrected = research.read(ops, read_args(first['research_id'], alternative_id))
     assert corrected['text'] == 'Readable alternative.'
+
+
+def test_tls_failure_without_alternative_preserves_gap_and_another_host_remains_readable(ops, monkeypatch):
+    failed_url = 'https://official.example/section'
+    other_url = 'https://other-official.example/section'
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [web_result(failed_url)], 'error': None})
+    found = research.search(ops, SimpleNamespace(research_id=None, authority_ids=[],
+        query='Find an official rule', provider='web'))
+    sid = found['sources'][0]['id']
+    calls = []
+
+    def fetch(source, **kwargs):
+        calls.append(source['url'])
+        if source['url'] == failed_url:
+            return {'status': 'unavailable', 'error': 'The source HTTPS/TLS connection failed.',
+                    'url': failed_url, 'requested_url': failed_url, 'error_code': 'source_tls_error'}
+        return {'status': 'read', 'text': 'Original rule from another official source.'}
+
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    failed = research.read(ops, read_args(found['research_id'], sid))
+    assert failed['retryable'] is False and failed['alternative_source_ids'] == []
+    assert failed['next_action'] == 'search_for_official_source'
+    assert 'disclose the source-access limitation' in failed['message']
+    assert failed['read_status'] == 'source_unavailable'
+    assert failed['reading_progress']['status'] == 'unknown'
+
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [web_result(other_url)], 'error': None})
+    alternate = research.search(ops, SimpleNamespace(research_id=failed['research_id'], authority_ids=[],
+        query='Find another official copy', provider='web'))
+    result = research.read(ops, read_args(alternate['research_id'], alternate['sources'][0]['id']))
+    assert result['text'] == 'Original rule from another official source.'
+    assert calls == [failed_url, other_url]
 
 
 def test_blocked_opinion_recovery_promotes_matching_sources_without_automatic_fetch(ops, monkeypatch):
@@ -1344,16 +1390,21 @@ def test_grouped_web_search_keeps_blocked_opinion_attempts_separate(ops, monkeyp
     assert result['text'] == 'Second opinion text.'
 
 
-def test_retryable_source_failure_allows_one_controller_retry(ops, monkeypatch):
+@pytest.mark.parametrize('failure', [
+    {'status': 'unavailable', 'error': 'The source returned HTTP 429.',
+     'http_status': 429, 'error_code': 'source_unavailable', 'retry_after': '7'},
+    {'status': 'unavailable', 'error': 'Source retrieval exceeded its time limit.',
+     'error_code': 'source_unavailable'},
+], ids=['rate-limit', 'timeout'])
+def test_retryable_source_failure_allows_one_controller_retry(ops, monkeypatch, failure):
     rid, _, by_url = authority_web_sources(ops, monkeypatch, ['https://official.example/a'])
     sid = by_url['https://official.example/a']
     calls = []
-    failure = {'status': 'unavailable', 'error': 'The source returned HTTP 429.',
-               'http_status': 429, 'error_code': 'source_unavailable', 'retry_after': '7'}
     monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: calls.append(1) or failure)
     first = research.read(ops, read_args(rid, sid))
     assert first['retryable'] is True and first['remaining_attempts'] == 1
-    assert first['retry_after'] == '7' and first['next_action'] == 'retry_same_source'
+    assert first['retry_after'] == failure.get('retry_after')
+    assert first['next_action'] == 'retry_same_source'
     second = research.read(ops, read_args(first['research_id'], sid))
     assert second['attempts'] == 2 and second['retryable'] is False
     third = research.read(ops, read_args(second['research_id'], sid))
@@ -1387,6 +1438,9 @@ def test_authority_source_attempt_cap_blocks_fourth_source(ops, monkeypatch):
 
 
 @pytest.mark.parametrize('failure,expected,forbidden', [
+    ({'status': 'unavailable', 'error': 'The source HTTPS/TLS connection failed: certificate verify failed.',
+      'error_code': 'source_tls_error'},
+     'HTTPS/TLS connection failed', 'timed out'),
     ({'status': 'unavailable', 'error': 'The source returned HTTP 404.',
       'http_status': 404, 'error_code': 'source_unavailable'},
      'not found (HTTP 404)', 'access-challenge'),

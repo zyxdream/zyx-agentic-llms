@@ -109,7 +109,7 @@ def _failure_kind(value):
     code = value.get('error_code')
     status = value.get('http_status')
     error = str(value.get('error') or '').casefold()
-    if code in {'source_blocked', 'authority_attempt_cap'} or status in {401, 403, 404}:
+    if code in {'source_blocked', 'source_tls_error', 'authority_attempt_cap'} or status in {401, 403, 404}:
         return 'terminal'
     if status == 429 or any(phrase in error for phrase in (
             'timed out', 'time limit', 'could not be retrieved', 'connection')):
@@ -1710,6 +1710,9 @@ def _unavailable_message(fetched):
     if code == 'authority_attempt_cap':
         detail = ('Three distinct sources have been attempted for this authority. Search for a new '
                   'source in a new run or disclose the unresolved gap.')
+    elif code == 'source_tls_error':
+        detail = ('The source HTTPS/TLS connection failed. Do not retry the unchanged source; '
+                  'use an available alternative source or disclose the source-access limitation.')
     elif code == 'source_blocked' or status in {401, 403}:
         detail = ('Source access was denied or challenged; do not keep searching phrases in an '
                   'access-challenge page.')
