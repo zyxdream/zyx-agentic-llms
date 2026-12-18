@@ -5,6 +5,7 @@ import {renderDocumentMarkdown} from './documentMarkdown';
 import {promptAttachments} from './promptAttachments';
 import GeneratedFiles from './GeneratedFiles';
 import ComparisonView from './ComparisonView';
+import CitationAudit from './CitationAudit';
 import {draftMarkdown, isExternalComparison, modelLabel} from './comparisonOutput';
 
 function Elapsed({startedAt, fallback}) {
@@ -60,7 +61,7 @@ export default function ConversationView({content, run, comparisons = {}, active
       return <article className="conversation-turn" key={turn.id}>
       <div className="user-bubble"><h3 className="sr-only">You</h3><p className="user-message">{turn.query}</p>{promptAttachments(turn.metadata).length > 0 && <div className="message-attachments" aria-label="Message attachments">{promptAttachments(turn.metadata).map((file, index) => <button key={`${file.id}:${index}`} title={file.name} disabled={!file.id} onClick={() => onOpenAttachment(file.id)}>{file.name}</button>)}</div>}</div>
       {awaitingPublication && <>
-        {savedResponse && <div className="assistant-message"><h3>Workspace result</h3><div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(savedResponse)}}/></div>}
+        {savedResponse && <div className="assistant-message"><h3>Workspace result</h3><div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(savedResponse)}}/><CitationAudit review={workspace?.value?.citation_review || turn.metadata?.citation_review}/></div>}
         {comparison?.comparison ? renderComparison(comparison, comparisonId, comparisonId !== run?.run_id, workspace?.run_id) : loadingComparison}
       </>}
       {comparisonId && !awaitingPublication && <details className="comparison-history"><summary>{productComparison ? 'Comparing products' : 'Comparing models'}{chosen ? ` · Final Output: ${modelLabel(models, chosen.model)}` : ''}</summary>
@@ -69,6 +70,7 @@ export default function ConversationView({content, run, comparisons = {}, active
           : loadingComparison}
       </details>}
       {!awaitingPublication && <div className="assistant-message"><h3>{comparisonId ? 'Final response' : 'Workspace'}</h3><div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(turn.response || turn.status || 'Working…')}}/>
+        <CitationAudit review={turn.metadata?.citation_review}/>
         {chosenMarkdown && <section className="comparison-final-output" aria-label="Final Output preview"><h4>Final Output{turn.metadata?.draft_version ? ` · v${turn.metadata.draft_version}` : ''}</h4><div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(chosenMarkdown)}}/></section>}
         {turn.metadata?.candidate_id && <button className="subtle-button turn-output" onClick={() => onOpenTurnOutput(turn)}>{comparisonId ? 'Open Output' : 'Output at this prompt'}{turn.metadata.draft_version ? ` · v${turn.metadata.draft_version}` : ''}</button>}
         <GeneratedFiles runId={turn.metadata?.output_run_id || turn.run_id} files={turn.metadata?.output_files} scope={`${content.id}:${turn.id}`}/>

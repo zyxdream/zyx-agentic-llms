@@ -213,6 +213,9 @@ summary { cursor:pointer; font-size:13px; color:var(--muted); padding:7px 0; }
 .comparison-result { margin-top:8px; }
 .comparison-result summary { cursor:pointer; font-size:12px; }
 .comparison-result .markdown-body { margin-top:8px; max-height:320px; overflow:auto; font-size:13px; }
+.citation-audit { margin:8px 0; font-size:13px; }
+.citation-audit summary { cursor:pointer; }
+.citation-audit-table { max-height:320px; overflow:auto; }
 .comparison-judges { margin-top:14px; }
 .comparison-judges > h4 { margin:0 0 8px; font-size:12px; }
 .comparison-judge { border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:8px; background:var(--surface); }

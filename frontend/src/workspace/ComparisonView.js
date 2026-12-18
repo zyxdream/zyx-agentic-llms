@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import AgentProgress from './AgentProgress';
 import GeneratedFiles from './GeneratedFiles';
 import RequestUserInputPanel from './RequestUserInputPanel';
+import CitationAudit from './CitationAudit';
 import {renderDocumentMarkdown} from './documentMarkdown';
 import {comparisonGeneratedFiles, isExternalComparison, modelLabel} from './comparisonOutput';
 
@@ -155,6 +156,7 @@ export default function ComparisonView({
         <summary>{modelLabel(models, generator.model)} result</summary>
         <div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(generator.value.response || '')}}/>
       </details>}
+      {generator.run_id !== inlineResultId && <CitationAudit review={generator.value?.citation_review}/>}
       {generator.status === 'completed' && generator.value && <button type="button" className="subtle-button comparison-open-output" onClick={() => onOpenOutput?.(generator)}>{modelLabel(models, generator.model)} Output</button>}
       {generator.status === 'completed' && generatedFiles.length > 0 && <div className="comparison-card-files"><GeneratedFiles runId={generator.run_id} files={generatedFiles} scope={`${run.run_id}:${generator.run_id}:card`}/></div>}
       <AgentProgress workflowId={generator.run_id}/>

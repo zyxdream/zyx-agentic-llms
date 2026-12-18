@@ -667,6 +667,8 @@ def publish(row, args, step):
     try:
         from backend.domains.legal import citation_review
         review = citation_review.preflight(row, args.citation_review_results)
+        if review['review_scope_ids']:
+            review = {**review, 'presentation': 'details'}
         from backend.util.output_files import preflight_output_files
         verification = preflight_output_files(row, args.output_file_ids)
         from backend.workspace import comparisons
@@ -718,8 +720,6 @@ def _publish(row, args, step, verification, review):
     response, _, _ = workspace_state.finalize_llm_response_for_display(args.response, state, None, verify_citations=False)
     if not response.strip():
         raise ValueError('The final response could not be prepared for display.')
-    from backend.domains.legal import citation_review
-    response += citation_review.render(review)
     from backend.util import document_reading
     response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     service.lock_publication_chat(row.chat_thread_id)
