@@ -130,6 +130,20 @@ def _save(row, step, item):
     return saved
 
 
+def _revision_artifact_id(row, item, *, current_step_id):
+    """Locate the immutable revision without adding display metadata to its state."""
+    db.session.flush()
+    available = or_(AgentStep.state == 'ready', AgentStep.id == current_step_id)
+    artifacts = (AgentArtifact.query.join(AgentStep, AgentStep.id == AgentArtifact.step_id)
+                 .filter(AgentArtifact.run_id == row.id, AgentArtifact.kind == KIND, available)
+                 .order_by(AgentStep.sequence.desc()))
+    for artifact in artifacts:
+        value = json.loads(artifact.content_json)
+        if value['question_id'] == item['question_id'] and value['revision'] == item['revision']:
+            return artifact.id
+    raise ValueError('The saved research-question revision is unavailable.')
+
+
 def _get_artifact(row, identifier, *, current_step_id=None, allow_earlier=False):
     artifact = db.session.get(AgentArtifact, identifier) if identifier else None
     if artifact is None:
@@ -522,7 +536,8 @@ def save(ops, args):
             item = _attach(ops.row, ops.step, item, lead, conflict=args.replacement_reason)
         else:
             item = _resolve(ops, item, args)
-    return {'kind': KIND, 'question_id': item['question_id'], 'question': item,
+    return {'kind': KIND, 'artifact_id': _revision_artifact_id(ops.row, item, current_step_id=ops.step.id),
+            'question_id': item['question_id'], 'question': item,
             'message': 'Research follow-up saved for this run.'}
 
 

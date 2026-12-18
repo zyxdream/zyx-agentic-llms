@@ -310,6 +310,18 @@ class CitationReviewResult(Arguments):
 
 
 
+class ResearchApplication(Arguments):
+    question_id: str = Field(min_length=1, description='Exact current research question_id from the research follow-up record.')
+    question_revision: int = Field(ge=1, description='Exact current revision of this question outcome.')
+    target: Literal['response', 'draft'] = Field(description='Answered findings may occur in the response or selected draft; unresolved limitations must occur in the response.')
+    excerpt: str = Field(min_length=1, pattern=r'\S', description='A verbatim sentence or paragraph showing the finding or qualification in the final response or selected current draft. Related questions may share an excerpt.')
+
+
+class RepeatOutputInstruction(Arguments):
+    reference: str = Field(min_length=1, description='assignment, or the exact saved user-clarification step ID containing the instruction to repeat the full content in both chat and Output.')
+    quote: str = Field(min_length=1, pattern=r'\S', description='Exact user wording explicitly asking for the complete content in both the response and Output. Do not use an instruction prohibiting repetition.')
+
+
 class Complete(Arguments):
     citation_review_results: list[CitationReviewResult] = Field(description=(
         'One outcome for EVERY review_item in the current request audit scopes; [] when no audit was declared. '
@@ -336,6 +348,13 @@ class Complete(Arguments):
         'For a review that says to withhold the draft, supply its ID with candidate_id=null and explain the evidence gap. '
         'Use null when no saved-draft review applies.'))
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
+    research_application: list[ResearchApplication] = Field(description=(
+        'One entry for EVERY current answered or unresolved research question, using its exact ID and revision. '
+        'Use [] when none exists. Show its treatment in response or the actual selected draft. '
+        'Unresolved limitations must be stated once in response. Do not copy all research notes into chat.'))
+    repeat_output_instruction: RepeatOutputInstruction | None = Field(description=(
+        'Null normally. Supply only an actual user instruction requiring the full content in both chat and Output; '
+        'otherwise do not repeat a large saved table in the response.'))
 
 
 class SearchChatHistory(Arguments):
@@ -500,6 +519,8 @@ def definitions(row=None, *, legal=None):
     """
     legal = legal_enabled() if legal is None else legal
     follow_up = json.loads(getattr(row, 'data_json', None) or '{}').get('_research_follow_up')
+    from backend.util import completion_presentation
+    concise_handoff = completion_presentation.enabled(row)
     planning = gap_plan.enabled(row) and gap_plan.row_data(row).get('_gap_plan', {}).get('scope') == 'substantive'
     tools = []
     for name, (schema, description) in available_tools(legal=legal).items():
@@ -517,6 +538,25 @@ def definitions(row=None, *, legal=None):
             description += (' Workspace may open a follow-up from a saved result that identifies a later '
                             'filing on the same docket as an original stay ruling.')
         parameters = schema.model_json_schema()
+        if name == 'complete_task':
+            if concise_handoff:
+                description += (' With a saved Output, give a brief result, important findings or changes, '
+                                'material limitations and next action. Keep the full analysis and audit table in Output. '
+                                'Supply research_application links instead of repeating research notes.')
+                parameters['properties']['citation_review_results']['description'] = (
+                    parameters['properties']['citation_review_results']['description'].replace(
+                        'The application adds a coverage table to your final response; do not duplicate it.',
+                        'The application exposes the citation audit separately in saved details; do not repeat its table.'))
+                parameters['properties']['response']['description'] += (
+                    ' When publishing a saved Output, use a brief handoff, normally under 200 words, naming the '
+                    'result, key changes, material unresolved gaps and next action. Keep the full requested work '
+                    'in Output. Answer-only requests still receive their complete answer in response.')
+            else:
+                for field in ('research_application', 'repeat_output_instruction'):
+                    parameters['properties'].pop(field)
+                    parameters['required'].remove(field)
+                for definition in ('ResearchApplication', 'RepeatOutputInstruction'):
+                    parameters.get('$defs', {}).pop(definition, None)
         if not follow_up and name in {'search_legal_sources', 'search_sources', 'web_search'}:
             request = parameters['$defs']['SearchRequest'] if name == 'search_sources' else parameters
             request['properties'].pop('follow_up_id')
@@ -596,6 +636,8 @@ def arguments(name, value):
         value = {**value, 'citation_review_results': []}
     if name == 'complete_task' and isinstance(value, dict) and 'draft_review_id' not in value:
         value = {**value, 'draft_review_id': None}
+    if name == 'complete_task' and isinstance(value, dict):
+        value = {'research_application': [], 'repeat_output_instruction': None, **value}
     # Saved calls predate per-operation domain and material purposes.
     if name in {'analyze_material', 'create_draft', 'revise_draft'}:
         if isinstance(value, dict) and 'domain' not in value:
@@ -1188,11 +1230,13 @@ class Operations:
             instructions = args.instructions
             if reading_context is not None:
                 instructions += '\nReading notes and scope (generated working records, not independent evidence):\n' + service.encode(reading_context)
+            from backend.util import completion_presentation
             written = document_drafts.write_document(assignment=self.data['query'], instructions=instructions,
                 conversation=self.context['conversation'], materials=materials, target=target,
                 answers=clarifications(self.row, self.step.sequence), model=writer['model'],
                 reasoning_effort=writer['effort'], domain=args.domain,
-                skill_fragments=skill_section_text(selected_skills, 'drafting'))
+                skill_fragments=skill_section_text(selected_skills, 'drafting'),
+                **({'presentation_version': 1} if completion_presentation.enabled(self.row) else {}))
         except ContextBudgetExceeded as exc:
             raise self.budget_error(exc, materials, resolution, 'drafting') from exc
         settings = copy.deepcopy((target or {}).get('export_settings') or {})

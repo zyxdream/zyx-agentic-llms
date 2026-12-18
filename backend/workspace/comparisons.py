@@ -196,6 +196,14 @@ def _adopt_generator(row, generator_id, user_id=None, *, automatic=False, allow_
         meta['citation_review'] = review
     if saved_draft_review:
         meta['draft_review'] = saved_draft_review
+    from backend.util import completion_presentation
+    if completion_presentation.enabled(generator):
+        try:
+            completion_presentation.validate_saved(generator, result.get('research_application'), response,
+                                                   candidate_id, draft)
+        except completion_presentation.CompletionPresentationError as exc:
+            conflict(str(exc), code=exc.details['code'])
+        meta['research_application'] = result['research_application']
     if automatic:
         meta['auto_adopted'] = True
     draft_version = document.draft_version
@@ -645,14 +653,22 @@ def complete_generator(row, args, step, verification, review):
         args.response, {**copy.deepcopy(context['state']), 'draft': draft}, None, verify_citations=False)
     if not response.strip():
         raise ValueError('The generator returned an empty response.')
-    response += research_follow_up.completion_text(row)
-    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     lock_comparison(row)
     WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
     row = service.validate_execution(lock=True)
     candidate_id = working_draft.publication_target(row, candidate_id)
     saved_draft_review = preflight_saved_draft(row, args, step, candidate_id)
     withheld = bool(saved_draft_review and saved_draft_review.get('withheld'))
+    from backend.util import completion_presentation
+    research_application = None
+    if completion_presentation.enabled(row):
+        research_application = completion_presentation.prepare(
+            row, args, response, candidate_id, draft if candidate_id else None, withheld=withheld)
+    else:
+        response += research_follow_up.completion_text(row)
+    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
+    if research_application is not None:
+        research_application['published_response_digest'] = service.fingerprint(response)
     files = output_files.resolve_output_files(row, args.output_file_ids, verification=verification)
     completion = {}
     if details(row).get('judge_input_version') == 3:
@@ -669,6 +685,8 @@ def complete_generator(row, args, step, verification, review):
               'citation_review': review, 'comparison_id': comparison.id, **completion}
     if saved_draft_review:
         result['draft_review'] = saved_draft_review
+    if research_application is not None:
+        result['research_application'] = research_application
     if withheld:
         result.update(error_code='draft_withheld',
                       error_message=saved_draft_review.get('summary') or 'Draft withheld because required evidence is missing.')
@@ -683,6 +701,8 @@ def complete_generator(row, args, step, verification, review):
              'output_files': files, 'file_verification': verification}
     if saved_draft_review:
         saved['draft_review'] = saved_draft_review
+    if research_application is not None:
+        saved['research_application'] = research_application
     step.result_json = service.encode(saved)
     step.summary_json = service.encode({'message': row.error_message or 'Generator result saved; Output unchanged.'})
     skill_state.clear(row)

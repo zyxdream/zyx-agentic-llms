@@ -38,6 +38,16 @@ signed-in Workspace account, the real local services and paid provider calls.
 
 ## Suites
 
+### Concise handoff presentation and writing
+
+Pack: [concise-handoff/](concise-handoff/README.md).
+Two completed-work filing and UMI finalization checks, one normal filing writer
+replay, and one fresh supplied-record audit exercise presentation version 1.
+Historical final replies and evaluator checks are excluded from model inputs.
+The isolated replays perform no new legal research; the fresh audit runs only
+Workspace through the normal signed-in application. These checks measure writing
+and delivery, not independent legal discovery or a product comparison.
+
 ### 1. Legal workflows v3
 
 Pack: `tests/live/model-benchmark/`

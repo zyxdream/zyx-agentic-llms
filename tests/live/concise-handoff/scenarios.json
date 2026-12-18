@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "suite": "concise-handoff",
+  "input_root": "tests/live/concise-handoff/inputs",
+  "projects": [
+    {
+      "id": "pilot",
+      "title": "Aster pilot announcement review",
+      "documents": [
+        "launch-status.csv",
+        "observation-notes.txt",
+        "proposed-announcement.txt"
+      ],
+      "turns": [
+        {
+          "id": "A1",
+          "conversation": "initial",
+          "prompt_file": "prompts/A1.txt",
+          "prompt_sha256": "901ff62fd02ccafca3ae0a117b799c08174fb7b80373bc0149bdc16d78e7ec7b"
+        }
+      ]
+    }
+  ],
+  "execution": {
+    "workspace_only": true,
+    "comparisons": false,
+    "expected_findings_in_prompts": false,
+    "fresh_project_per_case": true
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "path": "launch-status.csv",
+      "sha256": "8ca864ec87c1b3357321502792a1df37b7074fffefea60d6e0f47ca2f4555d29",
+      "bytes": 1032
+    },
+    {
+      "path": "observation-notes.txt",
+      "sha256": "a6d32c5dea90f26068b4df632df09f4fb7721d560aa79e7d2c98786c1f81e976",
+      "bytes": 772
+    },
+    {
+      "path": "proposed-announcement.txt",
+      "sha256": "1878c25697453bb0e36444f85ce37aa42a31e6049ed85a62846c700077ccddb4",
+      "bytes": 702
+    }
+  ],
+  "upload_allowlist": [
+    "launch-status.csv",
+    "observation-notes.txt",
+    "proposed-announcement.txt"
+  ]
+}

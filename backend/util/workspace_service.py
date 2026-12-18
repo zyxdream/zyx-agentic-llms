@@ -180,6 +180,8 @@ def submit(user_id, data, *, commit=True):
     prior_run = db.session.get(Workflow, prior_turn.run_id) if prior_turn and prior_turn.run_id else None
     prior_assignment = json.loads(prior_run.data_json) if prior_run else None
     data.update(gap_plan.admission(data, prior=prior_assignment))
+    if current_app.config.get('WORKSPACE_HANDOFF_PRESENTATION'):
+        data['_handoff_presentation'] = {'version': 1}
     if current_app.config.get('WORKSPACE_SAVED_DRAFT_REVIEW'):
         data['_saved_draft_review'] = True
     if current_app.config.get('WORKSPACE_RESEARCH_FOLLOW_UP'):
@@ -309,7 +311,7 @@ def owned(workflow_id, user_id):
     owned_scope(user_id, 'chat', row.chat_thread_id)
     return row
 
-def stage_publication(row, response, draft, *, output_files=None, draft_review=None):
+def stage_publication(row, response, draft, *, output_files=None, draft_review=None, research_application=None):
     """Stage workflow completion with its draft and conversation writes.
 
     The publication caller owns the single commit; helpers must not publish a
@@ -322,6 +324,8 @@ def stage_publication(row, response, draft, *, output_files=None, draft_review=N
               'chat_thread_id': chat.public_id, 'draft_document_id': document.public_id}
     if draft_review:
         result['draft_review'] = draft_review
+    if research_application is not None:
+        result['research_application'] = research_application
     row.result_json = encode(result)
     (row.status, row.phase, row.active_chat_thread_id) = ('completed', 'finalize', None)
     row.lease_token = row.lease_until = None
@@ -346,7 +350,8 @@ def complete_published_answer(row):
         candidate = db.session.get(AgentArtifact, metadata.get('candidate_id')) if metadata.get('candidate_id') else None
         draft = json.loads(candidate.content_json)['draft'] if candidate and candidate.kind == 'draft' else workspace_store.load(row.chat_thread_id)['draft']
     stage_publication(row, turn.assistant_text, draft, output_files=metadata.get('output_files', []),
-                      draft_review=metadata.get('draft_review'))
+                      draft_review=metadata.get('draft_review'),
+                      research_application=metadata.get('research_application'))
     db.session.commit()
     return True
 

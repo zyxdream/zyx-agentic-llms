@@ -7,7 +7,33 @@ import { isMarkdownDraft } from './documentMarkdown';
 import { downloadDocumentRevision } from './documentDownload';
 import { getDraftDownloadErrorMessage } from './downloadError';
 import { downloadGeneratedFile } from './generatedFileDownload';
-import AuthorityResearchResult, { AuthoritySourceResult } from './AuthorityResearchResult';
+import AuthorityResearchResult, { AuthoritySourceResult, authorityLink } from './AuthorityResearchResult';
+
+function ResearchFollowUpResult({content, onRead}) {
+  const finding = content || {};
+  const evidence = finding.evidence;
+  const statuses = {open: 'Open', answered: 'Answered', unresolved: 'Unresolved',
+    not_needed: 'No longer needed', superseded: 'Superseded'};
+  const sources = evidence ? [evidence] : finding.source_references || [];
+  return <section aria-label="Saved research finding">
+    <h4>Research question</h4>
+    <p>{finding.question}</p>
+    <p>Status: {statuses[finding.status] || 'Recorded'}</p>
+    {finding.consequence && <p><strong>Why it matters: </strong>{finding.consequence}</p>}
+    <h5>Recorded finding</h5>
+    <p>{finding.finding || 'No finding has been recorded yet.'}</p>
+    {sources.map((source, index) => {
+      const href = authorityLink(source.url);
+      const title = source.title || 'Saved original passage';
+      return <div key={index}>
+        <p>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{title}</a> : title}
+          {source.location ? ` — ${source.location}` : ''}</p>
+        {source.quote && <blockquote style={{whiteSpace: 'pre-wrap'}}>{source.quote}</blockquote>}
+        {source.artifact_id && <button type="button" onClick={() => onRead(source.artifact_id)}>Read supporting passage</button>}
+      </div>;
+    })}
+  </section>;
+}
 
 export default function AgentProgress({ workflowId, draftId, value }) {
   const [saved, setSaved] = useState(null);
@@ -117,6 +143,8 @@ export default function AgentProgress({ workflowId, draftId, value }) {
             ? <AuthorityResearchResult content={artifact.content} onRead={read} />
             : artifact.kind === 'authority_source'
               ? <AuthoritySourceResult content={artifact.content} onRead={read} />
+              : artifact.kind === 'research_follow_up'
+                ? <ResearchFollowUpResult content={artifact.content} onRead={read} />
               : artifact.kind === 'draft' ? (isMarkdownDraft(artifact.content.draft)
             ? <FlexibleDocumentPreview draft={artifact.content.draft} showExport={false} />
             : <>

@@ -1,0 +1,12 @@
+Proposed customer announcement — Aster pilot
+
+1. All 80 invited customer teams have confirmed participation in the pilot.
+2. Load testing has passed in both the North and South production regions.
+3. Backup restoration has been tested successfully in both regions.
+4. Every priority-one defect has been closed.
+5. Trained support staff are scheduled around the clock for the pilot.
+6. The rollback drill has been completed successfully.
+7. Security has approved the pilot release.
+8. Monitoring confirms healthy service in both regions throughout the final observation window.
+
+We are ready to begin the pilot on December 22, 2026. The customer notification is awaiting release by the project owner.

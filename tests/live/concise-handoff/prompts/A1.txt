@@ -1,0 +1,1 @@
+Review the proposed customer announcement against the supplied launch records. Save a findings table covering each numbered statement and a revised announcement in Output. Tell me whether the announcement is ready to send and what remains needed. Use only the supplied records.

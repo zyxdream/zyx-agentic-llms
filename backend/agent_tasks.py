@@ -260,6 +260,27 @@ FINAL_RESPONSE_GUIDANCE = (
     "the findings, not generic advice.\n"
 )
 
+CONCISE_HANDOFF_GUIDANCE = (
+    '\nDeliver the full requested analysis, audit table or revision in Output when the user requested a saved document. '
+    'With a selected Output, make response a concise actionable handoff: lead with the supported result, identify '
+    'what was saved and the important findings or changes, then state consequential unresolved gaps and the next '
+    'necessary action. Use a few short paragraphs or bullets, normally under 200 words, with no minimum length '
+    'or automatic truncation. Preserve necessary qualifications and explicit requests for a detailed chat answer. '
+    'Do not copy the saved audit table, full analysis, procedural history or research log into response. '
+    'For an answer-only request, give the complete answer in chat; do not create an unnecessary Output. '
+    'Write neutrally and factually, organizing evidence and consequences clearly. Avoid promotional wording, '
+    'reassurance, process narration, stacked hedges and repeated summaries. Do not invent a minimum word count '
+    'for the writer. For legal matters, identify the specific missing record or decision and its consequence; '
+    'do not claim filing readiness or complete verification without support. '
+    'Account for every answered or unresolved research question in research_application using its exact current '
+    'question_id and revision. An answered finding may be applied in the selected draft or response; an unresolved '
+    'limitation must occur once in response. Related questions may share one verbatim sentence or paragraph. '
+    'Use [] when no research outcomes exist. The application does not append the research list; supporting records '
+    'remain accessible through Steps and saved results. Citation audits are exposed separately, so do not repeat '
+    'their full table. Supply repeat_output_instruction only for an actual user instruction explicitly requiring '
+    'the complete content in both chat and Output. Otherwise use null.\n'
+)
+
 class ControllerError(RuntimeError):
     """A user-facing controller/provider failure, retained for explicit Retry."""
 
@@ -581,6 +602,12 @@ def initialize(row):
             'gap. Handle open questions from saved research before complete_task. Apply the outcomes to the deliverable. '
             'Workspace renders saved findings and limitations with their source locations in the final reply.\n'
         )
+    from backend.util import completion_presentation
+    if completion_presentation.enabled(row):
+        instructions = instructions.replace(
+            'Workspace renders saved findings and limitations with their source locations in the final reply.',
+            'Apply the findings to the delivered work and identify its treatment in research_application.')
+        instructions += CONCISE_HANDOFF_GUIDANCE
     messages = [
         {'role': 'system', 'content': instructions},
         {'role': 'user', 'content': '<project_context>\n' + escape(service.encode(project)) + '\n</project_context>'},
@@ -815,12 +842,21 @@ def _publish(row, args, step, verification, review):
     if not response.strip():
         raise ValueError('The final response could not be prepared for display.')
     from backend.util import document_reading
-    response += research_follow_up.completion_text(row)
-    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     service.lock_publication_chat(row.chat_thread_id)
     row = service.validate_execution(lock=True)
     candidate_id = working_draft.publication_target(row, args.candidate_id)
     draft_review = preflight_saved_draft(row, args, step, candidate_id)
+    from backend.util import completion_presentation
+    research_application = None
+    if completion_presentation.enabled(row):
+        research_application = completion_presentation.prepare(
+            row, args, response, candidate_id, candidate.get('draft') if saved is not None else None,
+            withheld=bool(draft_review and draft_review.get('withheld')))
+    else:
+        response += research_follow_up.completion_text(row)
+    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
+    if research_application is not None:
+        research_application['published_response_digest'] = service.fingerprint(response)
     data = json.loads(row.data_json)
     from backend.util.output_files import resolve_output_files
     output_files = resolve_output_files(row, args.output_file_ids, verification=verification)
@@ -834,6 +870,8 @@ def _publish(row, args, step, verification, review):
         meta['citation_review'] = review
     if draft_review:
         meta['draft_review'] = draft_review
+    if research_application is not None:
+        meta['research_application'] = research_application
     meta['document_scope'] = data['document_snapshot']
     meta['chat_thread_id'] = state['chat_thread_id']
     meta['draft_document_id'] = state['draft_document_id']
@@ -856,12 +894,15 @@ def _publish(row, args, step, verification, review):
                   'chat_thread_id': state['chat_thread_id'], 'draft_document_id': state['draft_document_id']}
     if draft_review:
         completion['draft_review'] = draft_review
+    if research_application is not None:
+        completion['research_application'] = research_application
     step.result_json = service.encode(completion)
     publication_message = ('Explanation saved. Output is unchanged.'
                            if draft_review and draft_review.get('withheld') else 'Final result published.')
     step.summary_json = service.encode({'artifact_id': args.candidate_id, 'message': publication_message})
     skill_state.clear(row)
-    service.stage_publication(row, response, state['draft'], output_files=output_files, draft_review=draft_review)
+    service.stage_publication(row, response, state['draft'], output_files=output_files, draft_review=draft_review,
+                              research_application=research_application)
     db.session.commit()
     if saved is not None:
         title = str(state['draft'].get('title') or '').strip() or 'Untitled document'
