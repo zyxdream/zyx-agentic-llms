@@ -267,7 +267,7 @@ class MaterialRequest(Arguments):
 
 class AnalyzeRequest(MaterialRequest):
     mode: Literal['analysis', 'saved_draft_review'] = Field(description=(
-        'Use saved_draft_review to check the exact current saved draft using the application review procedure. '
+        'When the assignment requires a saved review, use saved_draft_review to check the exact current saved draft. '
         'Set target_ids to ["working_draft"] or its current candidate ID. material_ids may add original passages. '
         'The application supplies the required evidence and review criteria. Use analysis for other assessments.'))
     target_ids: list[str] = Field(description=(
@@ -1081,6 +1081,8 @@ class Operations:
         if args.domain == 'legal' and not legal_enabled():
             raise ValueError('Legal analysis is disabled')
         if args.mode == 'saved_draft_review':
+            if not self.data.get('_saved_draft_review'):
+                raise ValueError('Saved-draft review is disabled for this run. Use analyze_material with mode="analysis" to check the draft.')
             from backend.util import draft_review
             return draft_review.analyze(self, args)
         selected_skills = resolve_skills(args.skill_ids, legal=legal_enabled())
