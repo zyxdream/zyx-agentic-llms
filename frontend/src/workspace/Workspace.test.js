@@ -101,6 +101,26 @@ beforeEach(() => {
     throw new Error(`Unexpected ${method} ${url}`);
   });
 });
+test('shows a saved citation audit outside the conversation reply body', async () => {
+  const request = axios.getMockImplementation();
+  axios.mockImplementation(options => options.url.endsWith('/conversations/chat')
+    ? Promise.resolve({data: {...state, history: [{
+      id: 'turn', query: 'Check the opinion.', response: 'I saved the findings.', status: 'completed',
+      metadata: {citation_review: {
+        presentation: 'details', review_scope_ids: ['scope'],
+        review_items: [{review_item_id: 'cite', citation: '123 U.S. 456'}],
+        results: [{review_item_id: 'cite', status: 'assessed', finding: 'The opinion supports the point.'}]
+      }}
+    }]}})
+    : request(options));
+  render(<Workspace />);
+  const reply = await screen.findByText('I saved the findings.');
+  const audit = screen.getByText('Citation audit · 1 item').closest('details');
+  expect(audit).not.toHaveAttribute('open');
+  expect(reply).not.toContainElement(screen.getByText('The opinion supports the point.'));
+  expect(audit).toContainElement(screen.getByText('123 U.S. 456'));
+});
+
 test('restores a conversation and preserves unsaved edits after a version conflict', async () => {
   render(<Workspace />);
   await screen.findByRole('heading', {

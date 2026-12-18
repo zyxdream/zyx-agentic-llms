@@ -74,6 +74,21 @@ test('shows why a draft was withheld and keeps the other result available', () =
   expect(screen.getByText('DeepSeek summary.')).toBeTruthy();
 });
 
+test('offers the saved citation audit separately from the candidate reply', () => {
+  renderView({run: run({generators: [generator({value: {response: 'Short deliverable summary.',
+    citation_review: {
+      presentation: 'details', review_scope_ids: ['scope'],
+      review_items: [{review_item_id: 'cite', citation: '123 U.S. 456', source_location: {filename: 'Motion.pdf', page: 3}}],
+      results: [{review_item_id: 'cite', status: 'unresolved', finding: 'Opinion could not be read.'}]
+    }
+  }})]})});
+  const result = screen.getByText('Short deliverable summary.').closest('details');
+  const audit = screen.getByText('Citation audit · 1 item').closest('details');
+  expect(audit).not.toHaveAttribute('open');
+  expect(result).not.toContainElement(screen.getByText('Opinion could not be read.'));
+  expect(audit).toContainElement(screen.getByText('Motion.pdf, PDF p. 3'));
+});
+
 test('retries a failed generator and judge through their handlers', () => {
   const props = renderView({
     run: run({

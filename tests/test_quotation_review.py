@@ -122,5 +122,9 @@ def test_unverified_page_does_not_prevent_publication_of_supported_content_findi
     operation(agent,monkeypatch,'complete_task',{'response':'Limited review; remaining checks disclosed.',
         'candidate_id':None,'citation_review_results':results})
     assert agent.status == 'completed'
-    assert last_result(agent)['citation_review']['results'] == results
-    assert 'pinpoint not verified' in state(agent)['chat_history'][-1][1]
+    saved = state(agent)
+    audit_result = saved['chat_history_meta'][-1]['citation_review']
+    assert audit_result == last_result(agent)['citation_review']
+    assert audit_result['results'] == results
+    assert 'pinpoint not verified' in review.render(audit_result)
+    assert saved['chat_history'][-1][1] == 'Limited review; remaining checks disclosed.'

@@ -1101,11 +1101,11 @@ instructed to open with the result, organize multi-part answers with short Markd
 headings, one-idea bullets or compact comparison tables, attribute material facts to
 source locations, and word each claim at the strength its evidence supports without
 stacking hedges. Necessary warnings stay, stated once where they affect a conclusion
-or in a closing note, without internal extraction detail. Post-processing appends the
-citation-review coverage table and a reading-coverage block that groups limitations
-by kind (one line per limitation with the affected filenames, capped at eight names)
-rather than repeating the same sentence per document; the model is told not to echo
-those appended diagnostics. For multi-step drafting the controller tracks pending
+or in a closing note, without internal extraction detail. The published turn
+and comparison candidate retain the validated citation audit as structured
+data. Workspace exposes it in a separate expandable section beside the reply.
+Post-processing groups reading limitations by kind, with affected filenames
+capped at eight per line. For multi-step drafting the controller tracks pending
 work in the saved notes brief and reconciles it against the saved result. It uses
 `open_questions` to track unresolved evidence and reports material gaps in its answer.
 

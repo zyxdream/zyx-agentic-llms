@@ -142,6 +142,7 @@ def conversation(conversation_id):
             overlays.append({'id': run.id, 'run_id': run.id, 'query': original['query'],
                 'response': result.get('response'), 'status': run.status, 'created_at': run.created_at.isoformat(),
                 'metadata': {'comparison_id': run.id, 'comparison_models': comparison.get('models', []),
+                    'citation_review': result.get('citation_review'),
                     'prompt_attachments': original.get('promptAttachments', [])}})
             continue
         result=json.loads(run.result_json) if run.result_json else {}

@@ -106,8 +106,9 @@ def test_missing_reaves_blocks_publication_then_allows_assessed_or_unresolved(ag
     else:
         assert state(agent)['draft']==before['draft']
     text=state(agent)['chat_history'][-1][1]
-    assert 'Citation review coverage' in text and REAVES in text and 'Opinion/application not checked.' in text
+    assert text == 'Finished review.'
     meta=state(agent)['chat_history_meta'][-1]['citation_review']
+    assert meta['presentation'] == 'details'
     assert len(meta['results'])==2
     assert last_result(agent)['citation_review']['results']==meta['results']
 
@@ -135,7 +136,10 @@ def test_original_coomer_record_replay_catches_reaves_omission_without_rewriting
     assert not state(agent)['chat_history']
     operation(agent,monkeypatch,'complete_task',{'response':'Review with outstanding checks.',
         'candidate_id':None,'citation_review_results':outcomes(expected)})
-    assert agent.status=='completed' and REAVES in state(agent)['chat_history'][-1][1]
+    saved = state(agent)
+    assert agent.status == 'completed'
+    assert saved['chat_history'][-1][1] == 'Review with outstanding checks.'
+    assert REAVES in review.render(saved['chat_history_meta'][-1]['citation_review'])
     assert hashlib.sha256(path.read_bytes()).hexdigest()==digest
 
 
@@ -277,14 +281,16 @@ def test_completion_summarizes_repeated_citation_diagnostics(request, monkeypatc
     else:
         saved = json.loads(row.result_json)
         response, audit_result = saved['response'], saved['citation_review']
-    assert response.startswith('Key findings first.')
+    assert response == 'Key findings first.'
+    assert audit_result['presentation'] == 'details'
+    audit = review.render(audit_result)
     for limitation in ('Citation discovery was incomplete', 'case names could not be confirmed',
                        'quotations could not be located in full', 'quotations could not be reliably attributed'):
-        assert response.count(limitation) == 1
+        assert audit.count(limitation) == 1
     for diagnostic in ('paragraph 59 only', 'quotation_123', '26–33', 'Latest extraction observation'):
-        assert diagnostic not in response
-    assert '| assessed | The opinion supports this finding.' in response
-    assert '| unresolved | Opinion/application not checked.' in response
+        assert diagnostic not in audit
+    assert '| assessed | The opinion supports this finding.' in audit
+    assert '| unresolved | Opinion/application not checked.' in audit
     assert audit_result['extraction_warnings'] == coverage['extraction_warnings']
 
 
@@ -354,13 +360,17 @@ def test_completion_keeps_stale_umi_todo_out_of_saved_reply(request, monkeypatch
         saved = state(row)
         assert saved['draft']['markdown'] == markdown
         response = saved['chat_history'][-1][1]
+        audit_result = saved['chat_history_meta'][-1]['citation_review']
     else:
         saved = json.loads(row.result_json)
         assert saved['candidate_id'] == candidate_id
         response = saved['response']
+        audit_result = saved['citation_review']
     assert response.startswith(answer)
-    assert '| assessed | Case identity was checked.' in response
-    assert '| unresolved | Opinion/application not checked.' in response
+    assert 'Citation review coverage' not in response
+    audit = review.render(audit_result)
+    assert '| assessed | Case identity was checked.' in audit
+    assert '| unresolved | Opinion/application not checked.' in audit
     assert f'{filename}: Some original content could not be extracted.' in response
     assert todo not in response and 'Outstanding:' not in response
     assert document_reading.notes_context(row)['open_questions'] == [todo]

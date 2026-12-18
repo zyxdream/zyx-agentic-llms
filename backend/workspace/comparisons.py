@@ -191,6 +191,9 @@ def _adopt_generator(row, generator_id, user_id=None, *, automatic=False, allow_
             'candidate_id': candidate_id, 'output_files': result.get('output_files', []),
             'comparison_models': value.get('models', []),
             'document_scope': json.loads(generator.data_json).get('document_snapshot')}
+    review = result.get('citation_review') or {}
+    if review.get('review_scope_ids'):
+        meta['citation_review'] = review
     if saved_draft_review:
         meta['draft_review'] = saved_draft_review
     if automatic:
@@ -617,7 +620,6 @@ def complete_generator(row, args, step, verification, review):
     from backend.agent_tasks import check_editor_write, preflight_saved_draft
     from backend.util import working_draft, output_files, document_reading, skill_state, research_follow_up
     from backend.workspace import state as workspace_state
-    from backend.domains.legal import citation_review
     comparison = comparison_for(row)
     lock_comparison(row)
     WorkspaceRun.query.filter_by(id=comparison.id).populate_existing().with_for_update().one()
@@ -643,7 +645,6 @@ def complete_generator(row, args, step, verification, review):
         args.response, {**copy.deepcopy(context['state']), 'draft': draft}, None, verify_citations=False)
     if not response.strip():
         raise ValueError('The generator returned an empty response.')
-    response += citation_review.render(review)
     response += research_follow_up.completion_text(row)
     response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     lock_comparison(row)
