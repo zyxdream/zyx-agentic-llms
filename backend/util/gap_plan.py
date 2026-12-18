@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from backend.models import AgentArtifact, AgentStep, UploadedFiles
 from backend.util import research_follow_up
 from backend.util import workspace_service as service
+from backend.util.tool_errors import ToolExecutionError
 
 
 KIND = 'gap_plan'
@@ -50,7 +51,7 @@ PLAN_TOOLS = EXTERNAL_TOOLS | {'create_draft', 'revise_draft', 'analyze_material
 class PlanInput(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     item: str = Field(min_length=1, pattern=r'\S')
-    source: str = Field(min_length=1, pattern=r'\S', description='assignment, an authorized file ID or filename, or an exact saved original-read artifact ID.')
+    source: str = Field(min_length=1, pattern=r'\S', description='Exactly assignment, an authorized file ID or filename, or a saved original-read artifact ID. Do not append section/page labels; put locations in item.')
 
 
 class PlanGap(BaseModel):
@@ -105,7 +106,7 @@ _LEGAL = re.compile(r'\b(?:legal|law|courts?|motions?|pleadings?|litigation|laws
 _LEGAL_FILE = re.compile(r'(?:\b|[_-])(?:motion|pleading|brief|complaint|petition|statute|'
                          r'contract|agreement|lease|docket|affidavit)(?:\b|[_-])|'
                          r'(?:court|civil|criminal|chancery|superior|district).*(?:order|opinion|rules)', re.I)
-_SUBSTANTIVE = re.compile(r'\b(?:assess|evaluate|analy[sz]e|advise|advice|recommend|recommendation|'
+_SUBSTANTIVE = re.compile(r'\b(?:assess(?:ment)?|evaluat(?:e|ion)|analy(?:[sz]e|sis)|advise|advice|recommend|recommendations?|'
                          r'enforce(?:able|ability)?|merits|defects?|support(?:ed)?\s+(?:the\s+)?relief|'
                          r'whether|should|draft|redraft|revise|rewrite|write|create|prepare|review|correct|fix|'
                          r'identify|find|check|comply|compliance|sufficiency|entitled|'
@@ -116,8 +117,8 @@ _ADDITIONAL_JUDGMENT = re.compile(r'\b(?:merits|enforce(?:able|ability)?|advise|
                                  r'whether|should|legal\s+(?:risk|effect|consequence)|'
                                  r'adequacy|sufficien(?:t|cy)|requested\s+relief|defects?|'
                                  r'prerequisites?|compliance|comply|legal\s+support|'
-                                 r'assess|evaluate|analy[sz]e|draft|redraft|revise|rewrite|write|create)\b', re.I)
-_GENERAL = re.compile(r'\b(?:analy[sz]e|assess|evaluate|recommend|investigate|reconcile|diagnose|'
+                                 r'assess(?:ment)?|evaluat(?:e|ion)|analy(?:[sz]e|sis)|draft|redraft|revise|rewrite|write|create)\b', re.I)
+_GENERAL = re.compile(r'\b(?:analy(?:[sz]e|sis)|assess(?:ment)?|evaluat(?:e|ion)|recommend(?:ations?)?|investigate|reconcile|diagnose|'
                      r'decide|decision|strategy|architecture|incident|draft|revise|review)\b', re.I)
 _CONTINUATION = re.compile(
     r'^\s*(?:please\s+)?(?:now\s+)?(?:continue|proceed|'
@@ -126,18 +127,23 @@ _CONTINUATION = re.compile(
     r'(?:\s+(?:updates?|changes?|revisions?|corrections?|draft|analysis|instructions?|document))?))'
     r'\s*(?=[.!?\n]|$)', re.I)
 _DIRECTIVE = r'(?:^|[.!?;\n]\s*)(?:please\s+)?'
+_MATERIAL_REFERENCE = (
+    r'(?:(?:the|these|those|this|that|my|our)\s+)?'
+    r'(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?'
+    r'(?:(?:supplied|provided|uploaded|attached)\b|'
+    r'(?:(?:exercise|case)\s+)?(?:materials?|documents?|files?|records?|packet)\b)'
+)
 _PACKET_ONLY = re.compile(_DIRECTIVE + r'(?:'
-    r'(?:use|consider|consult|review|rely\s+on)\s+only\s+(?:the\s+)?(?:supplied|provided|uploaded|attached|packet|record)|'
-    r'only\s+(?:use|consider|consult|review)\s+(?:the\s+)?(?:supplied|provided|uploaded|attached|packet|record)|'
+    r'(?:use|consider|consult|review|rely\s+on)\s+only\s+' + _MATERIAL_REFERENCE + r'|'
+    r'only\s+(?:use|consider|consult|review)\s+' + _MATERIAL_REFERENCE + r'|'
     r'(?:use|consider|consult|review|rely\s+on)\s+(?:the\s+)?(?:supplied|provided|uploaded|attached)'
     r'\s+(?:materials|documents|files|record|packet)\s+only|'
     r'(?:supplied|provided|uploaded|attached)\s+(?:materials|documents|files|record|packet)\s+only|'
     r'(?:no\s+(?:outside|external|web|online)\s+(?:research|sources|lookups)|offline\s+only|packet[- ]only)|'
     r'(?:do\s+not|don[’\']t)\s+(?:perform|conduct|do)\s+(?:any\s+)?(?:outside|external|web|online)\s+(?:research|searches|lookups)|'
-    r'(?:do\s+not|don[’\']t)\s+(?:browse|search|use|look\s+up)\s+(?:the\s+)?(?:web|internet|outside|external|online))', re.I)
+    r'(?:do\s+not|don[’\']t)\s+(?:browse|search|research|use|look\s+up)\s+(?:the\s+)?(?:web|internet|outside|external|online))', re.I)
 _SUPPLIED_CLAUSE = re.compile(
-    r'\b(?:using|use|consider|consult|relying\s+on|rely\s+on)\s+only\s+(?:the\s+)?'
-    r'(?:supplied|provided|uploaded|attached|packet|record)\b', re.I)
+    r'\b(?:using|use|consider|consult|review|relying\s+on|rely\s+on)\s+only\s+' + _MATERIAL_REFERENCE, re.I)
 _EXTERNAL_ALLOWED = re.compile(_DIRECTIVE + r'(?:you\s+(?:may|can)|please|also)?\s*'
     r'(?:research|search|look\s+up|use)\s+(?:outside|external|online|web|the\s+web|the\s+internet)', re.I)
 
@@ -309,10 +315,17 @@ def _validate_sources(ops, inputs):
     available = {item['file_id'] for item in files}
     available.update(_filenames(ops.data))
     available.update(('assignment', 'user request'))
-    for item in inputs:
+    for index, item in enumerate(inputs):
         if item.source in available:
             continue
-        artifact, step, value = research_follow_up._get_artifact(ops.row, item.source, allow_earlier=True)
+        try:
+            artifact, step, value = research_follow_up._get_artifact(ops.row, item.source, allow_earlier=True)
+        except ToolExecutionError as exc:
+            for issue in exc.details['issues']:
+                issue['path'] = ['explicit_inputs', index, 'source']
+            exc.details['next_action'] = ('Copy an exact assignment, file ID, filename or original-read artifact ID '
+                                          'from available_choices. Put section/page locations in item, not source.')
+            raise
         if not research_follow_up._returned_original(step, artifact.id,
                 'passage_artifact_id' if artifact.kind == 'authority_source' else 'artifact_id'):
             raise ValueError('Explicit inputs must name the assignment, an authorized file, or an original read.')

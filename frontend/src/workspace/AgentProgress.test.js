@@ -408,3 +408,31 @@ test('research findings escape source text and do not link unsafe source URLs', 
   expect(view.container.querySelector('script')).toBeNull();
   expect(window.researchExecuted).toBeUndefined();
 });
+
+test('opens saved error diagnostics in the existing Steps viewer as escaped text', async () => {
+  axios.get.mockResolvedValue({data: {step_id: 'bad-review', operation: 'analyze_material', state: 'ready',
+    diagnostics: {attempts: [{attempt_id: 'a1', stage: 'review_validation',
+      message: 'Evidence identifier was not supplied.', exception_type: 'ToolExecutionError',
+      issues: [{path: ['findings', 0, 'evidence_ids'], code: 'not_supplied'}],
+      rejected_output: {summary: '<script>unsafe()</script>'}}]}}});
+  render(<AgentProgress workflowId="wf_error" value={{steps: [{id: 'bad-review', operation: 'analyze_material',
+    status: 'ready', result: {error: true, message: 'Review could not be accepted.', has_error_details: true}}]}} />);
+  fireEvent.click(screen.getByText('View error details'));
+  expect(await screen.findByRole('region', {name: 'Saved error details'})).toBeTruthy();
+  expect(screen.getByText('Evidence identifier was not supplied.')).toBeTruthy();
+  expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('wf_error/steps/bad-review/diagnostics'));
+  expect(document.querySelector('script')).toBeNull();
+});
+
+test('ignores stale error details when switching workflows', async () => {
+  let finish;
+  axios.get.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const view = render(<AgentProgress workflowId="wf_old" value={{steps: [{id: 'bad', operation: 'analyze_material',
+    status: 'failed', result: {error: true, has_error_details: true}}]}} />);
+  fireEvent.click(screen.getByText('View error details'));
+  await waitFor(() => expect(axios.get).toHaveBeenCalled());
+  view.rerender(<AgentProgress workflowId="wf_new" value={{steps: []}} />);
+  await act(async () => finish({data: {operation: 'analyze_material', state: 'failed',
+    diagnostics: {attempts: [{message: 'STALE_FAILURE'}]}}}));
+  expect(screen.queryByText('STALE_FAILURE')).toBeNull();
+});

@@ -445,7 +445,7 @@ def _stream_progress(event, text_format):
             live_progress.phase('Model reasoning')
 
 
-def _stream_response(request_kwargs, *, client, text_format=None, operation='stream', attempt_seconds=None):
+def _stream_response(request_kwargs, *, client, text_format=None, operation='stream', attempt_seconds=None, diagnostics=None):
     """Run one streamed Responses attempt and return its final response.
 
     A stalled transport raises ``APITimeoutError``; a stream that only emits
@@ -468,6 +468,12 @@ def _stream_response(request_kwargs, *, client, text_format=None, operation='str
     with client.responses.stream(**kwargs) as stream:
         _watch_stream_bytes(stream, watch)
         for event in stream:
+            if diagnostics is not None:
+                from backend.util.tool_errors import capture_output
+                capture_output(diagnostics, getattr(event, 'response', None))
+                if getattr(event, 'type', '') == 'response.output_text.delta':
+                    diagnostics['output_text'] = diagnostics.get('output_text', '') + (getattr(event, 'delta', '') or '')
+                    diagnostics['output_availability'] = 'partial'
             try:
                 _stream_progress(event, text_format)
             except Exception:
@@ -480,7 +486,7 @@ def _stream_response(request_kwargs, *, client, text_format=None, operation='str
     return getattr(terminal, 'response', None)
 
 
-def _responses_with_retries(*, model: str, operation: str, request: Callable[[], object], extract: Callable[[object], _ResponseValue | None], token_counter=None, raise_on_incomplete=False, attempt_seconds=None, operation_seconds=None) -> _ResponseValue | None:
+def _responses_with_retries(*, model: str, operation: str, request: Callable[[], object], extract: Callable[[object], _ResponseValue | None], token_counter=None, raise_on_incomplete=False, attempt_seconds=None, operation_seconds=None, retry_invalid_output=True) -> _ResponseValue | None:
     """Run one Responses request with bounded retries and per-attempt accounting.
 
     ``operation_seconds`` caps the total wall clock across attempts, below the
@@ -568,7 +574,7 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
                     logger.warning('%s retry model=%s attempt=%s response_id=%s status=%s failure_class=validation_error fields=%s',
                                    operation, model, attempt, response_id, status, fields)
                     failure_class = 'validation_error'
-                    retry_delay = _chat_completion_backoff_seconds(attempt)
+                    retry_delay = _chat_completion_backoff_seconds(attempt) if retry_invalid_output else None
                 except Exception as error:
                     logger.warning('%s terminal model=%s attempt=%s response_id=%s status=%s failure_class=%s', operation, model, attempt, response_id, status, type(error).__name__)
                     return None
@@ -576,7 +582,7 @@ def _responses_with_retries(*, model: str, operation: str, request: Callable[[],
                     if output is not None and (not isinstance(output, str) or output.strip()):
                         return output
                     failure_class = 'empty_output'
-                    retry_delay = _chat_completion_backoff_seconds(attempt)
+                    retry_delay = _chat_completion_backoff_seconds(attempt) if retry_invalid_output else None
             if retry_delay is None:
                 logger.warning('%s terminal model=%s attempt=%s response_id=%s status=%s failure_class=%s', operation, model, attempt, response_id, status, failure_class)
                 return None
@@ -694,7 +700,7 @@ def chat_completion_j(prompt: str, model=DEFAULT_MODEL, sys_prompt=SYSTEM_PROMPT
                                    token_counter=token_counter, attempt_seconds=attempt_seconds,
                                    operation_seconds=operation_seconds)
 
-def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, model: str, reasoning_effort: str | None, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, max_output_tokens: int | None=None, raise_on_incomplete: bool=False, attempt_seconds=None, operation_seconds=None) -> _ParsedModel | None:
+def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, model: str, reasoning_effort: str | None, sys_prompt: str=SYSTEM_PROMPT, token_counter=None, max_output_tokens: int | None=None, raise_on_incomplete: bool=False, attempt_seconds=None, operation_seconds=None, diagnostics=None, retry_invalid_output=True) -> _ParsedModel | None:
     """Return a validated Pydantic result from a single-turn Responses request."""
     request_kwargs = {'model': model, 'input': [{'role': 'system', 'content': sys_prompt}, {'role': 'user', 'content': prompt}], 'text_format': response_model}
     if max_output_tokens is not None:
@@ -709,19 +715,44 @@ def chat_completion_parse(prompt: str, response_model: type[_ParsedModel], *, mo
     from backend.ai.token_budget import validate_text_request
     from backend.ai.parse_diagnostics import parse_response
     validate_text_request(request_kwargs)
-    diagnostics = os.environ.get('LLM_PARSE_DIAGNOSTICS_DIR')
+    diagnostic_directory = os.environ.get('LLM_PARSE_DIAGNOSTICS_DIR')
     client = get_provider_client(provider_for(model))
-    if OPENAI_STREAMING and not diagnostics:
-        request = lambda: _stream_response(request_kwargs, client=client, text_format=response_model,
-                                           operation='chat_completion_parse', attempt_seconds=attempt_seconds)
-    else:
-        # Opt-in diagnostics retain the raw unary response for evidence capture.
-        unary_kwargs = {**request_kwargs, 'timeout': _attempt_timeout(attempt_seconds)}
-        request = lambda: parse_response(client, unary_kwargs)
+    def request():
+        receipt = None
+        if diagnostics is not None:
+            receipt = {'started_at': time.time(), 'output_availability': 'unavailable'}
+            diagnostics.setdefault('provider_attempts', []).append(receipt)
+        try:
+            if OPENAI_STREAMING and not diagnostic_directory:
+                response = _stream_response(request_kwargs, client=client, text_format=response_model,
+                    operation='chat_completion_parse', attempt_seconds=attempt_seconds,
+                    **({'diagnostics': receipt} if receipt is not None else {}))
+            else:
+                unary_kwargs = {**request_kwargs, 'timeout': _attempt_timeout(attempt_seconds)}
+                response = parse_response(client, unary_kwargs,
+                    **({'diagnostics': receipt} if receipt is not None else {}))
+            if receipt is not None:
+                from backend.util.tool_errors import capture_output
+                capture_output(receipt, response)
+            return response
+        except Exception as exc:
+            if receipt is not None:
+                receipt['exception_type'] = type(exc).__name__
+                status = getattr(exc, 'status_code', None)
+                if status is not None:
+                    receipt['http_status'] = status
+                if isinstance(exc, ValidationError):
+                    receipt['issues'] = exc.errors(include_input=False, include_url=False)
+            raise
+        finally:
+            if receipt is not None:
+                receipt['finished_at'] = time.time()
     return _responses_with_retries(model=model, operation='chat_completion_parse', request=request,
                                    extract=lambda response: _parsed_output(response, response_model),
                                    token_counter=token_counter, raise_on_incomplete=raise_on_incomplete,
-                                   attempt_seconds=attempt_seconds, operation_seconds=operation_seconds)
+                                   attempt_seconds=attempt_seconds, operation_seconds=operation_seconds,
+                                   retry_invalid_output=retry_invalid_output)
+
 
 def web_search_completion(prompt: str, model: str=DEFAULT_MODEL, allowed_domains: Optional[list[str]]=None, return_meta: bool=False, reasoning_effort: str | None=None, *, sys_prompt: str | None=None, prev_prompt_output: list[tuple[str, str]] | None=None):
     """Run a web-enabled response and return the text.

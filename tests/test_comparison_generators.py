@@ -326,7 +326,7 @@ def test_reviewed_comparison_draft_can_only_be_adopted_with_its_saved_acceptance
                           source_preservation_requested=False, reason='The user requests a summary.',
                           supporting_wording='Write a summary.')
         evidence, = json.loads(prompt.rsplit('Original evidence:\n', 1)[1])
-        assert evidence['text'] == source and passage.id in evidence['original_artifact_ids']
+        assert evidence['text'] == source and 'original_artifact_ids' not in evidence
         return schema.model_validate({'delivery': 'draft', 'summary': 'The source confirms the reversal.',
             'findings': [{'previous_finding_id': None, 'issue': 'Release outcome', 'draft_excerpt': source,
                           'evidence_ids': [evidence['artifact_id']], 'outcome': 'supported',
@@ -368,6 +368,63 @@ def test_reviewed_comparison_draft_can_only_be_adopted_with_its_saved_acceptance
     view = c.client.get(c.url).json
     assert view['document']['markdown'] == markdown
     assert view['history'][-1]['metadata']['draft_review'] == accepted['draft_review']
+
+
+@pytest.mark.parametrize('drop_finding', [False, True], ids=['accounted-correction', 'rejected-omission'])
+def test_generator_review_correction_preserves_findings_and_retry_bound(comparison, monkeypatch, drop_finding):
+    from backend.util import draft_review
+    a, b = start(comparison)
+    markdown = '# Outline\n\nA requested outline.'
+    monkeypatch.setattr(document_drafts, 'write_document', lambda **kwargs:
+        document_drafts.MarkdownDraftResult(title='Outline', markdown=markdown, update_court_format=False))
+    assert operation(a, monkeypatch, 'create_draft', {'instructions': 'Save the requested outline.',
+        'material_ids': [], 'domain': 'general'}) == {'continued': True}
+    calls = []
+    def parse(prompt, schema, **kwargs):
+        if schema is tasks.EditorWriteCheck:
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False,
+                source_preservation_requested=False, reason='The user requests a summary.', supporting_wording='Write a summary.')
+        calls.append(prompt)
+        finding = {'previous_finding_id': None, 'issue': 'Outline scope', 'draft_excerpt': 'A requested outline.',
+            'evidence_ids': [], 'outcome': 'not_applicable',
+            'explanation': 'The outline has no substantive source-based assertion.', 'missing_evidence': None}
+        value = {'delivery': 'draft', 'summary': 'Checked the outline.', 'findings': [finding],
+                 'correction_dispositions': []}
+        if len(calls) == 1:
+            value['findings'] = [{**finding, 'evidence_ids': ['not-supplied']},
+                                {**finding, 'issue': 'Title scope'}]
+            return draft_review.ReviewResult.model_validate(value)
+        value['correction_dispositions'] = [{'rejected_finding_index': 0, 'outcome': 'corrected',
+            'finding_index': 0, 'reason': 'Removed the invalid reference from this non-source-based check.'}]
+        if not drop_finding:
+            value['findings'].append({**finding, 'issue': 'Title scope'})
+            value['correction_dispositions'].append({'rejected_finding_index': 1, 'outcome': 'retained',
+                'finding_index': 1, 'reason': 'The finding is unchanged.'})
+        return schema.model_validate(value)
+    monkeypatch.setattr(base, 'chat_completion_parse', parse)
+    review_args = {'mode': 'saved_draft_review', 'target_ids': ['working_draft'], 'material_ids': [],
+                  'instructions': 'Review the outline.', 'domain': 'general'}
+    for _ in range(2):
+        assert operation(a, monkeypatch, 'analyze_material', review_args) == {'continued': True}
+    review_step = tasks.steps(a).filter_by(name='analyze_material').order_by(None).order_by(AgentStep.sequence.desc()).first()
+    result = json.loads(review_step.result_json)
+    assert len(calls) == 2 and ConversationTurn.query.count() == 0
+    if drop_finding:
+        assert result['code'] == 'review_missing_correction_dispositions'
+        assert not result['retryable']
+        assert AgentArtifact.query.filter_by(run_id=a.id, kind='draft_review').count() == 0
+        assert operation(a, monkeypatch, 'analyze_material', review_args) == {'continued': True}
+        assert len(calls) == 2
+    else:
+        assert result['kind'] == 'draft_review' and len(result['correction_dispositions']) == 2
+    assert operation(a, monkeypatch, 'complete_task', {'candidate_id': 'working_draft',
+        'response': 'Saved the outline; optional review did not finish.' if drop_finding else 'Saved the reviewed outline.',
+        'draft_review_id': None if drop_finding else result['artifact_id']}) == {'completed': True}
+    finish(b, monkeypatch)
+    assert comparisons.status(comparison.row)['status'] == 'completed'
+    assert ConversationTurn.query.count() == 0
+    assert tasks.steps(a).filter_by(name='create_draft').count() == 1
+    assert tasks.steps(a).filter_by(name='complete_task').count() == 1
 
 
 def test_starting_output_is_saved_before_workers_start(comparison):

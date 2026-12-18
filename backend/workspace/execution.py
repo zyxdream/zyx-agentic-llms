@@ -64,10 +64,21 @@ def locked_workflow(workflow_id, token):
     return row
 
 
-def stop_owned_workflow(workflow_id, token, message):
+def stop_owned_workflow(workflow_id, token, message, *, step_id=None, error_type=None):
     """A replaced or cancelled worker must not fail a newer attempt."""
     row = Workflow.query.filter_by(id=workflow_id).populate_existing().with_for_update().one()
     if row.status == 'running' and row.lease_token == token:
+        if step_id and error_type and row.lease_until and row.lease_until > service.now():
+            import uuid
+            from backend.models import AgentStep
+            from backend.util.tool_errors import merge_diagnostics
+            step = AgentStep.query.filter_by(id=step_id, run_id=row.id, kind='tool').first()
+            if step is not None:
+                step.result_json = service.encode(merge_diagnostics(step.result_json, {
+                    'error': True, 'code': 'execution_stopped', 'message': message,
+                    'diagnostics': {'attempts': [{'attempt_id': str(uuid.uuid4()), 'stage': 'execution',
+                        'exception_type': error_type, 'code': 'execution_stopped', 'message': message, 'output_availability': 'unavailable',
+                        'finished_at': service.now().isoformat()}]}}))
         service.stop(row, message)
     else:
         db.session.rollback()

@@ -34,7 +34,6 @@ def read_source(row, monkeypatch, name, content):
 
 @pytest.fixture
 def source_draft(agent, monkeypatch):
-    assert json.loads(agent.data_json)['_saved_draft_review'] is True
     read_source(agent, monkeypatch, 'incident.txt', f'{SOURCE} Customer support sent an update.')
     monkeypatch.setattr(document_drafts, 'write_document', lambda **kwargs:
         document_drafts.MarkdownDraftResult(title='Incident report', markdown=REPORT, update_court_format=False))
@@ -53,7 +52,7 @@ def mock_review(monkeypatch, finding, *, delivery='draft', additional_source=Non
         matched, = [item for item in evidence if SOURCE in item['text']]
         if additional_source:
             assert any(additional_source in item['text'] for item in evidence)
-        assert REVIEW['instructions'] not in prompt
+        assert REVIEW['instructions'] in prompt
         return schema.model_validate({'delivery': delivery, 'summary': 'Checked the incident record.', 'findings': [{
             'previous_finding_id': None, 'issue': 'Rollback timing', 'draft_excerpt': SOURCE,
             'evidence_ids': [matched['artifact_id']], 'outcome': 'supported',
@@ -77,8 +76,6 @@ def complete(row, monkeypatch, review_id, *, candidate='working_draft', message=
 def test_read_evidence_cannot_be_omitted_and_later_reads_make_review_stale(source_draft, monkeypatch):
     row = source_draft
     original = state(row)['draft']
-    assert complete(row, monkeypatch, None) == {'continued': True}
-    assert last_result(row)['code'] == 'missing_draft_review'
     first = review(row, monkeypatch)
     assert first['findings'][0]['outcome'] == 'supported'
     read_source(row, monkeypatch, 'recovery.txt', LATE_SOURCE)
@@ -108,12 +105,11 @@ def test_positive_second_review_cannot_silently_discard_open_finding(source_draf
     row = source_draft
     first = review(row, monkeypatch, outcome='needs_revision',
                    explanation='The report must distinguish when rollback started and when recovery was confirmed.')
-    assert complete(row, monkeypatch, first['artifact_id']) == {'continued': True}
-    assert last_result(row)['code'] == 'draft_review_needs_revision'
+    assert first['findings'][0]['outcome'] == 'needs_revision'
     finding_id = first['findings'][0]['finding_id']
     mock_review(monkeypatch, {})
-    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'stopped': True}
-    assert row.status == 'failed'
+    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'continued': True}
+    assert row.status == 'running'
     saved = AgentArtifact.query.filter_by(run_id=row.id, kind='draft_review').one()
     assert json.loads(saved.content_json)['findings'][0]['finding_id'] == finding_id
     assert not state(row)['chat_history']
@@ -156,8 +152,8 @@ def test_invalid_structured_review_never_produces_an_accepted_artifact(source_dr
     row = source_draft
     original = state(row)['draft']
     mock_review(monkeypatch, unsupported)
-    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'stopped': True}
-    assert row.status == 'failed'
+    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'continued': True}
+    assert row.status == 'running'
     assert AgentArtifact.query.filter_by(run_id=row.id, kind='draft_review').count() == 0
     assert state(row)['draft'] == original
     assert not state(row)['chat_history']
@@ -165,9 +161,9 @@ def test_invalid_structured_review_never_produces_an_accepted_artifact(source_dr
 
 def test_repeated_publication_rejection_retries_with_a_fresh_decision(source_draft, app, monkeypatch):
     row = source_draft
-    assert complete(row, monkeypatch, None) == {'continued': True}
-    assert last_result(row)['code'] == 'missing_draft_review'
-    assert complete(row, monkeypatch, None) == {'stopped': True}
+    assert complete(row, monkeypatch, 'missing-review') == {'continued': True}
+    assert last_result(row)['code'] == 'invalid_draft_review'
+    assert complete(row, monkeypatch, 'missing-review') == {'stopped': True}
     assert row.status == 'failed'
     rejection = AgentStep.query.filter_by(run_id=row.id, name='complete_task').order_by(
         AgentStep.sequence.desc()).first()

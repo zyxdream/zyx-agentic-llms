@@ -86,20 +86,16 @@ def last_result(row):
     return json.loads(item.result_json)
 
 
-def test_disabled_saved_draft_review_returns_control_to_agent(agent, monkeypatch):
+def test_optional_saved_draft_review_is_available_without_a_policy_flag(agent, monkeypatch):
     from backend.util import draft_review
     assert not json.loads(agent.data_json).get('_saved_draft_review')
-    monkeypatch.setattr(draft_review, 'analyze', lambda *args: pytest.fail('Disabled review called'))
-
+    calls = []
+    monkeypatch.setattr(draft_review, 'analyze', lambda *args: calls.append(args) or {'kind': 'draft_review', 'summary': 'Checked.'})
     result = operation(agent, monkeypatch, 'analyze_material', {
         'mode': 'saved_draft_review', 'target_ids': ['working_draft'], 'material_ids': [],
-        'domain': 'general', 'instructions': 'Review the draft.',
-    })
-
-    assert result == {'continued': True}
-    assert agent.status == 'running'
-    assert last_result(agent) == {'error': True, 'message':
-        'Saved-draft review is disabled for this run. Use analyze_material with mode="analysis" to check the draft.'}
+        'domain': 'general', 'instructions': 'Review the draft.'})
+    assert result == {'continued': True} and calls
+    assert agent.status == 'running' and last_result(agent)['summary'] == 'Checked.'
 
 
 def test_result_driven_sequence_preserves_reasoning_and_publishes_once(agent, monkeypatch):
@@ -602,8 +598,15 @@ def test_interrupted_tool_records_failure_without_changing_completed_work(agent,
 
     db.session.expire_all()
     assert agent.status == 'failed'
-    assert pending.state == 'failed' and pending.result_json is None
-    assert json.loads(pending.summary_json) == {'message': agent.error_message}
+    assert pending.state == 'failed'
+    if failure in ('timeout', 'provider_exception'):
+        receipt = json.loads(pending.result_json)
+        assert receipt['code'] == 'execution_stopped'
+        assert receipt['diagnostics']['attempts'][0]['output_availability'] == 'unavailable'
+        assert json.loads(pending.summary_json)['has_error_details']
+    else:
+        assert pending.result_json is None
+    assert json.loads(pending.summary_json)['message'] == agent.error_message
     assert tasks.progress(agent)['steps'][-2]['status'] == 'failed'
     assert tasks.steps(agent).filter_by(state='running').count() == 0
     assert queued.state == 'queued' and queued.result_json is None

@@ -778,10 +778,10 @@ def stop_generator(row, message=None, *, cancelled=False, error_code=None, lease
     now = service.now()
     row.updated_at = now
     reason = message or ('Request cancelled.' if cancelled else 'Request failed. Click Retry to resume saved work.')
-    AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('queued', 'running', 'waiting'))).update(
-        {'state': 'cancelled' if cancelled else 'failed',
-         'summary_json': service.encode({'message': reason}), 'updated_at': now},
-        synchronize_session='fetch')
+    for step in AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('queued', 'running', 'waiting'))):
+        step.state, step.updated_at = ('cancelled' if cancelled else 'failed'), now
+        details = bool(json.loads(step.result_json or '{}').get('diagnostics'))
+        step.summary_json = service.encode({'message': reason, **({'error': not cancelled, 'has_error_details': True} if details else {})})
     db.session.commit()
     refresh_for_generator(row)
 
@@ -822,8 +822,10 @@ def retry_generator(row):
     row.status, row.phase, row.result_json, row.error_message = 'running', retry_phase, None, None
     row.deadline, row.last_progress_at = deadline, service.now()
     service.reset_completion_rejection(row)
-    AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running'))).update(
-        {'state': 'queued', 'summary_json': None, 'result_json': None}, synchronize_session='fetch')
+    from backend.util.tool_errors import retry_result
+    for step in AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running'))):
+        step.state, step.summary_json = 'queued', None
+        step.result_json = None if is_external_generator(row) else retry_result(step.result_json)
     service.prepare_agent_dispatch(row)
     db.session.commit()
 

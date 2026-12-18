@@ -1,0 +1,5 @@
+Synthetic exercise record. All times are UTC on 12 March 2026.
+09:42 — On-call engineer started rollback.
+09:47 — Checkout errors returned to the normal observed rate.
+09:58 — Incident commander confirmed recovery after checking checkout and payment reconciliation.
+Monitoring covered checkout errors from 09:40 through 10:05. Payment reconciliation was checked at 09:58; no earlier reconciliation check is recorded.

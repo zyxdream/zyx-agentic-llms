@@ -123,3 +123,26 @@ def test_schema_validation_failure_is_retried(monkeypatch):
         model='deepseek-flash', operation='test', request=request, extract=extract)
     assert result.colour == 'teal'
     assert len(calls) == 2
+
+
+def test_unary_review_diagnostics_keep_visible_invalid_json_only(monkeypatch):
+    from pydantic import BaseModel
+    class Check(BaseModel):
+        value: str
+    calls = []
+    def provider(request):
+        calls.append(1)
+        return httpx.Response(200, json=sse.payload([
+            sse.reasoning_item('UNARY_PRIVATE'), sse.message_item('{"value":42}')]),
+            headers={'x-request-id': 'req_offline'})
+    monkeypatch.setattr(base, 'client', sse.client(provider))
+    monkeypatch.setattr(base, 'OPENAI_STREAMING', False)
+    diagnostics = {}
+    assert base.chat_completion_parse('Check this.', Check, model='gpt-6-luna', reasoning_effort=None,
+                                      diagnostics=diagnostics, retry_invalid_output=False) is None
+    assert len(calls) == 1
+    attempt, = diagnostics['provider_attempts']
+    assert attempt['request_id'] == 'req_offline'
+    assert attempt['output_text'] == '{"value":42}'
+    assert attempt['exception_type'] == 'ValidationError'
+    assert 'UNARY_PRIVATE' not in json.dumps(diagnostics)

@@ -472,3 +472,32 @@ after either outcome; leave frozen reports unchanged.
 
 Before deleting anything, confirm it belongs to this repository. Workspace never
 reads another checkout's database, Redis, storage or virtual environment.
+
+## Optional review and saved error details
+
+`analyze_material` offers ordinary analysis and optional saved-draft review. The
+retired `WORKSPACE_SAVED_DRAFT_REVIEW` environment entry can be removed from local
+configuration; it no longer makes review mandatory or disables the mode. Legal
+issue planning and research follow-up retain their independent existing settings.
+
+Expand **Steps and saved results**, then **View error details** on an operation
+error to inspect retained validation failures and reviewer output. Records remain
+available after completion and supported Retry, subject to normal source access.
+The authenticated endpoint is
+`GET /api/workspace/runs/<run_id>/steps/<step_id>/diagnostics`. Detailed records
+are not included in normal status polls or controller/compaction history.
+
+Review errors return to the controller. One corrective reviewer retry is allowed
+for unchanged work; repeated unchanged errors then require a different useful
+next action. A failed optional review is not a successful verification. The
+controller must preserve consequential limitations and known substantive issues.
+Do not edit SQL to restart a review, clear evidence checks, or force publication.
+
+For offline checks, use the existing project tokenizer cache to avoid a
+collection-time download when modules load before application configuration:
+
+```sh
+TIKTOKEN_CACHE_DIR="$PWD/instance/cache/tiktoken" ZYX_E2E=1 .venv/bin/python -m pytest -q -p tests.offline_guard tests/test_execution_reliability.py
+```
+
+No production database changes or migrations are needed for these records.

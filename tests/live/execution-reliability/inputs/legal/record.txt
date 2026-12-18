@@ -1,0 +1,4 @@
+Synthetic event record.
+1 April 2026, 10:00 UTC — Sender emailed an alleged breach notice to support@example.test. The support mailbox accepted delivery.
+3 April 2026 — Sender proposed terminating the agreement on 11 April 2026. No delivery to notices@example.test is recorded.
+The recipient disputes that the service interruption was a material breach. No later cure-status report is supplied.

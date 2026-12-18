@@ -267,9 +267,11 @@ class MaterialRequest(Arguments):
 
 class AnalyzeRequest(MaterialRequest):
     mode: Literal['analysis', 'saved_draft_review'] = Field(description=(
-        'When the assignment requires a saved review, use saved_draft_review to check the exact current saved draft. '
+        'Optionally use saved_draft_review to check the exact current saved draft. '
         'Set target_ids to ["working_draft"] or its current candidate ID. material_ids may add original passages. '
-        'The application supplies the required evidence and review criteria. Use analysis for other assessments.'))
+        'The application supplies original evidence and structured review criteria. instructions adds review focus; '
+        'skill_ids selects analysis procedures and material_uses records source roles. Additional material_ids '
+        'must be original-read artifact IDs, never search snapshots or generated analyses. Use analysis for other assessments.'))
     target_ids: list[str] = Field(description=(
         'Zero or more saved artifacts, draft aliases or candidate IDs that are the subject of the analysis '
         'or review. [] means assess the conversation and assignment only. Supporting evidence belongs in '
@@ -344,9 +346,8 @@ class Complete(Arguments):
         'by the application. Include concrete recommendations only when the findings support them.'))
     candidate_id: str | None = Field(description='Use working_draft to publish the current working candidate (or its exact ID); older candidates are rejected. null leaves the editor draft unchanged.')
     draft_review_id: str | None = Field(description=(
-        'Exact artifact_id returned by saved_draft_review for the current candidate when required. '
-        'For a review that says to withhold the draft, supply its ID with candidate_id=null and explain the evidence gap. '
-        'Use null when no saved-draft review applies.'))
+        'Optional exact artifact ID of a saved review of this candidate. Use null when no review is attached. '
+        'A supplied review must match the work and evidence; it is not approval or a requirement to rereview edits.'))
     output_file_ids: list[str] = Field(description='Exact derived-file IDs from successful python_run files results to deliver with the answer; [] for no files. Select the final recalculated version explicitly, even when filenames match. Never invent sandbox links, host paths or download URLs.')
     research_application: list[ResearchApplication] = Field(description=(
         'One entry for EVERY current answered or unresolved research question, using its exact ID and revision. '
@@ -475,9 +476,18 @@ TOOL_TYPES = {
     'read_documents': (ReadDocuments, 'Read uploaded documents for a purpose. Use when coverage, progress, status, cursors, or whole/selective traversal matters. Creates a version-bound reading session. Both read_sources and read_documents contribute presented original ranges to the same evidence ledger. Start full or selective sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist task-wide working notes independently of conversation compaction. Entries may cite presented original ranges or saved artifacts without starting a read_documents session; use reading_id only to link an entry to a reading session for session coverage. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
-    'save_research_follow_up': (SaveResearchFollowUp, 'Track a research question that could change a specific answer or edit. Open it before searching or from an original observation. Attach an exact saved lead when needed. Resolve it with a verified original passage and its effect, a recorded evidence gap, or a later user clarification narrowing the task. Use the application question IDs. Working notes do not close these questions.'),
+    'save_research_follow_up': (SaveResearchFollowUp,
+        'Track a question that could change a specific conclusion or edit. Plan-created questions are already '
+        'registered: reuse their question_id values. open needs question and consequence; attach needs '
+        'question_id and source_artifact_id plus its observed source_id and opinion_id when applicable. '
+        'Resolve answered with question_id, finding, evidence_artifact_id and an exact quote from a successful '
+        'original read. For a replacement, attach it first and supply replacement_reason. Resolve unresolved '
+        'with finding and a verifiable reason: attempt_step_id for terminal read failure or empty linked '
+        'search; evidence_artifact_id and quote for insufficient evidence; unsupported_source only for a '
+        'saved web lead without a reader. not_needed requires the actual later clarification_step_id and '
+        'its narrowing quote. Other unused fields are null. Working notes do not close these questions.'),
     'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
-    'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Use saved_draft_review for evidence-based verification of the current saved draft when required. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
+    'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Optionally use saved_draft_review for structured evidence-based assessment of the current saved draft. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
     'lookup_courtlistener_citations': (LookupCourtListenerCitations, 'Discover authorities in explicitly selected text and look up case citations in CourtListener only. This tool does not search the web or other legal databases. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Discovery identifies sources and does not read opinions or verify support. Generated summaries and citation lists are leads. A CourtListener miss leaves the authority unresolved. Decide whether to use search_legal_sources for additional primary sources within scope.'),
     'search_legal_sources': (SearchLegalSources, 'Find legal source candidates using CourtListener, public web search, or Delaware CourtConnect. Adds leads to the selected research snapshot. Supply the relevant authority IDs for a targeted search or an exact public URL in web mode. CourtListener results are paged; continue with next_page if more results are needed. For a Delaware docket, use courtconnect with its case number and check the caption when reading the report. Read primary text before relying on a result.'),
@@ -1123,8 +1133,6 @@ class Operations:
         if args.domain == 'legal' and not legal_enabled():
             raise ValueError('Legal analysis is disabled')
         if args.mode == 'saved_draft_review':
-            if not self.data.get('_saved_draft_review'):
-                raise ValueError('Saved-draft review is disabled for this run. Use analyze_material with mode="analysis" to check the draft.')
             from backend.util import draft_review
             return draft_review.analyze(self, args)
         selected_skills = resolve_skills(args.skill_ids, legal=legal_enabled())

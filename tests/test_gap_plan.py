@@ -1,6 +1,7 @@
 """Material omission planning through the saved Workspace controller loop."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +19,7 @@ from tests.test_workspace_api import client
 LEGAL_TASK = 'Assess the motion for default judgment and recommend what relief the supplied record supports.'
 RULE = 'Service on a represented party shall be made upon its attorney unless the court orders personal service.'
 FINDING = 'Confirm counsel of record and the recipient of service before relying on notice compliance.'
+LIVE_PACK = Path(__file__).parent / 'live'
 
 
 def plan_arguments(*, domain='legal', gaps=None, supersedes=None):
@@ -83,6 +85,9 @@ def publish(row, monkeypatch, response='The supplied record has been reviewed.')
     ('Format this motion without changing its wording.', 'legal', 'narrow'),
     ('Investigate the incident and recommend the next action.', 'general', 'substantive'),
     ('Review the benchmark claims and recommend how to assess performance.', 'general', 'substantive'),
+    ('Give me an assessment of the proposed customer update.', 'general', 'substantive'),
+    ('Give me an analysis of the proposed operating change.', 'general', 'substantive'),
+    ('I need an evaluation of the proposed contract termination.', 'legal', 'substantive'),
 ])
 def test_admission_uses_requested_task_before_legal_subject(app, monkeypatch, query, domain, scope):
     monkeypatch.setitem(app.config, 'WORKSPACE_GAP_PLAN', True)
@@ -91,6 +96,38 @@ def test_admission_uses_requested_task_before_legal_subject(app, monkeypatch, qu
     assert result['domain'] == domain
     assert result['scope'] == scope
     assert result['reason'] and result['version']
+
+
+@pytest.mark.parametrize('case', ['general', 'legal'])
+def test_completed_live_prompt_is_substantive_and_supplied_only(app, monkeypatch, case):
+    monkeypatch.setitem(app.config, 'WORKSPACE_GAP_PLAN', True)
+    query = (LIVE_PACK / 'execution-reliability' / 'prompts' / (case + '.txt')).read_text()
+    data = {'query': query, 'document_snapshot': {'files': []}}
+    data.update(gap_plan.admission(data))
+    assert data['_gap_plan']['domain'] == case
+    assert data['_gap_plan']['scope'] == 'substantive'
+    assert data['_gap_plan']['packet_only']
+    assert gap_plan.packet_only(data)
+
+
+@pytest.mark.parametrize(('query', 'restricted'), [
+    ('Assess the proposed action using only these documents.', True),
+    ('Using only the 12 attached files, give an assessment.', True),
+    ('Use only those materials. Assess the proposed action.', True),
+    ('Assess the agreement. Do not research outside law.', True),
+    ('Assess the agreement. Research outside sources.', False),
+    ('Use only these materials. Research outside sources.', False),
+    ('Research outside sources. Use only these materials.', True),
+    ('Use the supplied documents as the factual record. Research applicable law using public sources.', False),
+    ('Verify these citations using publicly accessible opinions.', False),
+    ('Prepare a customer update for these two products using public sources.', False),
+])
+def test_supplied_only_restriction_is_distinct_from_task_depth(app, monkeypatch, query, restricted):
+    monkeypatch.setitem(app.config, 'WORKSPACE_GAP_PLAN', True)
+    data = {'query': query, 'document_snapshot': {'files': []}}
+    data.update(gap_plan.admission(data))
+    assert data['_gap_plan']['packet_only'] is restricted
+    assert gap_plan.packet_only(data) is restricted
 
 
 def test_legal_plan_precedes_external_lookup_and_can_have_no_omissions(agent, monkeypatch):
@@ -144,8 +181,12 @@ def test_local_reads_advance_plan_but_clarification_requires_revision(agent, app
     assert not state(agent)['chat_history']
 
 
-def test_packet_only_plan_cannot_trigger_external_research(agent, monkeypatch):
-    configure_legal(agent, monkeypatch, query=LEGAL_TASK + ' Use only the supplied documents. No outside research.')
+@pytest.mark.parametrize('query', [
+    LEGAL_TASK + ' Use only the supplied documents. No outside research.',
+    (LIVE_PACK / 'execution-reliability/prompts/legal.txt').read_text(),
+])
+def test_packet_only_plan_cannot_trigger_external_research(agent, monkeypatch, query):
+    configure_legal(agent, monkeypatch, query=query)
     save_plan(agent, monkeypatch)
     monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: pytest.fail('Packet-only run searched externally.'))
     assert operation(agent, monkeypatch, 'web_search', {'query': 'Find the service rules.'}) == {'continued': True}
@@ -153,8 +194,13 @@ def test_packet_only_plan_cannot_trigger_external_research(agent, monkeypatch):
     assert 'supplied' in last_result(agent)['message'].lower() or 'scope' in last_result(agent)['message'].lower()
 
 
-def test_issue_search_can_start_without_a_document_citation(agent, monkeypatch):
-    configure_legal(agent, monkeypatch)
+@pytest.mark.parametrize('query', [
+    LEGAL_TASK,
+    'Assess the agreement using the supplied documents as the factual record. Research outside law using primary sources.',
+    (LIVE_PACK / 'model-benchmark/prompts/umi-research-U1.txt').read_text(),
+])
+def test_issue_search_can_start_without_a_document_citation(agent, monkeypatch, query):
+    configure_legal(agent, monkeypatch, query=query)
     save_plan(agent, monkeypatch)
     monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: (
         'The search found an original service provision.', {'sources': [{'url': 'https://example.test/service-rule'}]}))
@@ -223,7 +269,7 @@ def test_legal_admission_activates_required_reviews_and_freezes_override(agent, 
     row = workspace_service.submit(1, arguments)
     data = json.loads(row.data_json)
     assert data['_gap_plan']['scope'] == 'substantive'
-    assert data['_saved_draft_review'] and data['_research_follow_up']
+    assert not data.get('_saved_draft_review') and data['_research_follow_up']
     assert workspace_service.submit(1, arguments).id == row.id
     with pytest.raises(ValueError):
         workspace_service.submit(1, {**arguments, 'gap_plan_scope': 'narrow'})
@@ -297,16 +343,19 @@ def test_saved_draft_review_accounts_for_every_issue_and_tracks_plan_revision(pl
             data['plan_dispositions'] = [{'gap_id': issue['gap_id'], 'outcome': 'addressed',
                 'draft_excerpt': SOURCE, 'evidence_ids': [original['artifact_id']],
                 'explanation': 'The draft distinguishes rollback from completed recovery.'}]
+        if 'Previous rejected attempt:' in prompt:
+            data['correction_dispositions'] = [{'rejected_finding_index': 0, 'outcome': 'retained',
+                'finding_index': 0, 'reason': 'The finding is unchanged; the missing issue-plan treatment was added.'}]
         return schema.model_validate(data)
 
     monkeypatch.setattr(base, 'chat_completion_parse', parse)
     before = state(row)['draft']
-    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'stopped': True}
+    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'continued': True}
     assert not state(row)['chat_history']
     assert state(row)['draft'] == before
-    assert app.test_client().post(f'/api/workspace/runs/{row.id}/retry').status_code == 200
+    assert last_result(row)['error'] and row.status == 'running'
     include_disposition = True
-    assert tick(row) == {'continued': True}
+    assert operation(row, monkeypatch, 'analyze_material', REVIEW) == {'continued': True}
     accepted = last_result(row)
     assert accepted['plan_dispositions'][0]['gap_id'] == issue['gap_id']
     revised_issue = {key: issue[key] for key in service_question()}
@@ -397,7 +446,7 @@ def test_comparison_generators_inherit_legal_plan_requirement_and_block_judging(
     policies = [json.loads(run.data_json) for run in (row, first, peer)]
     assert all(data['_gap_plan'] == policies[0]['_gap_plan'] for data in policies)
     assert policies[0]['_gap_plan']['scope'] == 'substantive'
-    assert all(data['_saved_draft_review'] and data['_research_follow_up'] for data in policies)
+    assert all(not data.get('_saved_draft_review') and data['_research_follow_up'] for data in policies)
     assert generator_operation(peer, monkeypatch, 'save_gap_plan', plan_arguments()) == {'continued': True}
     finish(peer, monkeypatch, 'Saved peer legal review.')
     saved_peer = peer.result_json

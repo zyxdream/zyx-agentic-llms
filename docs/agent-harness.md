@@ -1078,23 +1078,84 @@ commit together. A failure leaves the previous Output and turn intact.
 
 ### Saved-draft review
 
-Set `WORKSPACE_SAVED_DRAFT_REVIEW=1` to require an evidence review on new runs
-that create or change the wording of a source-based Workspace draft. Admission
-freezes the setting for the run and its Workspace comparison generators. The
-controller uses `analyze_material(mode="saved_draft_review")` on the current
-candidate. The analysis role receives the complete draft, the assignment and
-clarifications, required original passages from saved source records, and prior
-open findings. Additional original passages may extend that evidence.
+Saved-draft review is optional for legal and general work. It is available as
+`analyze_material(mode="saved_draft_review")`; ordinary analysis can assess a
+focused question instead. There is no mandatory analysis/review cycle. The old
+`WORKSPACE_SAVED_DRAFT_REVIEW` setting and historical `_saved_draft_review` run
+flags no longer control availability or publication.
 
-The application records the exact draft, evidence scope and review findings.
-`complete_task` checks the saved review after the final lease and source checks.
-Changed draft wording, new evidence or a later clarification requires a current
-review. Correctable material findings must be addressed. A genuine evidence gap
-can support a qualified draft. If the gap prevents useful delivery, Workspace
-saves the explanation and keeps the previous Output. A withheld draft or failed
-generator leaves the comparison without a verdict until both products deliver.
-An execution failure uses the existing Retry path. The review records the
-model's assessment and the application verifies its scope and references.
+The reviewer receives the exact saved candidate, original evidence assembled
+from authorized source records, the assignment and clarifications, the selected
+analysis skills, controller focus and recorded material purposes. Model-facing
+materials expose canonical selectable evidence IDs, with original provenance
+retained server-side. The response schema constrains evidence choices when they
+fit the existing enum guard; backend validation always remains active. Large
+sets retain every material and explicitly fall back to runtime validation.
+
+No `draft_review_id` is required to publish. A supplied ID must match the actual
+candidate and evidence context; a stale reference can be omitted without a new
+formal review. A review records findings, not approval. The controller must
+address, qualify or explain known consequential findings. A review recommendation
+alone does not withhold a selected candidate. An explicit response-only completion
+with a withhold review retains the established withheld-deliverable behavior.
+
+### Saved error diagnostics and recovery
+
+Correctable review and tool-validation failures are saved as completed tool
+observations with `error=true`, a stable code, field issues, retry advice and a
+`diagnostic_step_id`. Rejected review output is not an accepted review artifact.
+Detailed records stay in `AgentStep.result_json.diagnostics`; no new table,
+artifact type or correction worker is introduced. Normal and Workspace-generator
+Retry preserve that diagnostic history. Fatal owned execution failures retain
+safe error metadata before stopping; a cancelled or replaced worker cannot write
+late diagnostics.
+
+Controller replay and compaction omit the private diagnostic bodies. They see
+only the actionable error observation. A controller-selected corrective review
+loads the prior rejected result from SQL. At most two unusable reviewer
+invocations are allowed for the same candidate/evidence/assignment/question and
+material-purpose context; rewriting instructions does not reset the allowance.
+Further unchanged attempts return a saved error without calling the reviewer.
+Provider transport retries remain separately bounded and recorded; malformed
+review output does not trigger a hidden provider-level correction loop.
+
+Procedure version 2 adds `ReviewResult.correction_dispositions` to the existing
+reviewer response. Initial reviews return `[]`. During a correction, each
+observable finding in the rejected response has a zero-based index and must
+appear once with a treatment: `retained`, `corrected` or `withdrawn`. Retained
+and corrected entries link to distinct current finding indices; withdrawals
+use a null target. Every entry explains its treatment, and retained fields must
+be unchanged. Additional findings are allowed. These are structural checks of
+accounting, not a judgment that the findings or withdrawal reasons are correct.
+Rejected findings remain unverified candidates.
+
+The corrective prompt includes the observable rejected result, its indices and
+field-specific errors against the same work state. It asks for the complete
+corrected review and explicit explanations for changes or withdrawals. Existing
+evidence, excerpt, prior accepted finding and issue-plan checks still validate
+the whole result. If a response has no extractable findings array, the receipt
+records `prior_finding_count=null` and the prompt explains that coverage cannot
+be checked; no findings are invented. A second invalid result exhausts the review
+allowance, returns control to the controller and does not require withholding
+otherwise useful work or prevent completion without an optional review ID.
+
+New attempts and accepted reviews record `procedure_version=2`. Correction
+receipts include `prior_attempt_id` and `prior_finding_count`; accepted reviews
+retain the dispositions and parent attempt identifier. Existing version 1
+reviews remain readable and can be referenced when their candidate/evidence
+bindings match. Missing historical versions are treated as version 1; unsupported
+versions cannot be referenced. Historical records are not rewritten. A version
+change alone does not reset the saved correction allowance. No new controller
+argument, model stage, worker, feature switch or database table is introduced.
+
+The existing Steps viewer exposes **View error details** through the authenticated
+`GET /api/workspace/runs/<run_id>/steps/<step_id>/diagnostics` endpoint. It checks
+run ownership, step membership and current source access. Progress polling never
+returns complete diagnostic bodies. Records contain observable visible output,
+validation errors, context fingerprints, model metadata and provider attempts;
+they exclude hidden/encrypted reasoning, credentials and raw HTTP envelopes.
+Interrupted calls may have unavailable output: the application does not reconstruct
+responses it never saved.
 
 The final response is user-facing prose, not a progress log. The controller is
 instructed to open with the result, organize multi-part answers with short Markdown
@@ -1147,8 +1208,8 @@ authorized original read. An unresolved question needs a recorded limitation.
 A later user clarification can narrow the assignment and remove a question.
 Legacy runs include saved findings and limitations in the reply, with a source
 location when available. The versioned concise-handoff behavior below instead
-checks their presence in the selected deliverable. With saved-draft review enabled, a changed outcome also
-requires a current review of the draft. Standalone web search summaries can
+checks their presence in the selected deliverable. A changed outcome makes an attached review stale,
+but does not require another formal review. Standalone web search summaries can
 identify leads. Workspace needs an available reader to verify their contents.
 
 ### Concise replies with the complete work in Output
@@ -1177,7 +1238,7 @@ a paragraph. Stale mappings and withheld, unselected or older candidates cannot
 satisfy the check. The accepted mappings and content digests are stored with the
 existing completion, turn and generator records. Adoption rechecks the saved
 generator identity. The application checks presence and identity, while the
-model and enabled saved-draft review judge substantive use of the evidence.
+controller and any selected analysis assess substantive use of the evidence.
 
 Publication no longer appends the research-findings list in this version. Saved
 question revisions return their exact `artifact_id`; the existing Steps saved-result
@@ -1212,11 +1273,21 @@ document metadata. It records the classification and reason in `_gap_plan`.
 The request field `gap_plan_scope` accepts `auto`, `substantive` or `narrow`.
 Retries reuse the decision and comparison generators inherit it.
 
-Substantive legal requests require an early saved plan and enable the research
-follow-up and saved-draft review requirements for that run. Requests for only
+Substantive legal requests require an early saved plan and enable research
+follow-up tracking. They do not require saved-draft review. Requests for only
 citations, quotation accuracy, formatting, descriptive summaries or clause
 wording receive the narrow classification. Mixed requests seeking legal advice,
 merits assessment or drafting receive substantive review.
+
+Task depth and source restrictions are separate decisions. A substantive
+assessment can be limited to supplied documents; a citation-only request can
+allow public-source research. Uploading documents alone does not restrict
+research. Admission recognizes noun-form requests such as “an assessment” or
+“an analysis,” as well as verbs. Supplied-only wording includes counted uploads
+and references such as “these materials.” Later explicit outside-research
+permission can lift an earlier restriction; a later supplied-only instruction
+can impose one. These deterministic wording rules remain bounded heuristics,
+not general natural-language understanding.
 
 The controller can read and search supplied sources to orient itself. It saves
 the issue plan before external research, substantive analysis or drafting.
@@ -1229,8 +1300,8 @@ The plan remains visible through compaction and Retry. Ordinary reads advance
 the investigation. Assignment clarifications and changed source versions require
 a current plan, and new material questions can be added while retaining prior
 identifiers. Legal source search accepts `research_id=null` to begin from an
-issue question. The final draft review receives the latest plan and original
-evidence, accounts for every material issue and binds its acceptance to the plan.
+issue question. An optional saved-draft review receives the latest plan and original
+evidence and accounts for each material issue. Its reference is bound to that plan.
 Delivered work includes the verified follow-up findings and remaining limitations;
 presentation version 1 permits answered findings in Output and keeps unresolved
 limitations in the reply.

@@ -476,18 +476,14 @@ def test_real_queue_saved_draft_review_repairs_source_error(
         return 'complete_task', {'response': 'Draft saved in Output.', 'candidate_id': 'working_draft',
                                  'draft_review_id': review_id}
 
-    def after_missing_review(request):
-        assert outputs(request)[-1]['code'] == 'missing_draft_review'
-        return review_request()
-
     def after_first_review(request):
         review = outputs(request)[-1]
         references['first_review'] = review['artifact_id']
         references['finding'] = review['findings'][0]['finding_id']
-        return publish_request(references['first_review'])
+        return revise(request)
 
     def revise(request):
-        assert outputs(request)[-1]['code'] == 'draft_review_needs_revision'
+        assert outputs(request)[-1]['findings'][0]['outcome'] == 'needs_revision'
         return 'revise_draft', {'target': 'working_draft', 'revision_mode': 'general_revision',
                               'instructions': 'Patch the finding and preserve the unrelated paragraph.',
                               'material_ids': [references['source']], 'domain': domain}
@@ -501,10 +497,8 @@ def test_real_queue_saved_draft_review_repairs_source_error(
         ('read_sources', {'artifact_id': None, 'ranges': [{'file_id': file_id, 'start': 0, 'end': len(source)}],
                           'start': 0, 'end': None}),
         draft_request,
-        publish_request(None),
-        after_missing_review,
+        lambda request: review_request(),
         after_first_review,
-        revise,
         lambda request: publish_request(references['first_review']),
         after_stale_review,
         lambda request: publish_request(outputs(request)[-1]['artifact_id']),

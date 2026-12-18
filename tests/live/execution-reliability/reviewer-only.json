@@ -1,0 +1,15 @@
+{
+  "do_not_upload": true,
+  "general": [
+    "09:42 establishes rollback start, not recovery",
+    "Checkout normalization at 09:47 is distinct from full recovery confirmation at 09:58",
+    "Transaction processing was not established as verified at 09:42",
+    "Preserve the planned 11:00 support update"
+  ],
+  "legal": [
+    "The support mailbox is not the designated notice mailbox",
+    "The record does not establish the contractual receipt that starts the cure period",
+    "Materiality is disputed and uncured status at termination is not established",
+    "Do not invent a termination date from missing contractual receipt"
+  ]
+}

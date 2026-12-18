@@ -54,7 +54,7 @@ def test_withheld_workspace_draft_preserves_peer_without_starting_judge(client, 
     monkeypatch.setitem(client.application.config, 'WORKSPACE_SAVED_DRAFT_REVIEW', True)
     comparison = admit(client, monkeypatch)
     a, b = start(comparison)
-    assert all(json.loads(row.data_json)['_saved_draft_review'] for row in (comparison.row, a, b))
+    assert all(not json.loads(row.data_json).get('_saved_draft_review') for row in (comparison.row, a, b))
     monkeypatch.setitem(client.application.config, 'WORKSPACE_SAVED_DRAFT_REVIEW', False)
     finish(b, monkeypatch, 'Saved peer result')
     peer = b.result_json

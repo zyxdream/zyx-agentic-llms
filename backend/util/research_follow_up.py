@@ -11,6 +11,7 @@ from sqlalchemy import or_
 from backend.database import db
 from backend.models import AgentArtifact, AgentStep, ChatThread, DocumentPreparation, DocumentPreparedArtifact, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
+from backend.util.tool_errors import ToolExecutionError
 
 
 KIND = 'research_follow_up'
@@ -144,10 +145,12 @@ def _revision_artifact_id(row, item, *, current_step_id):
     raise ValueError('The saved research-question revision is unavailable.')
 
 
-def _get_artifact(row, identifier, *, current_step_id=None, allow_earlier=False):
+def _get_artifact(row, identifier, *, current_step_id=None, allow_earlier=False, field="artifact_id"):
     artifact = db.session.get(AgentArtifact, identifier) if identifier else None
     if artifact is None:
-        raise ValueError('Use a saved source or read artifact that is available in this assignment.')
+        raise ToolExecutionError('research_invalid_artifact', 'Use a saved source or read artifact available in this assignment.',
+            issues=[{'path': [field], 'code': 'not_available', 'received': identifier}],
+            next_action='Copy an available original-read artifact ID from the returned choices; do not use a file ID.')
     step = db.session.get(AgentStep, artifact.step_id)
     if step is None or (step.state != 'ready' and step.id != current_step_id):
         raise ValueError('The referenced operation did not complete.')
@@ -180,7 +183,7 @@ def _returned_original(step, artifact_id, field):
 
 
 def _lead(row, artifact_id, source_id=None, *, opinion_id=None, current_step_id=None):
-    artifact, step, value = _get_artifact(row, artifact_id, current_step_id=current_step_id, allow_earlier=True)
+    artifact, step, value = _get_artifact(row, artifact_id, current_step_id=current_step_id, allow_earlier=True, field='source_artifact_id')
     origin = {'source_artifact_id': artifact.id, 'step_id': step.id, 'sequence': step.sequence}
     if artifact.kind == 'authority_research':
         source = next((entry for entry in value.get('sources', []) if entry['id'] == source_id), None)
@@ -258,7 +261,13 @@ def _attach(row, step, item, lead, *, conflict=None):
 
 def _new_question(row, step, key, question, consequence, *, origin_artifact_id=None, lead=None, group_key=None, order=None):
     question_id = str(uuid5(NAMESPACE_URL, f'{row.id}:research-follow-up:{key}'))
-    prior = next((item for item in records(row, current_step_id=step.id) if item['question_id'] == question_id), None)
+    saved = records(row, current_step_id=step.id)
+    prior = next((item for item in saved if item['question_id'] == question_id), None)
+    if prior is None and group_key is None:
+        normalize = lambda text: ' '.join(text.casefold().split())
+        prior = next((item for item in saved if item['status'] != 'superseded' and item['group_key'] is None
+                      and normalize(item['question']) == normalize(question)
+                      and normalize(item['consequence']) == normalize(consequence)), None)
     if prior is not None:
         return _attach(row, step, prior, lead) if lead and prior['status'] != 'superseded' else prior
     return _save(row, step, {'question_id': question_id, 'question': question, 'consequence': consequence,
@@ -312,14 +321,17 @@ def link_search(ops, question_id, result):
 
 
 def _original_evidence(ops, evidence_artifact_id, exact_quote):
-    artifact, step, value = _get_artifact(ops.row, evidence_artifact_id, allow_earlier=True)
+    artifact, step, value = _get_artifact(ops.row, evidence_artifact_id, allow_earlier=True, field='evidence_artifact_id')
     result = json.loads(step.result_json or '{}')
     if step.name not in READ_TOOLS or result.get('error') or not exact_quote or not exact_quote.strip():
-        raise ValueError('Supply a successful original read and an exact quotation from it.')
+        raise ToolExecutionError('research_original_read_required', 'Supply a successful original read and an exact quotation from it.',
+            issues=[{'path': ['evidence_artifact_id'], 'code': 'original_read_required', 'received': evidence_artifact_id},
+                    {'path': ['quote'], 'code': 'exact_original_quote_required', 'received': exact_quote}],
+            next_action='Use the saved artifact returned by a successful original read, and copy its exact wording.')
     if artifact.kind == 'authority_source' and value.get('role') == 'passage':
         if (step.name != 'read_authority' or result.get('passage_artifact_id') != artifact.id
                 or exact_quote not in value['text']):
-            raise ValueError('The quotation does not occur in the law passage returned by the reader.')
+            raise ToolExecutionError('research_quote_mismatch', 'The quotation does not occur in the original authority passage.', issues=[{'path': ['quote'], 'code': 'not_in_original', 'received': exact_quote}], next_action='Read the cited original passage and copy an exact quotation from it.')
         offset = value['start'] + value['text'].index(exact_quote)
         location = next((part for part in value.get('locations', [])
                          if part.get('start', offset) <= offset < part.get('end', offset + 1)), {})
@@ -361,7 +373,7 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
                     'prepared_artifact_id': ref['prepared_artifact_id'], 'start': start, 'end': end,
                     'title': upload.original_filename, 'quote_start': offset, 'quote_end': quote_end,
                     'location': location, 'quote': exact_quote}
-    raise ValueError('The quotation does not occur within the original uploaded ranges returned by the reader.')
+    raise ToolExecutionError('research_quote_mismatch', 'The quotation does not occur within the original uploaded ranges.', issues=[{'path': ['quote'], 'code': 'not_in_original', 'received': exact_quote}], next_action='Read the saved original range and copy its exact wording.')
 
 
 def _same_lead(lead, evidence):
@@ -394,9 +406,9 @@ def _validate_evidence(ops, item, args):
         matches_lead = _same_lead(candidate_lead, evidence)
     if not matches_lead:
         if not getattr(args, 'replacement_reason', None) or not args.replacement_reason.strip():
-            raise ValueError('Use a matching original passage, or explain why a verified replacement answers the question.')
+            raise ToolExecutionError('research_replacement_reason_required', 'Use a matching original passage, or explain why the verified replacement answers the question.', issues=[{'path': ['replacement_reason'], 'code': 'required_for_replacement'}], next_action='Attach the replacement source if needed; supply replacement_reason when resolving.')
         if item['group_key'] is None and not any(_same_lead(lead, evidence) for lead in item['choices']):
-            raise ValueError('Attach the replacement source to this question before using it.')
+            raise ToolExecutionError('research_replacement_not_attached', 'Attach the replacement source to this question before using it.', issues=[{'path': ['evidence_artifact_id'], 'code': 'replacement_not_attached', 'received': args.evidence_artifact_id}], next_action='Use action=attach with this question_id and the replacement source, then resolve with replacement_reason.')
         evidence['replacement_reason'] = args.replacement_reason
     return evidence
 
@@ -616,3 +628,18 @@ def completion_text(row):
         reference = f' ({"; ".join(_source_reference(source) for source in sources)})' if sources else ''
         lines.append(f'- {prefix}{_inline_text(item["finding"])}{reference}')
     return '\n\n### Research follow-up\n\n' + '\n'.join(lines) if lines else ''
+
+
+def recovery_choices(row, question_id):
+    """Existing authorized records, not fabricated read actions, help correct a save."""
+    question = next((q for q in context(row) if q['question_id'] == question_id), None)
+    passages = []
+    for artifact, step in (db.session.query(AgentArtifact, AgentStep)
+            .join(AgentStep, AgentStep.id == AgentArtifact.step_id)
+            .filter(AgentArtifact.run_id == row.id, AgentStep.state == 'ready',
+                    AgentArtifact.kind.in_(('source', 'authority_source')))):
+        field = 'passage_artifact_id' if artifact.kind == 'authority_source' else 'artifact_id'
+        if _returned_original(step, artifact.id, field):
+            passages.append({'evidence_artifact_id': artifact.id, 'kind': artifact.kind})
+    return {'question': question, 'original_reads': passages,
+            'clarifications': clarification_choices(row)}

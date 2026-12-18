@@ -169,14 +169,14 @@ SYSTEM = (
     "Prefer one combined entry per reference. Read the original passages needed for the change. Search results alone do not establish "
     "full-document coverage. Successive writes can extend or refine the same working_draft. The first edit of an upload uses the "
     "shared patch/rewrite engine on extracted text; leave source files unchanged.\n"
-    "Before complete_task, assess the actual assembled draft against the assignment and clarifications. For consequential source-based "
-    "claims, calculations, recommendations or requirements, use analyze_material with the exact saved candidate ID in target_ids and the "
-    "relevant original evidence in material_ids. Read the saved analysis and patch working_draft if it reveals a material defect. "
-    "Reread affected passages in the saved revision, including any affected dependent statements. A review applies to the saved candidate "
-    "it examined; check later changes before relying on that review. For a focused edit, compare the applied replacements and saved "
-    "revision with the exact base identified by revise_draft to confirm the change landed and unrelated text was preserved. "
-    "Use python_run for an exact comparison when needed and available. A direct reread can suffice for simple wording or formatting changes. "
-    "Report what was saved and disclose material evidence gaps or checks you could not finish.\n"
+    "Before completing, assess the actual saved work against the assignment and user clarifications. "
+    "Use original reading or analyze_material when a consequential question remains, the user requests an "
+    "assessment, or another check could materially change the deliverable. Choose the mode that answers "
+    "that need; do not routinely run ordinary analysis and saved-draft review for the same check. "
+    "Saved-draft review is optional. After an edit, inspect the changed passage and affected conclusions. "
+    "Address, qualify or explain known material findings. Describe only the checks actually completed. "
+    "When selecting analysis, use the exact saved candidate ID in target_ids and original evidence in material_ids. "
+    "For a focused edit, compare the saved change against the exact base identified by revise_draft.\n"
     "\n"
     "Follow user-requested revisions, including user-supplied facts, without requiring external "
     "verification merely to edit; do not call those changes independently verified. A request to "
@@ -233,7 +233,15 @@ PLANNING_AND_CLARIFICATION_GUIDANCE = (
     "citations, quotations or legal review; otherwise use general. Set domain explicitly on analyze_material, "
     "create_draft and revise_draft. Do not add legal guidance to general work.\n"
 )
-PLANNING_AND_CLARIFICATION_GUIDANCE += GENERAL_GUIDANCE
+PLANNING_AND_CLARIFICATION_GUIDANCE += GENERAL_GUIDANCE + (
+    '\nThe issue plan identifies questions; research-follow-up records own their status; reading notes '
+    'summarize the work. Plan-created questions are already registered: reuse their returned question_id '
+    'values for attachment and resolution. Notes do not close tracked questions.\n'
+    'After a tool error inspect its code, issues, retryable value and next_action. Correct the specified '
+    'input or choose an available alternative. Do not repeat an unchanged failed action. An optional review '
+    'failure does not by itself prevent completing the assignment. Preserve consequential limitations and '
+    'never report a failed check as completed.\n'
+)
 SYSTEM += PLANNING_AND_CLARIFICATION_GUIDANCE
 
 SKILL_PROCEDURE_GUIDANCE = (
@@ -581,18 +589,7 @@ def initialize(row):
             instructions += (
                 'Read supplied material as needed, then use save_gap_plan before research, substantive analysis '
                 'or drafting. Resolve the selected material questions and apply their findings to the deliverable. '
-                'Review a saved draft with analyze_material(mode="saved_draft_review") before publishing it.\n')
-        else:
-            instructions += '\n' + gap_plan.GENERAL_PROCEDURE
-    if data.get('_saved_draft_review'):
-        instructions += (
-            '\nSource-based drafts with a new title or body need a saved review before publication. '
-            'Call analyze_material with mode=saved_draft_review and target_ids=["working_draft"]. '
-            'Address its findings, then review the new candidate after changes. Pass the accepted review '
-            'artifact ID as complete_task.draft_review_id. When the review determines a material evidence '
-            'gap prevents draft delivery, use that review ID with candidate_id=null, no selected files, '
-            'and explain what is missing. A supported draft can still disclose a material limitation.\n'
-        )
+                'A separate saved-draft review is optional.\n')
     if data.get('_research_follow_up'):
         instructions += (
             '\nUse save_research_follow_up for specific research questions that could change a conclusion, edit, or '
@@ -745,7 +742,6 @@ def publish(row, args, step):
         review = citation_review.preflight(row, args.citation_review_results)
         if review['review_scope_ids']:
             review = {**review, 'presentation': 'details'}
-        _prepare_answer_only_permission(row, args, step)
         from backend.util.output_files import preflight_output_files
         verification = preflight_output_files(row, args.output_file_ids)
         from backend.workspace import comparisons
@@ -757,40 +753,9 @@ def publish(row, args, step):
         raise
 
 
-def _prepare_answer_only_permission(row, args, step):
-    """Assess an explicit editor restriction before the final publication locks."""
-    from backend.util import draft_review
-
-    if args.candidate_id is not None or args.draft_review_id is not None:
-        return
-    data = json.loads(row.data_json)
-    if not data.get('_saved_draft_review') or not (head := working_draft.ensure(row)):
-        return
-    candidate = AgentArtifact.query.filter_by(id=head, run_id=row.id, kind='draft').one()
-    source = _editor_write_source(row, step, candidate, data)
-    cached = json.loads(row.payload_json)['agent_context'].get('editor_write_check')
-    if _cached_editor_write_check(cached, service.fingerprint(source)):
-        return
-    try:
-        draft_review.preflight(row, step, None, None)
-    except draft_review.DraftReviewValidationError:
-        _resolve_editor_write_check(row, step, candidate)
-
-
 def preflight_saved_draft(row, args, step, candidate_id):
     from backend.util import draft_review
 
-    if candidate_id is None and args.draft_review_id is None:
-        data = json.loads(row.data_json)
-        if data.get('_saved_draft_review'):
-            cached = json.loads(row.payload_json)['agent_context'].get('editor_write_check')
-            if isinstance(cached, dict) and cached.get('decision') in ('forbidden', 'unclear'):
-                head = working_draft.ensure(row)
-                saved = AgentArtifact.query.filter_by(id=head, run_id=row.id, kind='draft').first() if head else None
-                if saved is not None:
-                    source = _editor_write_source(row, step, saved, data)
-                    if _cached_editor_write_check(cached, service.fingerprint(source)):
-                        return None
     result = draft_review.preflight(row, step, candidate_id, args.draft_review_id)
     if result and result.get('withheld') and args.output_file_ids:
         raise draft_review.DraftReviewValidationError(
@@ -958,7 +923,6 @@ def advance(self, workflow_id):
         return {'stale': True}
     row = db.session.get(service.Workflow, workflow_id)
     from backend.util import agent_context, live_progress
-    from backend.util.draft_review import DraftReviewExecutionError
     try:
         with service.execution(row.id, token), task_llm_usage_scope(row.chat_thread_id, LLM_USAGE_CHAT):
             if service.complete_published_answer(row):
@@ -1012,6 +976,7 @@ def advance(self, workflow_id):
                 for call in ordered_calls(calls):
                     add_step(row, 'tool', call['name'], call_id=call['call_id'], arguments={'raw': call['arguments']})
             else:
+                args = None
                 try:
                     args = agent_tools.arguments(step.name, json.loads(json.loads(step.arguments_json)['raw']))
                     if step.name == 'request_user_input':
@@ -1035,6 +1000,25 @@ def advance(self, workflow_id):
                     elif isinstance(exc, ValidationError):
                         result['issues'] = [{'path': list(e['loc']), 'code': e['type'], 'message': e['msg']}
                                             for e in exc.errors(include_input=False)]
+                    if 'diagnostics' not in result:
+                        diagnostic = {'attempt_id': str(uuid.uuid4()), 'stage': 'tool_arguments' if isinstance(exc, ValidationError) else 'tool_validation',
+                                      'exception_type': type(exc).__name__, 'message': str(exc),
+                                      'code': result.get('code', 'invalid_tool_arguments' if isinstance(exc, ValidationError) else 'tool_validation_failed'),
+                                      'issues': result.get('issues', []), 'finished_at': service.now().isoformat()}
+                        result['diagnostics'] = {'attempts': [diagnostic]}
+                    result.setdefault('code', 'invalid_tool_arguments' if isinstance(exc, ValidationError) else 'tool_validation_failed')
+                    result.setdefault('retryable', True)
+                    result.setdefault('next_action', 'Correct the specified input or choose another available action; do not repeat unchanged.')
+                    if step.name in ('save_research_follow_up', 'save_gap_plan'):
+                        from backend.util.research_follow_up import recovery_choices
+                        result['available_choices'] = recovery_choices(row, getattr(args, 'question_id', None))
+                        if step.name == 'save_gap_plan':
+                            from backend.util.gap_plan import _filenames
+                            data = json.loads(row.data_json)
+                            result['available_choices']['explicit_input_sources'] = sorted({
+                                'assignment', *_filenames(data),
+                                *(item['file_id'] for item in data['document_snapshot']['files'])})
+
                 rejection_key = result.get('rejection_key') if step.name == 'complete_task' else None
                 if rejection_key:
                     from backend.workspace import comparisons
@@ -1063,6 +1047,11 @@ def advance(self, workflow_id):
                         'search_sources', 'search_legal_sources', 'web_search', 'read_sources', 'read_documents',
                         'read_authority', 'analyze_material', 'lookup_courtlistener_citations'}:
                     result['research_observation_id'] = step.id
+                from backend.util.tool_errors import merge_diagnostics
+                result = merge_diagnostics(step.result_json, result)
+                if result.get('diagnostics'):
+                    result['diagnostic_step_id'] = step.id
+                    result['has_error_details'] = bool(result.get('error') or any(a.get('stage') != 'accepted' for a in result['diagnostics']['attempts']))
                 step.result_json, step.state = (service.encode(result), 'ready')
                 if tracking_research and not result.get('error'):
                     if operation in {'search_legal_sources', 'read_authority'}:
@@ -1073,7 +1062,7 @@ def advance(self, workflow_id):
                 if step.name == 'load_skill' and not result.get('error'):
                     skill_state.activate(
                         row, result.get('loaded', []), step.sequence)
-                step.summary_json = service.encode({key: value for key, value in result.items() if key in ('artifact_id', 'target', 'kind', 'title', 'error', 'message')})
+                step.summary_json = service.encode({key: value for key, value in result.items() if key in ('artifact_id', 'target', 'kind', 'title', 'error', 'message', 'code', 'retryable', 'has_error_details', 'diagnostic_step_id')})
                 if step.name in ('read_sources', 'read_documents'):
                     from backend.util.document_reading import references
                     refs = references(result)
@@ -1084,6 +1073,14 @@ def advance(self, workflow_id):
                     metadata = json.loads(step.summary_json or '{}')
                     metadata['reading_observation'] = reading_checkpoints.tool_observation(row, step, result)
                     step.summary_json = service.encode(metadata)
+                if result.get('error') and operation in ('analyze_material', 'save_research_follow_up'):
+                    # Later calls in this decision were chosen without seeing the error.
+                    # Supply matching observations, then let the controller decide again.
+                    skipped = {'error': True, 'code': 'skipped_after_tool_error',
+                               'message': 'Skipped after a tool error. Choose the next action using the saved feedback.'}
+                    for queued in steps(row).filter(AgentStep.sequence > step.sequence, AgentStep.state == 'queued'):
+                        queued.state, queued.updated_at = 'ready', service.now()
+                        queued.result_json = queued.summary_json = service.encode(skipped)
                 if rejection_key:
                     payload = json.loads(row.payload_json)
                     previous_rejection = payload.get('completion_rejection', payload.get('draft_review_rejection'))
@@ -1107,21 +1104,22 @@ def advance(self, workflow_id):
         dispatch(row, task_id=next_task_id)
         return {'continued': True}
     except (service.WorkflowStopped, PreparationError, ContextBudgetExceeded, SoftTimeLimitExceeded,
-            DraftReviewExecutionError,
             ControllerError, agent_context.CompactionError) as exc:
         db.session.rollback()
-        stop_owned_workflow(workflow_id, token, str(exc) or 'The agent worker reached its execution timeout. Click Retry to resume saved work.')
+        stop_owned_workflow(workflow_id, token, str(exc) or 'The agent worker reached its execution timeout. Click Retry to resume saved work.',
+            step_id=getattr(locals().get('step'), 'id', None), error_type=type(exc).__name__)
         return {'stopped': True}
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
         from flask import current_app
         current_app.logger.exception('Agent execution failed')
-        stop_owned_workflow(workflow_id, token, 'Agent processing failed. Click Retry to resume saved work.')
+        stop_owned_workflow(workflow_id, token, 'Agent processing failed. Click Retry to resume saved work.',
+            step_id=getattr(locals().get('step'), 'id', None), error_type=type(exc).__name__)
         raise
 
 def progress(row):
     history = [{'id': step.id, 'sequence': step.sequence, 'operation': step.name, 'status': step.state,
-                'result': json.loads(step.summary_json) if step.state == 'ready' and step.summary_json else None}
+                'result': json.loads(step.summary_json) if step.state in ('ready', 'failed', 'cancelled') and step.summary_json else None}
                for step in steps(row).filter_by(kind='tool').options(load_only(AgentStep.id, AgentStep.sequence, AgentStep.name, AgentStep.state, AgentStep.summary_json)).all()]
     artifacts = [{'id': saved.id, 'kind': saved.kind, 'url': f'workspace/runs/{row.id}/artifacts/{saved.id}'} for saved in db.session.query(AgentArtifact.id, AgentArtifact.kind).filter_by(run_id=row.id).all()]
     current = next((step['operation'] for step in history if step['status'] in ('running', 'waiting', 'queued')), 'choose_next_action')

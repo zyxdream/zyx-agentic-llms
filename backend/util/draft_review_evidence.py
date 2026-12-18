@@ -53,6 +53,7 @@ class _Evidence:
         self.visited = set()
         self.authority_runs = {row.id: True}
         self.source_used = False
+        self.material_uses = []
 
     def artifact(self, identifier):
         artifact = db.session.get(AgentArtifact, identifier)
@@ -131,6 +132,7 @@ class _Evidence:
         if explicit:
             raise ValueError('Additional evidence must be an original passage, not a search summary, notes, or analysis.')
         if artifact.kind == 'analysis':
+            self.material_uses.extend(value.get('material_uses', []))
             for source_id in _material_ids(value):
                 self.material(source_id)
             for target_id in value.get('resolved_target_ids', value.get('target_ids', [])):
@@ -311,6 +313,6 @@ def collect(row, candidate_id, *, through, additional_ids=(), retained_ids=(), i
     manifest = [record for record, _ in records] + unavailable
     if found_excerpt and not evidence.source_used:
         manifest.append({'status': 'navigation', 'reason': 'Search located an excerpt. Read original text before review.'})
-    return {'required': changed and source_used, 'manifest': manifest,
+    return {'required': changed and source_used, 'manifest': manifest, 'material_uses': evidence.material_uses,
             'materials': [material for _, material in records] if include_text else [],
             'unavailable': unavailable}

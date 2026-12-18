@@ -182,12 +182,9 @@ def submit(user_id, data, *, commit=True):
     data.update(gap_plan.admission(data, prior=prior_assignment))
     if current_app.config.get('WORKSPACE_HANDOFF_PRESENTATION'):
         data['_handoff_presentation'] = {'version': 1}
-    if current_app.config.get('WORKSPACE_SAVED_DRAFT_REVIEW'):
-        data['_saved_draft_review'] = True
     if current_app.config.get('WORKSPACE_RESEARCH_FOLLOW_UP'):
         data['_research_follow_up'] = True
     if gap_plan.substantive_legal(data):
-        data['_saved_draft_review'] = True
         data['_research_follow_up'] = True
     from backend.util import conversation_context
     data['_conversation_context_version'] = conversation_context.VERSION
@@ -466,7 +463,10 @@ def stop(row, message=None, cancelled=False):
     from backend.models import AgentStep
     interrupted = ('queued', 'running', 'waiting') if cancelled else ('running', 'waiting')
     reason = message or ('Request cancelled.' if cancelled else 'Request processing failed. Click Retry to resume saved work.')
-    AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(interrupted)).update({'state': 'cancelled' if cancelled else 'failed', 'summary_json': encode({'message': reason}), 'updated_at': now()}, synchronize_session='fetch')
+    for step in AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(interrupted)):
+        details = bool(json.loads(step.result_json or '{}').get('diagnostics'))
+        step.state, step.updated_at = ('cancelled' if cancelled else 'failed'), now()
+        step.summary_json = encode({'message': reason, **({'error': not cancelled, 'has_error_details': True} if details else {})})
     db.session.commit()
 
     comparisons.refresh_for_generator(row)
@@ -528,6 +528,8 @@ def retry(row):
     row.expected_task_id = row.lease_token = row.lease_until = None
     (row.dispatch_pending, row.updated_at, row.attempts) = (True, now(), 0)
     reset_completion_rejection(row)
-    AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running', 'cancelled'))).update({'state': 'queued', 'summary_json': None, 'result_json': None, 'updated_at': now()}, synchronize_session='fetch')
+    from backend.util.tool_errors import retry_result
+    for step in AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running', 'cancelled'))):
+        step.state, step.summary_json, step.result_json, step.updated_at = 'queued', None, retry_result(step.result_json), now()
     prepare_agent_dispatch(row)
     db.session.commit()

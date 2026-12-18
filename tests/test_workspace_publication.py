@@ -79,14 +79,10 @@ def test_answer_only_completion_checks_editor_permission_for_source_drafts(agent
                          'candidate_id': uid}) == {'continued': True}
         assert 'prohibited editor changes' in last_result(agent)['message']
     result = operation(agent, monkeypatch, 'complete_task', {'response': 'Analysis only.', 'candidate_id': None})
-    assert len(calls) == 1
+    assert len(calls) == int(attempt_editor_write)
     after = workspace_store.load(agent.draft_id)
     assert after['draft'] == before['draft'] and after['draft_version'] == before['draft_version']
-    if prohibited:
-        assert result == {'completed': True} and after['chat_history'][0][1] == 'Analysis only.'
-    else:
-        assert result == {'continued': True} and not after['chat_history']
-        assert last_result(agent)['code'] == 'missing_draft_review'
+    assert result == {'completed': True} and after['chat_history'][0][1] == 'Analysis only.'
 
 
 def test_editor_change_before_publication_keeps_freshness_protection(agent, app, monkeypatch):

@@ -4,6 +4,8 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from backend.util.tool_errors import controller_output, controller_result
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.models import AgentStep
@@ -86,7 +88,7 @@ def _groups(row, through):
                 raise CompactionError('A saved tool result has no matching decision. Check the saved steps before retrying.')
             expected.remove(step.call_id)
             groups[-1].steps.append(step)
-            groups[-1].items.append({'type': 'function_call_output', 'call_id': step.call_id, 'output': step.result_json})
+            groups[-1].items.append({'type': 'function_call_output', 'call_id': step.call_id, 'output': controller_output(step.result_json)})
     if expected:
         raise CompactionError('A saved tool request is still waiting for its result.')
     return groups
@@ -165,7 +167,7 @@ def _readable(groups):
                             'error': value.get('error'),
                             'message': value.get('message')}})
                     continue
-                result.append({'operation': step.name, 'call_id': step.call_id, 'result': json.loads(step.result_json)})
+                result.append({'operation': step.name, 'call_id': step.call_id, 'result': controller_result(json.loads(step.result_json))})
     return service.encode(result)
 
 

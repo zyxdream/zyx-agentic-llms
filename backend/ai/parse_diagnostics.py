@@ -59,15 +59,23 @@ def _capture(directory, raw, error, request_kwargs):
         logger.warning('Structured response diagnostic capture failed: %s', type(capture_error).__name__)
 
 
-def parse_response(client, request_kwargs):
+def parse_response(client, request_kwargs, diagnostics=None):
     directory = os.environ.get('LLM_PARSE_DIAGNOSTICS_DIR')
-    if not directory:
+    if not directory and diagnostics is None:
         return client.responses.parse(**request_kwargs)
     # The same SDK parser runs below; retaining the raw response makes its body
     # available if parsing raises. Request content and generation options match.
     raw = client.responses.with_raw_response.parse(**request_kwargs)
+    if diagnostics is not None:
+        from backend.util.tool_errors import capture_output
+        diagnostics['request_id'] = raw.http_response.headers.get('x-request-id')
+        try:
+            capture_output(diagnostics, json.loads(raw.http_response.content))
+        except (ValueError, UnicodeError):
+            diagnostics['output_availability'] = 'unavailable'
     try:
         return raw.parse()
     except ValidationError as error:
-        _capture(directory, raw, error, request_kwargs)
+        if directory and diagnostics is None:
+            _capture(directory, raw, error, request_kwargs)
         raise

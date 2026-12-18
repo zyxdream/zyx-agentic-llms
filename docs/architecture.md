@@ -54,6 +54,7 @@ flowchart LR
 - `backend/util/document_reading.py`: purpose-driven original reading, version-bound SQL navigation, presentation coverage and immutable working-note revisions. Uses existing run artifacts; no separate database or worker pipeline.
 - `backend/util/reading_checkpoints.py`: records tool observations received by the controller and which were considered in note saves/reviews; requires a notes decision before compacting unreviewed reading activity.
 - `backend/util/agent_context.py`: assembles controller inputs, preserves pinned reading notes, compacts older history into a conversation summary and checks the complete input budget.
+- `backend/util/tool_errors.py`: shared error observations, retained diagnostics and controller-safe projections over existing SQL steps; no separate recovery pipeline.
 - `backend/util/scoped_retrieval.py`, `backend/util/source_context.py`: structured source search, bounded shared excerpts, version-checked continuation and original-range reads.
 - `backend/util/source_matching.py`, `backend/util/source_fragments.py`: formatting-tolerant matching with original offsets, and discontinuous source-fragment candidates that preserve intervening text without classifying it as a header.
 - `backend/util/document_drafts.py`, `backend/util/document_exports.py`: shared uploaded/Workspace patch and rewrite authoring and export. `backend/documents/revisions.py` retains legacy helpers outside agent dispatch.

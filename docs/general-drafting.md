@@ -14,10 +14,10 @@ The original assignment and actual clarifications remain authoritative. The
 controller is instructed to inspect actual working content with `read_sources`
 when needed before completion; a candidate ID/title or save-success message alone
 does not establish fulfillment. It can choose more reading, revision, clarification,
-calculation or a target-bound `analyze_material` review. When saved-draft review
-is enabled at admission, a changed source-based draft requires a current review
-before delivery. The reviewer assesses the draft and evidence. The application
-checks the saved revision, evidence scope and disposition of material findings.
+calculation or a target-bound `analyze_material` review. Saved-draft review
+is optional for both legal and general drafts. The reviewer assesses the draft and
+evidence when selected. A supplied review reference must match the saved candidate
+and source context; no passing review record is required to deliver the work.
 See [saved-draft review](agent-harness.md#saved-draft-review).
 
 ## Material purposes

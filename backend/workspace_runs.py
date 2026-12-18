@@ -76,6 +76,24 @@ def progress(workflow_id):
     return service.status(service.owned(workflow_id, current_user.id),
                           revision=revision, include_revision=True)
 
+@bp.get('/<workflow_id>/steps/<step_id>/diagnostics')
+@auth_required
+@guarded
+def step_diagnostics(workflow_id, step_id):
+    from backend.models import AgentStep
+    row = service.owned(workflow_id, current_user.id)
+    validate_snapshot(row.user_id, row.chat_thread_id, json.loads(row.data_json)['document_snapshot'])
+    step = AgentStep.query.filter_by(id=step_id, run_id=row.id, kind='tool').first()
+    value = json.loads(step.result_json or '{}') if step else {}
+    if not value.get('diagnostics'):
+        raise service.WorkflowNotFound('Saved error details are unavailable')
+    from flask import make_response
+    response = make_response({'step_id': step.id, 'operation': step.name, 'state': step.state,
+                              'diagnostics': value['diagnostics']})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @bp.get('/<workflow_id>/artifacts/<artifact_id>')
 @auth_required
 @guarded

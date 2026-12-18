@@ -35,6 +35,26 @@ function ResearchFollowUpResult({content, onRead}) {
   </section>;
 }
 
+function ToolErrorDetails({content}) {
+  return <section aria-label="Saved error details">
+    <h4>Saved error details</h4>
+    <p>{content.operation?.replaceAll('_', ' ')} — {content.state}</p>
+    {(content.diagnostics?.attempts || []).map((attempt, index) => <section key={attempt.attempt_id || index}>
+      <h5>Attempt {index + 1}</h5>
+      <p>{attempt.message || attempt.stage}</p>
+      {attempt.exception_type && <p>Error: {attempt.exception_type}</p>}
+      {attempt.prior_step_id && <p>Correction of saved step {attempt.prior_step_id}</p>}
+      {!!attempt.issues?.length && <pre style={{whiteSpace: 'pre-wrap'}}>{JSON.stringify(attempt.issues, null, 2)}</pre>}
+      {attempt.rejected_output != null && <details><summary>Rejected review output</summary>
+        <pre style={{whiteSpace: 'pre-wrap'}}>{JSON.stringify(attempt.rejected_output, null, 2)}</pre>
+      </details>}
+      <details><summary>Recorded diagnostic data</summary>
+        <pre style={{whiteSpace: 'pre-wrap'}}>{JSON.stringify(attempt, null, 2)}</pre>
+      </details>
+    </section>)}
+  </section>;
+}
+
 export default function AgentProgress({ workflowId, draftId, value }) {
   const [saved, setSaved] = useState(null);
   const [artifact, setArtifact] = useState(null);
@@ -84,6 +104,16 @@ export default function AgentProgress({ workflowId, draftId, value }) {
       setError('');
     } catch (_) { if (current === version.current) setError('This saved result is unavailable.'); }
   };
+  const readError = async (stepId) => {
+    const current = version.current;
+    try {
+      await ensureHeaders();
+      const response = await axios.get(`${API_URL}workspace/runs/${workflowId}/steps/${stepId}/diagnostics`);
+      if (current !== version.current) return;
+      setArtifact({kind: 'tool_error', id: stepId, content: response.data});
+      setError('');
+    } catch (_) { if (current === version.current) setError('These saved error details are unavailable.'); }
+  };
   const download = async (file) => {
     const current = version.current;
     const artifactId = artifact.id;
@@ -121,6 +151,7 @@ export default function AgentProgress({ workflowId, draftId, value }) {
           {step.result?.message && <p>{step.result.message}</p>}
           {step.id === current?.step_id && current?.preview?.purpose && <p className="run-preview">{current.preview.purpose}</p>}
           {step.id === current?.step_id && current?.live?.text && <p className="run-live">{current.live.text}</p>}
+          {step.result?.has_error_details && <button type="button" onClick={() => readError(step.id)}>View error details</button>}
           {step.result?.artifact_id && <button type="button" onClick={() => read(step.result.artifact_id)}>View saved result</button>}
         </li>
       ))}</ol>
@@ -139,7 +170,8 @@ export default function AgentProgress({ workflowId, draftId, value }) {
       {artifact && <div>
         <button type="button" onClick={() => setArtifact(null)}>Close saved result</button>
         <div style={{ maxHeight: 400, overflow: 'auto' }}>
-          {artifact.kind === 'authority_research'
+          {artifact.kind === 'tool_error' ? <ToolErrorDetails content={artifact.content} />
+            : artifact.kind === 'authority_research'
             ? <AuthorityResearchResult content={artifact.content} onRead={read} />
             : artifact.kind === 'authority_source'
               ? <AuthoritySourceResult content={artifact.content} onRead={read} />

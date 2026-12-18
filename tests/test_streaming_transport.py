@@ -403,3 +403,46 @@ def test_writer_response_models_use_the_writer_budget():
     assert base._provider_budget(MarkdownRevisionResult) == writer
     assert base._provider_budget(Verdict) == (base.PROVIDER_ATTEMPT_SECONDS,
                                                base.PROVIDER_OPERATION_SECONDS)
+
+
+def test_review_diagnostics_capture_invalid_stream_output_without_hidden_reasoning(monkeypatch):
+    calls = []
+    install(monkeypatch, lambda request: calls.append(1) or sse.response(sse.message_deltas(['{"verdict":', '42}'])))
+    diagnostics = {}
+    assert base.chat_completion_parse('Check this.', Verdict, model='gpt-6-luna', reasoning_effort=None,
+                                     diagnostics=diagnostics, retry_invalid_output=False) is None
+    assert len(calls) == 1
+    attempt, = diagnostics['provider_attempts']
+    assert attempt['output_text'] == '{"verdict":42}'
+    assert attempt['exception_type'] == 'ValidationError'
+    assert attempt['issues'][0]['loc'] == ('verdict',)
+    assert 'encrypted_content' not in str(diagnostics)
+
+
+def test_review_diagnostics_exclude_reasoning_from_completed_responses(monkeypatch):
+    install(monkeypatch, lambda request: sse.response(sse.completed([
+        sse.reasoning_item('DO_NOT_RETAIN'), sse.message_item('{"verdict":"ok"}')])))
+    diagnostics = {}
+    assert base.chat_completion_parse('Check this.', Verdict, model='gpt-6-luna', reasoning_effort=None,
+                                      diagnostics=diagnostics, retry_invalid_output=False).verdict == 'ok'
+    assert 'DO_NOT_RETAIN' not in str(diagnostics)
+    assert diagnostics['provider_attempts'][0]['response_id'] == 'resp_offline'
+
+
+def test_dynamic_review_schema_runs_through_actual_sdk_decoding(monkeypatch):
+    import json
+    from backend.util.draft_review import _response_model
+    schema, constrained = _response_model([{'artifact_id': 'upload-source-a'}, {'artifact_id': 'passage-source-b'}])
+    value = {'delivery': 'draft', 'summary': 'Checked.', 'findings': [{
+        'previous_finding_id': None, 'issue': 'Timing', 'draft_excerpt': 'Started at 09:42.',
+        'evidence_ids': ['upload-source-a'], 'outcome': 'supported',
+        'explanation': 'The original record confirms this.', 'missing_evidence': None}], 'plan_dispositions': []}
+    seen = []
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return sse.response(sse.completed([sse.message_item(json.dumps(value))]))
+    install(monkeypatch, handler)
+    result = base.chat_completion_parse('Check the saved work.', schema, model='gpt-6-luna', reasoning_effort=None,
+                                       diagnostics={}, retry_invalid_output=False)
+    assert constrained and result.findings[0].evidence_ids == ['upload-source-a']
+    assert seen[0]['text']['format']['schema']['$defs']['ReviewFinding']['properties']['evidence_ids']['items']['enum'] == ['passage-source-b', 'upload-source-a']

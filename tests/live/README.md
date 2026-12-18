@@ -438,3 +438,16 @@ The local Excel collector was repaired to support absent optional raw capture
 and preserve same-named artifacts in separate artifact-ID directories. Evidence,
 limitations and verification commands are in each run's `REPORT.md`,
 `quality-review.json` and `RUN-NOTES.md`.
+
+- [execution-reliability](execution-reliability/README.md): two explicitly
+  authorized Workspace-only supplied-record runs completed on 18 December 2026.
+  Both preserved the expected findings and published once without formal review;
+  one issue-plan source error was saved and corrected. Neither used external
+  research or a comparison judge. Recorded limitations include admission wording
+  gaps and no live exercise of the optional reviewer failure path.
+- [review-correction](review-correction/README.md): two authorized isolated
+  reviewer-stage checks completed on 18 December 2026 using saved synthetic
+  general/legal work and procedure version 2. General review passed first time;
+  legal review corrected one noncontiguous excerpt and retained all eight
+  findings unchanged. This is real-model review/correction evidence, not a live
+  controller, publication, research or product-comparison test.
