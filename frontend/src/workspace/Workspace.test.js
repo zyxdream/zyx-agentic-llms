@@ -555,6 +555,47 @@ test('restores a failed ChatGPT download and retries through its saved compariso
   expect(posts[0].data).toEqual({});
 });
 
+test('retries Workspace in the latest failed product comparison after reload', async () => {
+  const normal = axios.getMockImplementation();
+  const workspace = {run_id: 'wf_workspace', model: snapshots['openai-sol'], status: 'failed',
+    ready: true, value: {error_message: 'Draft check failed.'}};
+  const chatgpt = {run_id: 'wf_chatgpt', model: chatgptSnapshot, status: 'completed',
+    ready: true, value: {response: 'Preserved ChatGPT reply.'}};
+  const failed = comparison({status: 'failed', ready: true, generators_completed: false,
+    models: ['openai-sol', 'chatgpt-web'], generators: [workspace, chatgpt], judges: []});
+  const older = {...failed, run_id: 'wf_older'};
+  const submitted = (run, query) => ({id: run.run_id, run_id: run.run_id, query,
+    metadata: {comparison_id: run.run_id, comparison_models: ['openai-sol', 'chatgpt-web']}});
+  const retryPath = '/comparisons/wf_compare/generators/wf_workspace/retry';
+  const runningWorkspace = {...workspace, status: 'running', ready: false, value: null};
+  let retried = false;
+  axios.mockImplementation(async request => {
+    if (request.url.endsWith('/conversations/chat')) return {data: {...state, active_run: null,
+      history: [submitted(older, 'Earlier failed comparison.'), submitted(failed, 'Latest failed comparison.')],
+      comparisons: [failed, older]}};
+    if (request.url.endsWith(retryPath)) {
+      retried = true;
+      return {data: runningWorkspace};
+    }
+    if (request.url.endsWith('/comparisons/wf_compare')) return {data: retried
+      ? {...failed, status: 'running', ready: false, generators: [runningWorkspace, chatgpt]} : failed};
+    if (request.url.endsWith('/comparisons/wf_older')) return {data: older};
+    return normal(request);
+  });
+  render(<Workspace />);
+  const latest = (await screen.findByText('Latest failed comparison.')).closest('article');
+  const earlier = screen.getByText('Earlier failed comparison.').closest('article');
+  const label = 'Retry OpenAI GPT-6.1 Sol';
+  const retry = await within(latest).findByRole('button', {name: label});
+  expect(within(earlier).queryByRole('button', {name: label})).not.toBeInTheDocument();
+  fireEvent.click(retry);
+  await within(latest).findAllByText('Running');
+  expect(within(latest).getByText('Preserved ChatGPT reply.')).toBeInTheDocument();
+  const posts = axios.mock.calls.map(([request]) => request).filter(request => request.method === 'post');
+  expect(posts).toHaveLength(1);
+  expect(posts[0].url).toMatch(new RegExp(`${retryPath}$`));
+});
+
 test('blocks external auto-adoption conflicts with discard-only recovery', async () => {
   const normal = axios.getMockImplementation();
   const finished = comparison({

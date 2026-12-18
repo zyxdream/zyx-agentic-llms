@@ -85,7 +85,8 @@ function differenceLabel(tier) {
 
 export default function ComparisonView({
   run, models = [], controlBusy, onStop, onGeneratorAction, onJudgeRetry,
-  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false, readOnly = false, inlineResultId
+  onOpenOutput, onSelect, onDiscard, selectionBusy = false, selectionBlocked = false, readOnly = false,
+  allowGeneratorRetry = false, inlineResultId
 }) {
   const generators = run.generators || [];
   const judges = run.judges || [];
@@ -150,7 +151,7 @@ export default function ComparisonView({
       </header>
       {selected === generator.run_id && <p className="comparison-final" role="status">{run.selection?.automatic ? 'Final Output adopted automatically' : 'Final Output chosen'}</p>}
       {generator.status === 'failed' && generator.value?.error_message && generator.retry_mode !== 'blocked' && <p className="comparison-error" role="alert">{generator.value.error_message}</p>}
-      {onGeneratorAction && (!readOnly || recovery) && generator.status === 'failed' && !withheld && generator.retry_mode !== 'blocked' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>{recovery || `Retry ${modelLabel(models, generator.model)}`}</button>}
+      {onGeneratorAction && (!readOnly || recovery || allowGeneratorRetry) && generator.status === 'failed' && !withheld && generator.retry_mode !== 'blocked' && <button type="button" className="subtle-button" disabled={controlBusy} onClick={() => onGeneratorAction(generator.run_id, 'retry')}>{recovery || `Retry ${modelLabel(models, generator.model)}`}</button>}
       {generator.status === 'failed' && generator.retry_mode === 'blocked' && <p className="comparison-error" role="alert">Workspace could not verify the submitted ChatGPT turn. This comparison cannot be retried safely.</p>}
       {!readOnly && generator.status === 'awaiting_user_confirmation' && <RequestUserInputPanel key={generator.run_id} request={generator.value?.confirmation || generator.value || {}} loading={controlBusy} onSubmit={decision => onGeneratorAction(generator.run_id, 'confirm', {decision})} onCancel={onStop}/>}
       {(generator.status === 'completed' || withheld) && generator.value && generator.run_id !== inlineResultId && <details className="comparison-result">

@@ -37,8 +37,8 @@ export default function ConversationView({content, run, comparisons = {}, active
   const comparisonIdFor = turn => turn.metadata?.comparison_id || turn.metadata?.adopted_comparison_id ||
     (comparisons[turn.run_id] || turn.metadata?.adopted_generator_run_id ? turn.run_id : null);
   const currentInHistory = content.history.some(turn => comparisonIdFor(turn) === run?.run_id);
-  const renderComparison = (comparison, comparisonId, readOnly = false, inlineResultId) => <ComparisonView run={comparison}
-    models={models} readOnly={readOnly} inlineResultId={inlineResultId}
+  const renderComparison = (comparison, comparisonId, readOnly = false, inlineResultId, allowGeneratorRetry = false) => <ComparisonView run={comparison}
+    models={models} readOnly={readOnly} inlineResultId={inlineResultId} allowGeneratorRetry={allowGeneratorRetry}
     controlBusy={controlBusy || (readOnly && (busy || active || !!content.pending_comparison_id))}
     onStop={onComparisonStop} onGeneratorAction={(id, verb, data) => onGeneratorAction(id, verb, data, comparisonId)}
     onJudgeRetry={onJudgeRetry} onOpenOutput={generator => onOpenOutput(generator, comparisonId)}
@@ -57,12 +57,13 @@ export default function ConversationView({content, run, comparisons = {}, active
       const awaitingPublication = !!turn.metadata?.comparison_id;
       const workspace = productComparison ? comparison?.generators?.[0] : null;
       const savedResponse = workspace?.status === 'completed' ? workspace.value?.response : turn.response;
+      const latestFailedProduct = productComparison && comparison?.status === 'failed' && turn === content.history.at(-1);
       const loadingComparison = <p role="status">{comparison?.loadError ? 'Saved comparison details could not be loaded.' : 'Loading saved comparison…'}</p>;
       return <article className="conversation-turn" key={turn.id}>
       <div className="user-bubble"><h3 className="sr-only">You</h3><p className="user-message">{turn.query}</p>{promptAttachments(turn.metadata).length > 0 && <div className="message-attachments" aria-label="Message attachments">{promptAttachments(turn.metadata).map((file, index) => <button key={`${file.id}:${index}`} title={file.name} disabled={!file.id} onClick={() => onOpenAttachment(file.id)}>{file.name}</button>)}</div>}</div>
       {awaitingPublication && <>
         {savedResponse && <div className="assistant-message"><h3>Workspace result</h3><div className="markdown-body" dangerouslySetInnerHTML={{__html: renderDocumentMarkdown(savedResponse)}}/><CitationAudit review={workspace?.value?.citation_review || turn.metadata?.citation_review}/></div>}
-        {comparison?.comparison ? renderComparison(comparison, comparisonId, comparisonId !== run?.run_id, workspace?.run_id) : loadingComparison}
+        {comparison?.comparison ? renderComparison(comparison, comparisonId, comparisonId !== run?.run_id, workspace?.run_id, latestFailedProduct) : loadingComparison}
       </>}
       {comparisonId && !awaitingPublication && <details className="comparison-history"><summary>{productComparison ? 'Comparing products' : 'Comparing models'}{chosen ? ` · Final Output: ${modelLabel(models, chosen.model)}` : ''}</summary>
         {comparison?.comparison
