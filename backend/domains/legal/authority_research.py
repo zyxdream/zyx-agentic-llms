@@ -1395,9 +1395,14 @@ def search(ops, args):
     """
     from backend.domains.legal import authority_sources
     parent = args.research_id
-    record = copy.deepcopy(resolve_artifact(ops, parent, RESEARCH_KIND))
+    if parent is None:
+        if args.authority_ids:
+            raise ValueError('Use an existing research_id when selecting authority_ids.')
+        record = _new_record(args.query)
+    else:
+        record = copy.deepcopy(resolve_artifact(ops, parent, RESEARCH_KIND))
     selected = _selected(record, args.authority_ids)
-    head = lineage_head(ops, parent, authority_ids=args.authority_ids)
+    head = lineage_head(ops, parent, authority_ids=args.authority_ids) if parent else None
     if head != parent:
         parent = head
         record = copy.deepcopy(resolve_artifact(ops, parent, RESEARCH_KIND))

@@ -146,6 +146,7 @@ def submit(user_id, data, *, commit=True):
         data = attach_model_settings(data, previous)
         if (existing.user_id != user_id or existing.chat_thread_id != draft_id
                 or any((previous.get(key) != data.get(key) for key in ('query', 'selected_section', 'draft_mode')))
+                or previous.get('gap_plan_scope', 'auto') != data.get('gap_plan_scope', 'auto')
                 or run_model_settings(previous) != run_model_settings(data)
                 or model_catalog.normalize_selection(previous.get('model_selection'))
                     != model_catalog.normalize_selection(data.get('model_selection'))
@@ -172,9 +173,19 @@ def submit(user_id, data, *, commit=True):
     data['conversation_id'] = data['chat_thread_id'] = chat.public_id
     data['draft_document_id'] = document.public_id
     data['_source_context_version'] = 1
+    from backend.util import gap_plan
+    from backend.models import ConversationTurn
+    prior_turn = ConversationTurn.query.filter_by(chat_thread_id=draft_id).order_by(
+        ConversationTurn.position.desc()).first()
+    prior_run = db.session.get(Workflow, prior_turn.run_id) if prior_turn and prior_turn.run_id else None
+    prior_assignment = json.loads(prior_run.data_json) if prior_run else None
+    data.update(gap_plan.admission(data, prior=prior_assignment))
     if current_app.config.get('WORKSPACE_SAVED_DRAFT_REVIEW'):
         data['_saved_draft_review'] = True
     if current_app.config.get('WORKSPACE_RESEARCH_FOLLOW_UP'):
+        data['_research_follow_up'] = True
+    if gap_plan.substantive_legal(data):
+        data['_saved_draft_review'] = True
         data['_research_follow_up'] = True
     from backend.util import conversation_context
     data['_conversation_context_version'] = conversation_context.VERSION

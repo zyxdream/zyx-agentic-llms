@@ -20,6 +20,7 @@ from backend.util import working_draft
 from backend.util import skill_state
 from backend.util.document_preparation import PreparationError
 from backend.util.document_drafts import CONDITION_STRENGTH_GUIDANCE, GENERAL_SOURCE_GUIDANCE
+from backend.util.gap_plan import GENERAL_GUIDANCE
 from backend.util.task_analytics import task_llm_usage_scope, LLM_USAGE_CHAT
 from backend.ai import agent_tools
 from backend.ai import model_settings
@@ -232,6 +233,7 @@ PLANNING_AND_CLARIFICATION_GUIDANCE = (
     "citations, quotations or legal review; otherwise use general. Set domain explicitly on analyze_material, "
     "create_draft and revise_draft. Do not add legal guidance to general work.\n"
 )
+PLANNING_AND_CLARIFICATION_GUIDANCE += GENERAL_GUIDANCE
 SYSTEM += PLANNING_AND_CLARIFICATION_GUIDANCE
 
 SKILL_PROCEDURE_GUIDANCE = (
@@ -549,6 +551,18 @@ def initialize(row):
                         escape(service.encode(sections['current_attachments'])),
                         '</current_attachments>']
     instructions = system_instructions()
+    from backend.util import gap_plan
+    if gap_plan.substantive_legal(row) or gap_plan.general_substantive(row):
+        instructions += ('\nThe application has classified this request as '
+                         + data['_gap_plan']['domain'] + ' ' + data['_gap_plan']['scope'] + '. '
+                         + data['_gap_plan']['reason'] + '\n')
+        if gap_plan.substantive_legal(row):
+            instructions += (
+                'Read supplied material as needed, then use save_gap_plan before research, substantive analysis '
+                'or drafting. Resolve the selected material questions and apply their findings to the deliverable. '
+                'Review a saved draft with analyze_material(mode="saved_draft_review") before publishing it.\n')
+        else:
+            instructions += '\n' + gap_plan.GENERAL_PROCEDURE
     if data.get('_saved_draft_review'):
         instructions += (
             '\nSource-based drafts with a new title or body need a saved review before publication. '
@@ -697,8 +711,9 @@ def model_request(row):
 def publish(row, args, step):
     """Publish atomically, including validation errors returned as observations."""
     try:
-        from backend.util import research_follow_up
+        from backend.util import research_follow_up, gap_plan
         from backend.domains.legal import citation_review
+        gap_plan.preflight(row, step, args.response, args.candidate_id)
         research_follow_up.preflight(row)
         review = citation_review.preflight(row, args.citation_review_results)
         _prepare_answer_only_permission(row, args, step)

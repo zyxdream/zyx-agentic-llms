@@ -23,6 +23,10 @@ REVIEW_INSTRUCTIONS = (
     'calculations, recommendations, and requirements. Check claims and related conclusions against the '
     'original passages, including conflicting evidence and material omissions. Distinguish user instructions '
     'and assumptions from independently established facts. Return an entry for each material check. '
+    'Independently consider additional material omissions revealed by the assignment or evidence, including '
+    'missing prerequisites, exceptions, dependencies and alternative explanations. Report a defect when a '
+    'material issue is absent, its qualification is inadequate, or its treatment exceeds the evidence. '
+    'Identify the correction or further evidence needed. '
     'Supported claims need a verbatim draft excerpt and supporting original evidence IDs. For an omission, '
     'name the missing requirement and identify what must change. When a draft already states an adequate '
     'qualification, quote it verbatim and name the missing evidence. Record any known unavailable evidence '
@@ -32,6 +36,7 @@ REVIEW_INSTRUCTIONS = (
     'the remaining draft meets the assignment. Use needs_revision for fixable defects. Delivery is draft '
     'while a draft can fulfill the assignment with supported corrections or qualifications. Choose withhold '
     'only when missing evidence prevents a useful draft for the assignment and record the missing evidence. '
+    'For reviews without an issue plan, return an empty plan_dispositions list. '
     'Summarize the review and actionable limitations for the controller.'
 )
 
@@ -48,12 +53,23 @@ class Finding(BaseModel):
     missing_evidence: str | None
 
 
+class PlanDisposition(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    gap_id: str = Field(min_length=1, pattern=r'\S')
+    outcome: Literal['addressed', 'qualified', 'inapplicable', 'needs_revision']
+    draft_excerpt: str | None
+    evidence_ids: list[str]
+    explanation: str = Field(min_length=1, pattern=r'\S')
+
+
 class ReviewResult(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
     delivery: Literal['draft', 'withhold']
     summary: str = Field(min_length=1, pattern=r'\S')
     findings: list[Finding] = Field(min_length=1)
+    plan_dispositions: list[PlanDisposition] = Field(default_factory=list)
 
 
 class DraftReviewExecutionError(RuntimeError):
@@ -86,6 +102,38 @@ def _open_findings(review):
 
 def _follow_up_evidence_ids(follow_ups):
     return [item['evidence']['artifact_id'] for item in follow_ups if item.get('evidence')]
+
+
+def _issue_plan(row, through):
+    from backend.util import gap_plan
+
+    return gap_plan.require_current(row, through) if gap_plan.substantive_legal(row) else None
+
+
+def _plan_dispositions(result, draft, scope, plan):
+    from backend.util import gap_plan
+    from backend.util.document_drafts import draft_to_markdown
+
+    expected = {item['gap_id'] for item in gap_plan.material_gaps(plan)}
+    available = {item['artifact_id'] for item in scope['materials']}
+    title, content = draft.get('title') or '', draft_to_markdown(draft)
+    dispositions = {}
+    for item in result.plan_dispositions:
+        if item.gap_id not in expected or item.gap_id in dispositions:
+            raise ValueError('Review must identify each material issue-plan gap exactly once.')
+        if not set(item.evidence_ids) <= available:
+            raise ValueError('Issue-plan review cited evidence that Workspace did not supply to the reviewer.')
+        excerpt = item.draft_excerpt
+        if excerpt is not None and (not excerpt.strip() or (excerpt not in title and excerpt not in content)):
+            raise ValueError('Issue-plan review cited wording that is absent from the saved draft.')
+        if item.outcome in {'addressed', 'qualified'} and not excerpt:
+            raise ValueError('An addressed or qualified issue needs the exact treatment in the saved draft.')
+        if item.outcome in {'addressed', 'inapplicable'} and not item.evidence_ids:
+            raise ValueError('An addressed or inapplicable issue needs supporting original evidence.')
+        dispositions[item.gap_id] = item.model_dump()
+    if expected != dispositions.keys():
+        raise ValueError('Review omitted one or more material issue-plan gaps.')
+    return list(dispositions.values())
 
 
 def _findings(result, draft, scope, prior_findings):
@@ -148,6 +196,7 @@ def analyze(ops, args):
     retained_ids = (prior_review or {}).get('additional_ids', [])
     additional_ids = list(dict.fromkeys(args.material_ids))
     follow_ups = research_follow_up.outcomes(ops.row)
+    plan = _issue_plan(ops.row, ops.step.sequence)
     scope = draft_review_evidence.collect(ops.row, head, through=ops.step.sequence,
                                           additional_ids=[*additional_ids, *_follow_up_evidence_ids(follow_ups)],
                                           retained_ids=retained_ids)
@@ -159,6 +208,7 @@ def analyze(ops, args):
         + '\nSaved draft:\n' + service.encode({'title': draft.get('title'), 'markdown': draft_to_markdown(draft)})
         + '\nPrior open findings:\n' + service.encode(prior_findings)
         + '\nEvidence unavailable to this review:\n' + service.encode(scope['unavailable'])
+        + ('\nCurrent issue plan:\n' + service.encode(plan) if plan else '')
         + ('\nResolved research follow-ups:\n' + service.encode(follow_ups) if follow_ups else '')
         + '\nOriginal evidence:\n' + service.encode(scope['materials'])
     )
@@ -166,6 +216,15 @@ def analyze(ops, args):
     if follow_ups:
         procedure += ('\nCheck that the saved draft accounts for material findings and limitations from the '
                       'research follow-ups. Use the original evidence to evaluate the findings.')
+    if plan:
+        procedure += (
+            '\nCheck the exact saved draft against the latest issue plan and original evidence. '
+            'Return one plan_dispositions entry for every material gap_id. Choose addressed for supported '
+            'treatment, qualified for an exact adequate limitation, or inapplicable with original evidence '
+            'showing why the issue does not apply. Use needs_revision when treatment is missing, inadequate '
+            'or exceeds the evidence, and identify the correction needed. Include the exact draft excerpt '
+            'for addressed and qualified outcomes. Evidence IDs identify original materials supplied here. '
+            'Continue independently checking for material issues beyond the saved plan.')
     service.before_call()
     try:
         result = chat_completion_parse(prompt, ReviewResult, model=analysis['model'],
@@ -184,6 +243,7 @@ def analyze(ops, args):
         raise DraftReviewExecutionError('Workspace could not complete the draft review. Click Retry to resume.')
     try:
         findings = _findings(result, draft, scope, prior_findings)
+        plan_dispositions = _plan_dispositions(result, draft, scope, plan)
     except ValueError as exc:
         raise DraftReviewExecutionError(f'{exc} Click Retry to review the saved draft again.') from exc
 
@@ -197,9 +257,14 @@ def analyze(ops, args):
     }
     if follow_ups:
         saved['research_follow_up_digest'] = service.fingerprint(follow_ups)
+    if plan:
+        from backend.util import gap_plan
+        saved.update(gap_plan_id=plan['artifact_id'], gap_plan_digest=gap_plan.plan_digest(plan),
+                     plan_dispositions=plan_dispositions)
     review_id = ops.save(REVIEW_KIND, saved)
     return {'artifact_id': review_id, 'kind': REVIEW_KIND, 'candidate_id': head,
             'delivery': result.delivery, 'findings': findings, 'summary': result.summary,
+            'plan_dispositions': plan_dispositions,
             'unavailable_evidence': scope['unavailable'],
             'message': 'Use this exact artifact ID as draft_review_id when completing this candidate.'}
 
@@ -217,6 +282,9 @@ def preflight(row, step, selected_candidate_id, review_id):
     answers_digest = service.fingerprint(clarifications(row, step.sequence))
     follow_ups = research_follow_up.outcomes(row)
     follow_up_digest = service.fingerprint(follow_ups) if follow_ups else None
+    plan = _issue_plan(row, step.sequence)
+    from backend.util import gap_plan
+    gap_plan_digest = gap_plan.plan_digest(plan) if plan else None
     retained_ids = review['additional_ids'] if review else ()
     try:
         scope = draft_review_evidence.collect(row, head, through=step.sequence,
@@ -225,10 +293,10 @@ def preflight(row, step, selected_candidate_id, review_id):
     except ValueError as exc:
         raise DraftReviewValidationError('stale_draft_review', head,
             'Review the current draft again using evidence still authorized for this request.',
-            state=[digest, answers_digest, follow_up_digest]) from exc
-    if not scope['required'] and not _open_findings(review) and not follow_ups:
+            state=[digest, answers_digest, follow_up_digest, gap_plan_digest]) from exc
+    if not scope['required'] and not _open_findings(review) and not follow_ups and not plan:
         return None
-    state = [digest, answers_digest, scope['manifest'], follow_up_digest]
+    state = [digest, answers_digest, scope['manifest'], follow_up_digest, gap_plan_digest]
     if not review:
         raise DraftReviewValidationError('missing_draft_review', head,
             'Use analyze_material in saved_draft_review mode on the current working draft.', state=state)
@@ -236,9 +304,10 @@ def preflight(row, step, selected_candidate_id, review_id):
             or review['procedure_version'] != PROCEDURE_VERSION
             or review['clarifications_digest'] != answers_digest
             or review.get('research_follow_up_digest') != follow_up_digest
+            or review.get('gap_plan_digest') != gap_plan_digest
             or review['evidence_manifest'] != scope['manifest']):
         raise DraftReviewValidationError('stale_draft_review', head,
-            'The draft, evidence, clarifications or research follow-ups changed. Review the current working draft again.',
+            'The draft, evidence, clarifications, issue plan or research follow-ups changed. Review the current working draft again.',
             state=state)
     if review['review_id'] != review_id:
         raise DraftReviewValidationError('invalid_draft_review', head,
@@ -251,6 +320,12 @@ def preflight(row, step, selected_candidate_id, review_id):
                 'The review found missing evidence that prevents delivery. Complete with candidate_id=null and explain the gap.',
                 state=state, findings=_open_findings(review))
     else:
+        plan_blocking = [item for item in review.get('plan_dispositions', []) if item['outcome'] == 'needs_revision']
+        if plan_blocking:
+            error = DraftReviewValidationError('draft_review_needs_revision', head,
+                'Address the material issue-plan findings and review the saved revision before completing.', state=state)
+            error.details['plan_dispositions'] = plan_blocking
+            raise error
         blocking = [f for f in review['findings'] if f['outcome'] in BLOCKING_OUTCOMES]
         if blocking:
             raise DraftReviewValidationError('draft_review_needs_revision', head,
@@ -286,11 +361,14 @@ def validate_adoption(generator, accepted_review, saved_candidate):
 
     try:
         follow_ups = research_follow_up.outcomes(generator)
+        plan = _issue_plan(generator, published_step.sequence)
+        from backend.util import gap_plan
         scope = draft_review_evidence.collect(generator, saved_candidate.id, through=published_step.sequence,
                                               additional_ids=_follow_up_evidence_ids(follow_ups),
                                               retained_ids=value['additional_ids'], include_text=False)
     except PreparationError as exc:
         raise ValueError('A source changed after the draft review. Run the comparison again with the current sources.') from exc
     if (scope['manifest'] != value['evidence_manifest']
-            or value.get('research_follow_up_digest') != (service.fingerprint(follow_ups) if follow_ups else None)):
+            or value.get('research_follow_up_digest') != (service.fingerprint(follow_ups) if follow_ups else None)
+            or value.get('gap_plan_digest') != (gap_plan.plan_digest(plan) if plan else None)):
         raise ValueError('The evidence available for this draft changed after review. Run the comparison again.')

@@ -369,7 +369,8 @@ def submit(user_id, incoming):
                 or existing.chat_thread_id != service.resolve_chat_identity(data)
                 or details(existing)['models'] != selected
                 or [j['key'] for j in details(existing).get('judges', [])] != (judge_keys or [])
-                or any(prior.get(k) != data.get(k) for k in ('query', 'selected_section', 'draft_mode'))):
+                or any(prior.get(k) != data.get(k) for k in ('query', 'selected_section', 'draft_mode'))
+                or prior.get('gap_plan_scope', 'auto') != data.get('gap_plan_scope', 'auto')):
             raise ValueError('The submitted comparison identifier is already in use.')
         from backend.util.prepared_retrieval import evidence_scope
         from backend.util.document_preparation import validate_snapshot

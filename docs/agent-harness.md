@@ -1141,6 +1141,41 @@ location when available. With saved-draft review enabled, a changed outcome also
 requires a current review of the draft. Standalone web search summaries can
 identify leads. Workspace needs an available reader to verify their contents.
 
+### Initial issue planning
+
+Shared controller and analysis guidance asks which missing facts, prerequisites,
+exceptions or conflicting evidence could change a consequential conclusion.
+General substantive work can use `save_gap_plan` to save an initial assessment.
+
+Set `WORKSPACE_GAP_PLAN=1` for new-run issue planning. Admission classifies the
+user request using its wording, accepted assignment context and authorized
+document metadata. It records the classification and reason in `_gap_plan`.
+The request field `gap_plan_scope` accepts `auto`, `substantive` or `narrow`.
+Retries reuse the decision and comparison generators inherit it.
+
+Substantive legal requests require an early saved plan and enable the research
+follow-up and saved-draft review requirements for that run. Requests for only
+citations, quotation accuracy, formatting, descriptive summaries or clause
+wording receive the narrow classification. Mixed requests seeking legal advice,
+merits assessment or drafting receive substantive review.
+
+The controller can read and search supplied sources to orient itself. It saves
+the issue plan before external research, substantive analysis or drafting.
+Each material candidate identifies a question, its consequence and the next
+useful check. Saving the plan opens a research follow-up for each material legal
+question. An empty list is accepted with an explanation of the reviewed scope.
+Supplied-materials-only restrictions are checked before external retrieval.
+
+The plan remains visible through compaction and Retry. Ordinary reads advance
+the investigation. Assignment clarifications and changed source versions require
+a current plan, and new material questions can be added while retaining prior
+identifiers. Legal source search accepts `research_id=null` to begin from an
+issue question. The final draft review receives the latest plan and original
+evidence, accounts for every material issue and binds its acceptance to the plan.
+Replies include the verified follow-up findings and remaining limitations.
+These checks establish recorded coverage and provenance. The models assess
+materiality and substantive support.
+
 ## Model settings
 
 Each run carries one role-based settings snapshot: `preparation`, `controller`,

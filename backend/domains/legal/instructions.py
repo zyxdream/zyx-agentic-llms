@@ -51,7 +51,27 @@ QUOTATION_REVIEW_GUIDANCE = (
     'with source locations and unresolved limitations. '
 )
 
-LEGAL_ANALYSIS_GUIDANCE = LEGAL_SOURCE_GUIDANCE + COURT_ATTRIBUTION_GUIDANCE + QUOTATION_REVIEW_GUIDANCE
+LEGAL_ISSUE_GUIDANCE = (
+    'Establish the jurisdiction, forum, relevant dates, procedural posture, and requested relief or legal '
+    'decision. Record uncertainty where the supplied material leaves these matters open. '
+    'Examine the relevant legal prerequisites, elements and burdens, procedural requirements, statutory '
+    'defaults, exceptions, defenses, adverse authority, and proof requirements. Select checks according '
+    'to the requested outcome and the record, including governing rules absent from the document’s citations. '
+    'For each material candidate, identify the authoritative passage needed to establish the rule and the '
+    'record facts needed to determine whether it applies. Consider jurisdiction, effective date, procedural '
+    'posture, and relevant qualifications. Use model knowledge to generate research questions. Support '
+    'legal conclusions with original authoritative text and source locations. Preserve the distinction '
+    'between a document’s allegations, established record facts, and the authority’s reasoning. '
+    'Keep investigation within the user’s permitted sources. Where the evidence remains insufficient, '
+    'state the precise question left unresolved and how it limits the proposed advice or relief. '
+    'Record material candidates according to their consequence, with an empty list permitted when the '
+    'reviewed material supplies no material question and its coverage limits are stated. '
+)
+
+
+LEGAL_ANALYSIS_GUIDANCE = (
+    LEGAL_SOURCE_GUIDANCE + COURT_ATTRIBUTION_GUIDANCE + QUOTATION_REVIEW_GUIDANCE + LEGAL_ISSUE_GUIDANCE
+)
 
 
 LEGAL_CORE_CONTROLLER = (
@@ -81,7 +101,7 @@ LEGAL_CORE_CONTROLLER = (
     '- Ask when target, scope, evidence standard or review-versus-revise intent is unclear.\n'
     '- Tool descriptions and results own fields, modes, continuation and validation. '
     'Do not infer mechanics they do not state.\n'
-    + COURT_ATTRIBUTION_GUIDANCE
+    + COURT_ATTRIBUTION_GUIDANCE + LEGAL_ISSUE_GUIDANCE
 )
 
 

@@ -666,3 +666,92 @@ def test_real_queue_research_follow_up_detects_unregistered_later_docket_lead(re
     assert CORRECTED_DISPOSITION in history[0]['response']
     assert premature_reply not in history[0]['response']
     assert LATER_ORDER in history[0]['response']
+
+
+@pytest.mark.parametrize('domain', ['general', 'legal'], ids=['incident-coverage', 'uncited-service-rule'])
+def test_real_queue_gap_plan_checks_material_omission_before_publication(replay, domain):
+    from tests.test_gap_plan import plan_arguments
+
+    replay.app.config['WORKSPACE_GAP_PLAN'] = True
+    replay.app.config['WORKSPACE_RESEARCH_FOLLOW_UP'] = True
+    if domain == 'legal':
+        assignment = 'Assess the motion for default judgment and identify what the supplied rules require.'
+        initial = 'The motion requests default judgment and states that written notice was served on the company.'
+        original = 'Service on a represented party shall be made upon its attorney unless the court orders personal service.'
+        question = 'Who must receive notice while the company has counsel of record?'
+        consequence = 'Notice compliance affects whether the requested default judgment can proceed.'
+        finding = 'Confirm counsel of record and service on counsel before relying on notice compliance.'
+        filename = 'motion-and-rules.txt'
+    else:
+        assignment = 'Review the incident report and decide whether the evidence establishes recovery for all regions.'
+        initial = 'The report states that recovery was complete at 09:58 based on the north-region monitor.'
+        original = 'The south-region monitor remained unavailable until 10:17. The north-region recovery did not establish recovery for every region.'
+        question = 'Does the recovery observation cover every affected region?'
+        consequence = 'The final recovery conclusion depends on the scope of the observed monitoring evidence.'
+        finding = 'Qualify the 09:58 recovery time as north-region recovery and report the later south-region observation.'
+        filename = 'incident-monitoring.txt'
+    text = f'{initial}\n\n{original}'
+    payload = text.encode()
+    group = replay.client.post('/api/workspace/upload-groups', json={
+        'scope': 'chat', 'scopeId': replay.chat, 'selectionId': f'{domain}-gap-plan',
+        'documents': [{'client_upload_id': 'source', 'filename': filename, 'file_size': len(payload)}],
+    })
+    assert group.status_code == 201
+    file_id = group.json['documents'][0]['document_id']
+    uploaded = replay.client.post('/api/workspace/upload-groups/' + group.json['group_id'] + '/files', data={
+        'clientUploadIds': json.dumps(['source']), 'files': (io.BytesIO(payload), filename),
+    }, content_type='multipart/form-data')
+    assert uploaded.status_code == 202
+    deadline = time.monotonic() + 15
+    while True:
+        documents = replay.client.get('/api/workspace/document-preparation',
+            query_string={'conversation_id': replay.chat}).json['documents']
+        if documents and documents[0]['status'] == 'ready':
+            break
+        assert time.monotonic() < deadline, documents
+        time.sleep(.02)
+
+    saved = {}
+
+    def read(start, end):
+        return 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+                                'ranges': [{'file_id': file_id, 'start': start, 'end': end}]}
+
+    def plan_after_orientation(request):
+        assert initial in outputs(request)[-1]['text']
+        return 'save_gap_plan', plan_arguments(domain=domain, gaps=[{
+            'gap_id': None, 'question': question, 'consequence': consequence,
+            'category': 'Missing prerequisite' if domain == 'legal' else 'Missing evidence coverage',
+            'next_action': 'Read the remaining original source passage.', 'material': True, 'exclusion_reason': None,
+        }])
+
+    def premature_completion(request):
+        result = outputs(request)[-1]
+        assert not result.get('error'), result
+        issue, = result['plan']['gaps']
+        saved['question_id'] = issue['question_id']
+        return complete('The initial statement establishes the requested conclusion.')
+
+    def read_missing_evidence(request):
+        assert outputs(request)[-1].get('error')
+        return read(len(initial) + 2, len(text))
+
+    def resolve(request):
+        result = outputs(request)[-1]
+        assert original in result['text']
+        return 'save_research_follow_up', {'action': 'resolve', 'question_id': saved['question_id'],
+            'outcome': 'answered', 'finding': finding, 'evidence_artifact_id': result['artifact_id'], 'quote': original}
+
+    replay.actions = [read(0, len(initial)), plan_after_orientation, premature_completion,
+                      read_missing_evidence, resolve, complete(finding)]
+    started = time.perf_counter()
+    replay.submit(assignment, promptAttachments=[{'file_id': file_id}])
+    replay.wait('completed')
+    replay.timings['gap_plan_seconds'] = round(time.perf_counter() - started, 3)
+    replay.timings['gap_plan_original_reads'] = 2
+    history = replay.history()['history']
+    assert len(history) == 1
+    assert finding in history[0]['response']
+    assert filename in history[0]['response']
+    assert 'The initial statement establishes the requested conclusion.' not in history[0]['response']
+    assert replay.calls == 6

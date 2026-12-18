@@ -24,9 +24,10 @@ from backend.models import AgentArtifact, ChatThread, UploadedFiles, WorkspaceRu
 from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util.document_drafts import GENERAL_SOURCE_GUIDANCE, MATERIAL_USE_GUIDANCE, draft_word_count
-from backend.domains.legal.instructions import LEGAL_ANALYSIS_GUIDANCE
+from backend.domains.legal.instructions import LEGAL_ANALYSIS_GUIDANCE, LEGAL_ISSUE_GUIDANCE
 from backend.domains.legal import skills as _legal_skills  # noqa: F401  register legal-core
 from backend.util import prepared_retrieval as retrieval, source_context
+from backend.util import gap_plan
 from flask import current_app, has_app_context
 
 
@@ -44,7 +45,7 @@ GENERAL_ANALYSIS_GUIDANCE = (
     'Excel formatting or formula behavior. Separate additive components from informational, subtotal or '
     'non-additive rows and label the latter. When attributing several sequential changes, state the order and '
     'that individual effects depend on it. '
-)
+) + gap_plan.GENERAL_GUIDANCE
 
 
 class Arguments(BaseModel):
@@ -412,7 +413,7 @@ LookupAuthorities = LookupCourtListenerCitations
 
 class SearchLegalSources(Arguments):
     follow_up_id: str | None = Field(description='Existing material research question to link to this search, or null.')
-    research_id: str = Field(description='The authority_research snapshot to extend. Use the newest snapshot; its generated summary and search previews are not source text.')
+    research_id: str | None = Field(description='Saved authority_research snapshot to extend, or null to start research from this issue question. Use [] authority_ids when starting. Search previews remain leads.')
     authority_ids: list[str] = Field(description='Stable authority IDs from the research record; [] searches its broader research question.')
     query: str = Field(min_length=1, description='Search for a legal authority or public legal issue; include identifying facts useful to resolve uncertainty.')
     provider: Literal['courtlistener', 'web'] = Field(description='CourtListener first for case-law opinions and available dockets; web for official court opinions, orders, dockets, statutes, regulations, rules, agency decisions and government publications. Use web when CourtListener returns no match, is unavailable, or lacks the needed opinion. Web results and secondary commentary are navigation leads, not authority until read and classified.')
@@ -446,6 +447,7 @@ class ReadAuthority(Arguments):
 # Each tool name maps to its input validator and model-facing description.
 # The same name identifies the Python method on Operations below.
 TOOL_TYPES = {
+    'save_gap_plan': (gap_plan.SaveGapPlan, 'Save an initial issue plan from the assignment and original material. Record explicit inputs and potential omissions that could change the result. An empty gap list needs an explanation of the reviewed scope. Link each material issue to its research follow-up and retain prior gap IDs when revising.'),
     'search_chat_history': (SearchChatHistory, 'Search completed earlier turns in this chat, excluding the most recent two already in context. Returns compact turn snippets, turn IDs and file references; use read_sources for exact file text.'),
     'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run. When an audit is active, citation_review returns the current review checklist, allowed statuses and evidence options.'),
     'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Inspect document location_capabilities: extraction completeness does not establish a location index. Same question in multiple places: one request with multiple locations. restrict never broadens, including when unresolved; hint prioritizes suggested locations; none searches selected files. Search hits can suggest locations but do not confirm their identity. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Inspect outcome reasons and pending delivery; bounded results are not exhaustive review. Use read_sources for original context and downstream source materials.'),
@@ -498,8 +500,15 @@ def definitions(row=None, *, legal=None):
     """
     legal = legal_enabled() if legal is None else legal
     follow_up = json.loads(getattr(row, 'data_json', None) or '{}').get('_research_follow_up')
+    planning = gap_plan.enabled(row) and gap_plan.row_data(row).get('_gap_plan', {}).get('scope') == 'substantive'
     tools = []
     for name, (schema, description) in available_tools(legal=legal).items():
+        if name == 'save_gap_plan':
+            if not planning:
+                continue
+            description += '\n' + gap_plan.GENERAL_PROCEDURE
+            if gap_plan.substantive_legal(row):
+                description += '\n' + LEGAL_ISSUE_GUIDANCE
         if name == 'save_research_follow_up' and not follow_up:
             continue
         if name == 'load_skill':
@@ -570,6 +579,8 @@ def arguments(name, value):
                                        for req in value['requests']]}
     if name == 'save_research_follow_up' and isinstance(value, dict):
         value = {**dict.fromkeys(SaveResearchFollowUp.model_fields.keys() - {'action'}), **value}
+    if name == 'save_gap_plan' and isinstance(value, dict):
+        value = gap_plan.tool_arguments(value)
     # Older saved reader calls supplied only one phrase.
     if name == 'read_authority' and isinstance(value, dict) and 'alternative_queries' not in value:
         value = {**value, 'alternative_queries': []}
@@ -1001,6 +1012,9 @@ class Operations:
         from backend.util import research_follow_up
         return research_follow_up.save(self, args)
 
+    def save_gap_plan(self, args):
+        return gap_plan.save(self, args)
+
     def read_sources(self, args):
         """Return original document text or a saved result selected by the agent.
 
@@ -1278,6 +1292,7 @@ class Operations:
         Legacy saved step names are mapped to the current tool method when no
         method exists under the saved name.
         """
+        gap_plan.require_plan_for_tool(self.row, self.step, canonical_tool_name(name))
         method = getattr(self, name, None)
         if method is None:
             method = getattr(self, canonical_tool_name(name))
