@@ -169,6 +169,22 @@ def _authority_source_attempts(record, source):
     return len(_authority_attempt_keys(record, source))
 
 
+def _source_match(source, authority):
+    """Rank source leads using visible case identifiers, without verifying identity."""
+    def words(value):
+        return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').casefold()))
+
+    citation = words(authority.get('lookup_citation') or authority.get('citation_as_written'))
+    metadata = ' ' + ' '.join(words(source.get(key)) for key in
+                              ('title', 'case_name', 'docket_number', 'citations')) + ' '
+    if len(citation.split()) > 1 and f' {citation} ' in metadata:
+        return 2
+    parties = re.split(r'\s+v(?:s)?\.?\s+', authority.get('case_name') or '', maxsplit=1, flags=re.I)
+    if len(parties) == 2 and all(words(party) and f' {words(party)} ' in metadata for party in parties):
+        return 1
+    return 0
+
+
 def _alternative_sources(record, source, limit):
     if limit <= 0:
         return []
@@ -186,9 +202,15 @@ def _alternative_sources(record, source, limit):
             if candidate.get('source_id'):
                 candidate_ids.add(candidate['source_id'])
     source_key = _source_identity(source)
+    failed_host = urlsplit(source.get('url') or '').hostname
+    authorities = [item for item in record.get('authorities', []) if item.get('id') in authority_ids]
+    candidates = sorted((item for item in record['sources'] if item['id'] in candidate_ids), key=lambda item: (
+        -max((_source_match(item, authority) for authority in authorities), default=0),
+        urlsplit(item.get('url') or '').hostname == failed_host,
+    ))
     seen, result = set(), []
-    for item in record.get('sources', []):
-        if item.get('id') not in candidate_ids or item.get('id') == source.get('id'):
+    for item in candidates:
+        if item['id'] == source['id']:
             continue
         key = _source_identity(item)
         if not key or key == source_key or key in seen or _source_failed_terminal(item):
@@ -1375,7 +1397,7 @@ def _lookup_next_actions(record):
             'suggested_provider': 'web',
             'authority_ids': ids,
             'reason': ('CourtListener returned no candidate for these case references. '
-                       'A miss is not invalidity; search official/primary sources.'),
+                       'Consider official or primary sources if another check would help answer the request.'),
         }],
     }
 
@@ -1409,17 +1431,26 @@ def search(ops, args):
         reasoning_effort=research['effort'], check_execution=lambda: _check(ops), page=page)
     found = []
     for value in result.get('results') or []:
-        source = _source(ops, record, {**value, 'provider': value.get('provider') or args.provider}, args.authority_ids)
+        authorities = selected
+        if args.provider == 'web' and len(selected) != 1:
+            matches = [item for item in selected or record['authorities'] if _source_match(value, item)]
+            # An ambiguous lead stays readable without charging its attempts to unrelated cases.
+            authorities = matches if len(matches) == 1 else []
+        source = _source(ops, record, {**value, 'provider': value.get('provider') or args.provider},
+                         [item['id'] for item in authorities])
         if source is None:
             continue
         found.append(source)
-        for authority in selected:
+        for authority in authorities:
             if source['id'] not in authority['source_ids']:
                 authority['source_ids'].append(source['id'])
             candidate = {'source_id': source['id'], 'provider': args.provider,
                          **{key: copy.deepcopy(source[key]) for key in (*CASE_IDENTIFICATION_FIELDS, 'title', 'url', 'viewer_url') if key in source}}
             if candidate not in authority['candidates']:
                 authority['candidates'].append(candidate)
+    if selected:
+        found.sort(key=lambda item: (_source_failed_terminal(item),
+            -max(_source_match(item, authority) for authority in selected)))
     sources_by_url = {}
     for item in found:
         if item.get('url'):
@@ -1452,8 +1483,8 @@ def search(ops, args):
         if args.provider == 'courtlistener':
             hints = {'next_action': 'search_web_for_official_source',
                 'suggested_provider': 'web',
-                'reason': ('CourtListener returned no matching source. A miss is not invalidity; '
-                           'search official/primary web sources before treating the authority as unavailable.')}
+                'reason': ('CourtListener returned no matching source. Official or primary web sources '
+                           'may help resolve a material gap.')}
         else:
             hints = {'next_action': 'refine_query_or_disclose_gap'}
     record['queries'].append({'provider': args.provider, 'query': args.query,
@@ -1532,6 +1563,9 @@ def _cached_body(ops, cache, source, opinion):
         return value
     if (value.get('status') != 'read' or not isinstance(value.get('text'), str)
             or not value['text'].strip()):
+        return None
+    from backend.domains.legal import courtconnect
+    if courtconnect.page_kind(value.get('url') or source.get('url') or '') == 'navigation':
         return None
     return value
 
@@ -1760,7 +1794,9 @@ def read(ops, args):
         authority_attempts = _authority_source_attempts(record, source)
         remaining_authority = max(0, MAX_AUTHORITY_SOURCE_ATTEMPTS - authority_attempts)
         alternatives = _alternative_sources(record, source, remaining_authority)
-        if source.get('authority_ids') and remaining_authority == 0:
+        if failure.get('error_code') == 'source_navigation':
+            next_action = 'search_courtconnect_by_case_number'
+        elif source.get('authority_ids') and remaining_authority == 0:
             next_action = 'disclose_gap'
         elif retryable:
             next_action = 'retry_same_source'
@@ -1788,7 +1824,11 @@ def read(ops, args):
             remaining_authority_attempts=remaining_authority,
             next_action=next_action,
             alternative_source_ids=[item['source_id'] for item in alternatives],
-            alternative_sources=alternatives, message=message)
+            alternative_sources=alternatives,
+            authority_targets=[{'authority_id': item['id'], 'case_name': item.get('case_name'),
+                                'citation': item.get('lookup_citation') or item.get('citation_as_written')}
+                               for item in record['authorities'] if item['id'] in source.get('authority_ids', [])],
+            message=message)
 
     caches = source.setdefault('cached_sources', [])
     # The requested snapshot owns the cache decision. A chained descendant may

@@ -554,17 +554,23 @@ authority source and not a hard boundary; its retrieved passage still has to be
 read. Commercial databases that reproduce primary text can be reliable carriers.
 Blogs, law-firm marketing pages and client alerts, news summaries, Wikipedia and
 secondary commentary are leads, not authority for a legal proposition; their
-status must be disclosed. The provider path (`courtlistener` or `web`) records
-retrieval, not legal authority status.
+status must be disclosed. Provider names describe the retrieval path.
 
-When outside research is allowed, a CourtListener miss is not authority
-invalidity and not the end of research. After an empty, failed or unmatched
-CourtListener lookup or search, the controller must search official/primary web
-sources with `search_legal_sources(provider="web")` using the exact citation,
-case name, court, docket number and date terms, then read the official source
-with `read_authority`. Disclose a gap only after both paths fail or the official
-source is unavailable. When the user limits review to supplied materials, keep
-searches, lookups and reads within those materials.
+The controller decides whether further research could resolve a material
+question within the user's scope. It can use public primary sources directly.
+For a focused opinion search, supply the authority ID so later reads can
+offer matching alternatives if a source is blocked. Web mode also accepts an
+exact public URL as a lead. A CourtListener miss leaves the authority
+unresolved. Read the underlying source before relying on it. When the user
+limits review to supplied materials, keep searches, lookups and reads within
+those materials.
+
+For Delaware civil dockets, `search_legal_sources(provider="courtconnect")`
+takes a case number and offers case-report links. `read_authority` checks the
+report's case number and preserves the caption and each filing with its own
+description. Read the caption before relying on a report. Docket descriptions
+identify filings and document requests. The underlying filings are required to
+verify their contents.
 
 `lookup_courtlistener_citations` is CourtListener-only by design and says so in
 its name and description. Saved steps created under its former name
@@ -594,11 +600,14 @@ timeout allows two controller-driven attempts: one initial call and one retry.
 After that, repeat calls are suppressed without network access. At most three
 distinct canonical sources are attempted per authority per run. Failure results
 return `retryable`, `retry_suppressed`, `retry_after`, `attempts`,
-`authority_attempts`, `next_action` and available `alternative_source_ids`.
-The controller must choose a listed alternative or add a corrected official
-source through `search_legal_sources`; it must not retry the same URL with
-tracking changes. A retrieval failure does not establish that the authority is
-invalid.
+`authority_attempts`, `next_action`, the affected authority targets and available
+`alternative_source_ids`. When more evidence is needed, the controller can
+choose an alternative or register another public source through
+`search_legal_sources`. Tracking changes share the same read-attempt history.
+A retrieval failure leaves the source unavailable. Use a single authority ID
+when looking for another copy of a specific opinion. In a broader web search, a
+lead without a unique case match remains available to read with its own
+attempt history.
 
 Legal research tool results are operation-scoped. Every result carries
 `research_id`, counts, `coverage_summary` and `extraction_summary`, but the full

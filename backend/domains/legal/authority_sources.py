@@ -23,6 +23,8 @@ import certifi
 import requests
 import urllib3
 
+from backend.domains.legal import courtconnect
+
 
 API_BASE = 'https://www.courtlistener.com/api/rest/v4/'
 PUBLIC_BASE = 'https://www.courtlistener.com'
@@ -46,9 +48,10 @@ def _is_tracking_query_key(key):
 
 
 class SourceUnavailable(ValueError):
-    def __init__(self, message, *, url=None, http_status=None, retry_after=None):
+    def __init__(self, message, *, url=None, http_status=None, retry_after=None, error_code=None):
         super().__init__(message)
         self.url, self.http_status, self.retry_after = url, http_status, retry_after
+        self.error_code = error_code
 
 
 def canonical_source_url(url):
@@ -363,12 +366,18 @@ def search_sources(query, provider, *, model, reasoning_effort, check_execution=
 
     Return discovery metadata and summaries, distinct from source text actually read.
     """
-    if provider not in {'courtlistener', 'web'}:
+    if provider not in {'courtlistener', 'web', 'courtconnect'}:
         _check(check_execution)
-        return {'results': [], 'error': 'Choose courtlistener or web search.'}
+        return {'results': [], 'error': 'Choose courtlistener, web, or courtconnect.'}
     if not isinstance(query, str) or not query.strip():
         _check(check_execution)
         return {'results': [], 'error': 'Supply a research query.'}
+    if provider == 'courtconnect':
+        _check(check_execution)
+        try:
+            return {'results': courtconnect.candidates(query), 'error': None, 'retrieved_at': _now()}
+        except ValueError as exc:
+            return {'results': [], 'error': str(exc)}
     if provider == 'courtlistener':
         _check(check_execution)
         try:
@@ -397,6 +406,15 @@ def search_sources(query, provider, *, model, reasoning_effort, check_execution=
             return {'results': [], 'error': str(exc), 'provider': provider, 'query': query,
                     'page': page_number, 'provider_count': None, 'has_more': False,
                     'next_page': None}
+    locator = query.strip()
+    if locator.startswith(('https://', 'http://')) and not any(char.isspace() for char in locator):
+        _check(check_execution)
+        try:
+            url = _public_url(locator)
+        except SourceUnavailable as exc:
+            return {'results': [], 'error': str(exc)}
+        return {'results': [{'type': 'web', 'provider': 'web', 'title': url, 'url': url}],
+                'error': None, 'retrieved_at': _now()}
     from backend.util.web_search import search
     return search(query, model=model, reasoning_effort=reasoning_effort,
         check_execution=check_execution,
@@ -819,7 +837,19 @@ def fetch_source(source, opinion_id=None, *, check_execution=None):
             extra = {'unreadable_pages': empty, 'extraction_complete': not empty}
             content_type = 'application/pdf'
         elif content_type in {'text/html', 'application/xhtml+xml'} or body.lstrip().startswith((b'<!DOCTYPE', b'<!doctype', b'<html')):
-            title, text, blocks = _html_text(body)
+            kind = courtconnect.page_kind(url)
+            if kind == 'navigation':
+                raise SourceUnavailable(
+                    'CourtConnect returned a navigation page. For a Delaware docket, use '
+                    'search_legal_sources(provider="courtconnect") with the case number.',
+                    url=url, error_code='source_navigation')
+            if kind == 'report':
+                try:
+                    title, text, blocks = courtconnect.extract_report(body, url)
+                except ValueError as exc:
+                    raise SourceUnavailable(str(exc), url=url) from exc
+            else:
+                title, text, blocks = _html_text(body)
             extra = {'extraction_complete': True, 'links': _html_links(body, url)}
             content_type = 'text/html'
         elif content_type == 'text/plain':
@@ -842,4 +872,5 @@ def fetch_source(source, opinion_id=None, *, check_execution=None):
                 'title': source.get('title') or '', 'retrieved_at': _now(), 'error': str(exc),
                 'http_status': status,
                 'retry_after': getattr(exc, 'retry_after', None),
-                'error_code': 'source_blocked' if status in {401, 403} else 'source_unavailable'}
+                'error_code': (getattr(exc, 'error_code', None)
+                               or ('source_blocked' if status in {401, 403} else 'source_unavailable'))}
