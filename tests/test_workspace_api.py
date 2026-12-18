@@ -13,7 +13,9 @@ from backend.ai import agent_tools
 def client(tmp_path,monkeypatch):
  app=create_app(dict(TESTING=True,SQLALCHEMY_DATABASE_URI='sqlite:///'+str(tmp_path/'fresh.db'),
    DOCUMENT_PREPARATION_SOURCE_DIR=str(tmp_path/'sources'),DOCUMENT_EXPORT_STORAGE_DIR=str(tmp_path/'exports'),
-   WORKSPACE_DOCUMENT_EXPORT_DIR=str(tmp_path/'exports')))
+   WORKSPACE_DOCUMENT_EXPORT_DIR=str(tmp_path/'exports'),
+   # Versioned presentation tests opt in explicitly, independently of local .env.
+   WORKSPACE_HANDOFF_PRESENTATION=False))
  for endpoint,fn in list(app.view_functions.items()):
   if endpoint.startswith(('workspace.','workspace_services.','document_preparation.')):app.view_functions[endpoint]=fn.__wrapped__
  for module in [routes,workspace_runs,document_preparation_routes]:monkeypatch.setattr(module,'current_user',SimpleNamespace(id=1))

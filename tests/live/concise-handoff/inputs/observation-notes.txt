@@ -1,0 +1,8 @@
+Pilot readiness observation notes
+Recorded December 18, 2026 at 10:00 UTC.
+
+The final observation window ran from 09:30 to 10:00 UTC. North returned passing synthetic checks throughout that window. The South collector stopped reporting at 09:36 and had not reconnected by 10:00. The notes contain no independent customer-traffic measurements for South during that period.
+
+The project owner proposed December 22 as the pilot start date. The supplied records contain no recorded decision accepting the open items or authorizing release of the announcement. A separate pilot start decision has not been supplied to the reviewer.
+
+The security approval applies to release candidate 17 and the pilot scope reviewed on December 17. No later release candidate is recorded here.

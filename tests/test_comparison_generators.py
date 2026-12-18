@@ -280,6 +280,96 @@ def test_same_saved_start_and_independent_full_draft_loops(comparison, monkeypat
     assert tick(a) == {'stale': True}
 
 
+@pytest.mark.parametrize('remove_source', [False, True], ids=['as-reviewed', 'source-removed'])
+def test_reviewed_comparison_draft_can_only_be_adopted_with_its_saved_acceptance(comparison, monkeypatch, remove_source):
+    import io
+    from werkzeug.datastructures import FileStorage
+    from backend import document_preparation_tasks as preparation_tasks
+    from backend.util import document_preparation as preparation, preparation_summary
+    from backend.util.attachment_parser import manifest_from_blocks
+    from tests.test_document_preparation import prepared_provider
+
+    c = comparison
+    comparisons.stop(c.row, cancelled=True)
+    monkeypatch.setitem(c.client.application.config, 'WORKSPACE_SAVED_DRAFT_REVIEW', True)
+    source = 'The release was reverted.'
+    monkeypatch.setattr(preparation_tasks.prepare_document, 'apply_async', lambda **kw: None)
+    monkeypatch.setattr(preparation_tasks, 'parse_attachment', lambda *a, **kw: manifest_from_blocks([{'text': source}]))
+    monkeypatch.setattr(preparation_summary, '_call', prepared_provider)
+    group = preparation.admit_group(1, 'chat', c.chat['id'], 'comparison-reviewed-source', [
+        {'client_upload_id': 'source', 'filename': 'incident.txt', 'file_size': len(source)}])
+    entry = preparation.stage_transfer(preparation.owned_group(group['group_id'], 1), 'source',
+        FileStorage(stream=io.BytesIO(source.encode()), filename='incident.txt'))
+    for _ in range(100):
+        outcome = preparation_tasks.prepare_document.run(entry['document_id'], entry['generation'])
+        if not outcome.get('continuing'):
+            break
+    assert outcome['ok']
+    response = c.client.post(c.url + '/comparisons', json={**c.data, 'run_id': 'wf_reviewed_comparison',
+        'promptAttachments': [{'file_id': entry['document_id'], 'filename': 'incident.txt'}]})
+    assert response.status_code == 202, response.json
+    c.row = db.session.get(WorkspaceRun, response.json['run_id'])
+    a, b = start(c)
+
+    assert operation(a, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+        'ranges': [{'file_id': entry['document_id'], 'start': 0, 'end': len(source)}]}) == {'continued': True}
+    passage = AgentArtifact.query.filter_by(run_id=a.id, kind='source').one()
+    markdown = f'# Incident summary\n\n{source}'
+    monkeypatch.setattr(document_drafts, 'write_document', lambda **kw: document_drafts.MarkdownDraftResult(
+        title='Incident summary', markdown=markdown, update_court_format=False))
+    assert operation(a, monkeypatch, 'create_draft', {'instructions': 'Draft the incident summary.',
+        'material_ids': [passage.id], 'domain': 'general'}) == {'continued': True}
+
+    def parse(prompt, schema, **options):
+        if schema is tasks.EditorWriteCheck:
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False,
+                          source_preservation_requested=False, reason='The user requests a summary.',
+                          supporting_wording='Write a summary.')
+        evidence, = json.loads(prompt.rsplit('Original evidence:\n', 1)[1])
+        assert evidence['text'] == source and passage.id in evidence['original_artifact_ids']
+        return schema.model_validate({'delivery': 'draft', 'summary': 'The source confirms the reversal.',
+            'findings': [{'previous_finding_id': None, 'issue': 'Release outcome', 'draft_excerpt': source,
+                          'evidence_ids': [evidence['artifact_id']], 'outcome': 'supported',
+                          'explanation': 'The record confirms that the release was reverted.', 'missing_evidence': None}]})
+
+    monkeypatch.setattr(base, 'chat_completion_parse', parse)
+    assert operation(a, monkeypatch, 'analyze_material', {'mode': 'saved_draft_review',
+        'target_ids': ['working_draft'], 'material_ids': [],
+        'instructions': 'Review the incident summary.', 'domain': 'general'}) == {'continued': True}
+    review = json.loads(tasks.steps(a).filter_by(name='analyze_material').one().result_json)
+    assert review.get('kind') == 'draft_review', review
+    assert operation(a, monkeypatch, 'complete_task', {'response': 'The summary is ready.',
+        'candidate_id': 'working_draft', 'draft_review_id': review['artifact_id']}) == {'completed': True}
+    finish(b, monkeypatch, 'Saved internal peer result')
+    assert comparisons.status(c.row)['status'] == 'completed' and ConversationTurn.query.count() == 0
+
+    accepted = json.loads(a.result_json)
+    assert accepted['draft_review']['review_id'] == review['artifact_id']
+    a.result_json = service.encode({key: value for key, value in accepted.items() if key != 'draft_review'})
+    db.session.commit()
+    endpoint = f'/api/workspace/comparisons/{c.row.id}/select'
+    rejected = c.client.post(endpoint, json={'generator_run_id': a.id})
+    assert rejected.status_code == 409 and rejected.json['code'] == 'draft_review_invalid'
+    assert ConversationTurn.query.count() == 0
+
+    a.result_json = service.encode(accepted)
+    db.session.commit()
+    original = workspace_store.load(c.row.chat_thread_id)['draft']
+    if remove_source:
+        removal = c.client.delete(f"/api/workspace/sources/{entry['document_id']}")
+        assert removal.status_code == 200, removal.json
+    result = c.client.post(endpoint, json={'generator_run_id': a.id})
+    if remove_source:
+        assert result.status_code == 409 and result.json['code'] == 'draft_review_invalid'
+        assert workspace_store.load(c.row.chat_thread_id)['draft'] == original
+        assert ConversationTurn.query.count() == 0
+        return
+    assert result.status_code == 200, result.json
+    view = c.client.get(c.url).json
+    assert view['document']['markdown'] == markdown
+    assert view['history'][-1]['metadata']['draft_review'] == accepted['draft_review']
+
+
 def test_starting_output_is_saved_before_workers_start(comparison):
     saved = json.loads(comparison.row.data_json)['_comparison_start']['state']['draft']
     document = workspace_store.document_for_chat(comparison.row.chat_thread_id)

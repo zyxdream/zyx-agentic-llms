@@ -86,6 +86,22 @@ def last_result(row):
     return json.loads(item.result_json)
 
 
+def test_disabled_saved_draft_review_returns_control_to_agent(agent, monkeypatch):
+    from backend.util import draft_review
+    assert not json.loads(agent.data_json).get('_saved_draft_review')
+    monkeypatch.setattr(draft_review, 'analyze', lambda *args: pytest.fail('Disabled review called'))
+
+    result = operation(agent, monkeypatch, 'analyze_material', {
+        'mode': 'saved_draft_review', 'target_ids': ['working_draft'], 'material_ids': [],
+        'domain': 'general', 'instructions': 'Review the draft.',
+    })
+
+    assert result == {'continued': True}
+    assert agent.status == 'running'
+    assert last_result(agent) == {'error': True, 'message':
+        'Saved-draft review is disabled for this run. Use analyze_material with mode="analysis" to check the draft.'}
+
+
 def test_result_driven_sequence_preserves_reasoning_and_publishes_once(agent, monkeypatch):
     uid = json.loads(agent.data_json)['document_snapshot']['files'][0]['file_id']
     requests = []

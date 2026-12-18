@@ -1076,6 +1076,26 @@ know whether the provider call completed.
 Draft candidate, conversation turn, confirmed version, output files and run result
 commit together. A failure leaves the previous Output and turn intact.
 
+### Saved-draft review
+
+Set `WORKSPACE_SAVED_DRAFT_REVIEW=1` to require an evidence review on new runs
+that create or change the wording of a source-based Workspace draft. Admission
+freezes the setting for the run and its Workspace comparison generators. The
+controller uses `analyze_material(mode="saved_draft_review")` on the current
+candidate. The analysis role receives the complete draft, the assignment and
+clarifications, required original passages from saved source records, and prior
+open findings. Additional original passages may extend that evidence.
+
+The application records the exact draft, evidence scope and review findings.
+`complete_task` checks the saved review after the final lease and source checks.
+Changed draft wording, new evidence or a later clarification requires a current
+review. Correctable material findings must be addressed. A genuine evidence gap
+can support a qualified draft. If the gap prevents useful delivery, Workspace
+saves the explanation and keeps the previous Output. A withheld draft or failed
+generator leaves the comparison without a verdict until both products deliver.
+An execution failure uses the existing Retry path. The review records the
+model's assessment and the application verifies its scope and references.
+
 The final response is user-facing prose, not a progress log. The controller is
 instructed to open with the result, organize multi-part answers with short Markdown
 headings, one-idea bullets or compact comparison tables, attribute material facts to
@@ -1105,6 +1125,117 @@ of the assignment, clarifications, candidate metadata and attached-document
 metadata. The cache also stores a classifier version, the derived decision and
 the structured answers. Schema or context-hash mismatch recomputes it; late
 workers cannot overwrite it after losing ownership.
+
+### Material research follow-up
+
+Set `WORKSPACE_RESEARCH_FOLLOW_UP=1` to enable follow-up tracking for new runs
+and their Workspace comparison generators. The controller opens a question with
+`save_research_follow_up` when an answer could change a conclusion, edit or
+recommendation. It can link a targeted search or attach a specific result or
+original passage. Workspace saves these questions independently of the reading
+notes, so progress survives context compaction and Retry.
+
+For a legal citation audit, Workspace can also open a question from a saved
+search result. It checks whether an original stay ruling identifies the federal
+court, docket and document number and whether the same saved research includes
+an unread later document in that docket with a recognized source URL. It follows
+the highest matching document number and makes no additional request to find it.
+
+`complete_task` requires an outcome for every open question, including for a
+reply without a draft. A verified answer needs an exact quotation from an
+authorized original read. An unresolved question needs a recorded limitation.
+A later user clarification can narrow the assignment and remove a question.
+Legacy runs include saved findings and limitations in the reply, with a source
+location when available. The versioned concise-handoff behavior below instead
+checks their presence in the selected deliverable. With saved-draft review enabled, a changed outcome also
+requires a current review of the draft. Standalone web search summaries can
+identify leads. Workspace needs an available reader to verify their contents.
+
+### Concise replies with the complete work in Output
+
+`WORKSPACE_HANDOFF_PRESENTATION=1` opts new requests into presentation version 1,
+stored as `_handoff_presentation: {version: 1}` at admission. Retry and Workspace
+comparison generators reuse that accepted setting. Switching it later does not
+alter existing runs, queued requests or published replies.
+
+The controller gives a short, actionable reply when Output contains the full
+requested document: the supported result, what was saved, important changes,
+consequential gaps and the next necessary action. The normal target is under
+200 words, with no minimum or truncation. Answer-only requests receive the full
+answer in chat. Writer guidance asks for neutral, fact-led, proportionate work,
+with an assessment's conclusion first and audit tables stated once. Legal filing
+conventions and restrictions on unrelated edits take precedence over that order.
+This modifies the existing controller and writer prompts; no style-review call
+or new research panel is added.
+
+For these runs, `complete_task.research_application` accounts for each current
+answered or unresolved question using `question_id`, `question_revision`,
+`target` (`response` or `draft`) and a verbatim `excerpt`. The check uses the
+cleaned reply and actual selected saved candidate. Answered findings can be in
+Output; unresolved limitations must be in the reply. Several questions can share
+a paragraph. Stale mappings and withheld, unselected or older candidates cannot
+satisfy the check. The accepted mappings and content digests are stored with the
+existing completion, turn and generator records. Adoption rechecks the saved
+generator identity. The application checks presence and identity, while the
+model and enabled saved-draft review judge substantive use of the evidence.
+
+Publication no longer appends the research-findings list in this version. Saved
+question revisions return their exact `artifact_id`; the existing Steps saved-result
+viewer displays the question, status, finding, source location and quotation,
+with the existing supporting-passage reader and authorization checks. Citation
+audit presentation and reading-coverage warnings keep their existing behavior.
+
+The existing Markdown parser checks for an identical whole table in both the
+cleaned reply and selected Output. A table is large at six body rows or 200 visible
+words. Formatting and whitespace normalize; wording, values and links remain
+significant. A copied large table causes a recoverable completion error rather
+than deleting content. `repeat_output_instruction` can cite an exact positive
+instruction in the assignment or a saved clarification requesting the complete
+content in both places. Ambiguous instructions to summarize in chat do not allow
+this exception. Near-duplicate prose is addressed by the writing instructions,
+not semantic matching.
+
+The per-turn Output action continues to open that turn's published revision.
+Publication retains the existing lease, source-version and atomic-write checks.
+Presentation tests live in `tests/live/concise-handoff/`; they are distinct from
+independent legal-discovery evaluations.
+
+### Initial issue planning
+
+Shared controller and analysis guidance asks which missing facts, prerequisites,
+exceptions or conflicting evidence could change a consequential conclusion.
+General substantive work can use `save_gap_plan` to save an initial assessment.
+
+Set `WORKSPACE_GAP_PLAN=1` for new-run issue planning. Admission classifies the
+user request using its wording, accepted assignment context and authorized
+document metadata. It records the classification and reason in `_gap_plan`.
+The request field `gap_plan_scope` accepts `auto`, `substantive` or `narrow`.
+Retries reuse the decision and comparison generators inherit it.
+
+Substantive legal requests require an early saved plan and enable the research
+follow-up and saved-draft review requirements for that run. Requests for only
+citations, quotation accuracy, formatting, descriptive summaries or clause
+wording receive the narrow classification. Mixed requests seeking legal advice,
+merits assessment or drafting receive substantive review.
+
+The controller can read and search supplied sources to orient itself. It saves
+the issue plan before external research, substantive analysis or drafting.
+Each material candidate identifies a question, its consequence and the next
+useful check. Saving the plan opens a research follow-up for each material legal
+question. An empty list is accepted with an explanation of the reviewed scope.
+Supplied-materials-only restrictions are checked before external retrieval.
+
+The plan remains visible through compaction and Retry. Ordinary reads advance
+the investigation. Assignment clarifications and changed source versions require
+a current plan, and new material questions can be added while retaining prior
+identifiers. Legal source search accepts `research_id=null` to begin from an
+issue question. The final draft review receives the latest plan and original
+evidence, accounts for every material issue and binds its acceptance to the plan.
+Delivered work includes the verified follow-up findings and remaining limitations;
+presentation version 1 permits answered findings in Output and keeps unresolved
+limitations in the reply.
+These checks establish recorded coverage and provenance. The models assess
+materiality and substantive support.
 
 ## Model settings
 
@@ -1199,9 +1330,8 @@ recoverable provider error instead of letting the worker be killed.
 - **New evidence source.** Save it as an immutable artifact with a stable ID and
   a location note, then let the controller select it by ID.
 
-Deliberately absent: dynamic tool installation, MCP discovery, packaged skills,
-a mandatory reviewer stage, a fixed task pipeline and multi-agent delegation
-inside one run. These are product decisions, not missing plumbing.
+The run engine uses a shared tool loop with optional publication checks. The
+tool catalogue is registered by the application and each run uses one controller.
 
 ## Observability
 

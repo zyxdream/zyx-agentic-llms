@@ -1,0 +1,618 @@
+"""Run-owned research questions with source-checked completion outcomes."""
+
+import json
+import re
+from html import escape
+from urllib.parse import quote as url_quote, urlsplit
+from uuid import NAMESPACE_URL, uuid5
+
+from sqlalchemy import or_
+
+from backend.database import db
+from backend.models import AgentArtifact, AgentStep, ChatThread, DocumentPreparation, DocumentPreparedArtifact, UploadedFiles, WorkspaceRun
+from backend.util import workspace_service as service
+
+
+KIND = 'research_follow_up'
+READ_TOOLS = {'read_sources', 'read_documents', 'read_authority'}
+_DIRECTIVE_START = r'(?:^\s*|[.;!?\n]\s*)(?:(?:yes|no),?\s+)?(?:please\s+)?'
+_EXCLUDE = (r'(?:skip|ignore|exclude|omit|leave out|set aside|(?:do not|don[’\']t)\s+'
+            r'(?:check|review|consider|cover|include|address|discuss|research|use))')
+_NARROWER_SCOPE = re.compile(
+    _DIRECTIVE_START + r'(?P<directive>(?:' + _EXCLUDE + r'|focus only on|limit (?:the |this )?'
+    r'(?:task|work|review|response|scope) to|(?:i|we)\s+only\s+(?:need|want)|only\s+(?:a|an|the))\s+\S[^.;!?\n]*|'
+    r'(?:cover|include|address|discuss|summarize|review)\s+[^.;!?\n]+\bonly\b)', re.IGNORECASE)
+_EXCLUDES_SOURCE = re.compile(
+    _DIRECTIVE_START + r'(?P<directive>' + _EXCLUDE + r'\s+(?P<target>[^,;!?\n]+))', re.IGNORECASE)
+_SUPPLIED_ONLY = re.compile(
+    _DIRECTIVE_START + r'(?P<directive>(?:no\s+(?:outside|external|online|web)\s+(?:research|sources|lookups)|'
+    r'offline only|(?:do not|don[’\']t)\s+(?:browse|search|look up|use)\s+(?:the web|online|outside|external|web)|'
+    r'only\s+(?:use|consider|consult)\s+(?:the\s+)?(?:provided|supplied|uploaded|attached)|'
+    r'(?:use|consider|consult|rely on|base (?:it|the \w+) on)\s+only\s+(?:the\s+)?(?:provided|supplied|uploaded|attached)|'
+    r'(?:provided|supplied|uploaded|attached)\s+(?:materials|documents|files|record)\s+only)\b)', re.IGNORECASE)
+
+
+def enabled(row):
+    return bool(json.loads(row.data_json or '{}').get('_research_follow_up'))
+
+
+def records(row, *, current_step_id=None):
+    """Return the latest immutable revision of each question in this run."""
+    ready = AgentStep.state == 'ready'
+    if current_step_id:
+        ready = or_(ready, AgentStep.id == current_step_id)
+    artifacts = AgentArtifact.query.join(AgentStep, AgentStep.id == AgentArtifact.step_id).filter(
+        AgentArtifact.run_id == row.id, AgentArtifact.kind == KIND, ready,
+    )
+    questions = {}
+    for artifact in artifacts:
+        value = json.loads(artifact.content_json)
+        prior = questions.get(value['question_id'])
+        if prior is None or value['revision'] > prior['revision']:
+            questions[value['question_id']] = value
+    return sorted(questions.values(), key=lambda item: (item['opened_at'], item['question_id']))
+
+
+def _read_attempt_context(row, questions):
+    pending_sources = {lead['source_id'] for item in questions if item['status'] == 'open'
+                       for lead in item['leads'] or item['choices'] if lead['kind'] == 'authority'}
+    if not pending_sources:
+        return questions
+    attempts = {source_id: [] for source_id in pending_sources}
+    steps = AgentStep.query.filter_by(run_id=row.id, name='read_authority', state='ready').order_by(AgentStep.sequence.desc())
+    for step in steps:
+        result = json.loads(step.result_json or '{}')
+        source_id, status = result.get('source_id'), result.get('read_status')
+        if source_id not in attempts or status not in ('passage_returned', 'selection_required', 'source_unavailable'):
+            continue
+        choices = (result.get('opinions') or []) if status == 'selection_required' else []
+        attempts[source_id].append({'attempt_step_id': step.id, 'source_id': source_id, 'read_status': status,
+                                    'research_id': result.get('research_id'), 'opinion_id': result.get('opinion_id'),
+                                    'opinion_choices': choices[:8], 'passage_artifact_id': result.get('passage_artifact_id'),
+                                    'retryable': result.get('retryable'),
+                                    'alternative_source_ids': (result.get('alternative_source_ids') or [])[:8]})
+    for question in questions:
+        if question['status'] != 'open':
+            continue
+        seen = set()
+        matching = []
+        for lead in question['leads'] or question['choices']:
+            for attempt in attempts.get(lead['source_id'], []):
+                if (lead.get('opinion_id') not in (None, attempt['opinion_id'])
+                        and attempt['read_status'] != 'selection_required'):
+                    continue
+                key = (lead['source_id'], attempt['read_status'], attempt['opinion_id'], attempt['retryable'])
+                if key not in seen:
+                    seen.add(key)
+                    matching.append(attempt)
+        if matching:
+            question['read_attempts'] = matching[:8]
+    return questions
+
+
+def context(row, *, include_attempts=True):
+    """Keep research questions visible independently of working-note prose."""
+    questions = [item for item in records(row) if item['status'] != 'superseded'] if enabled(row) else []
+    return _read_attempt_context(row, questions) if include_attempts else questions
+
+
+def pending(row):
+    return [item for item in context(row) if item['status'] == 'open']
+
+
+def clarification_choices(row):
+    steps = AgentStep.query.filter_by(run_id=row.id, name='request_user_input', state='ready').order_by(AgentStep.sequence)
+    choices = []
+    for step in steps:
+        result = json.loads(step.result_json or '{}')
+        if not result.get('error') and isinstance(result.get('answer'), str):
+            choices.append({'clarification_step_id': step.id, 'answer': result['answer']})
+    return choices
+
+
+def _get_question(row, question_id, *, current_step_id=None):
+    for item in records(row, current_step_id=current_step_id):
+        if item['question_id'] == question_id and item['status'] != 'superseded':
+            return item
+    raise ValueError('Use an existing question_id from this research run.')
+
+
+def validate_question(row, question_id):
+    if not enabled(row):
+        raise ValueError('Research follow-up is disabled for this run.')
+    return _get_question(row, question_id)
+
+
+def _save(row, step, item):
+    saved = {**item, 'revision': item.get('revision', 0) + 1}
+    db.session.add(AgentArtifact(run_id=row.id, step_id=step.id, kind=KIND,
+                                  content_json=service.encode(saved), created_at=service.now()))
+    return saved
+
+
+def _revision_artifact_id(row, item, *, current_step_id):
+    """Locate the immutable revision without adding display metadata to its state."""
+    db.session.flush()
+    available = or_(AgentStep.state == 'ready', AgentStep.id == current_step_id)
+    artifacts = (AgentArtifact.query.join(AgentStep, AgentStep.id == AgentArtifact.step_id)
+                 .filter(AgentArtifact.run_id == row.id, AgentArtifact.kind == KIND, available)
+                 .order_by(AgentStep.sequence.desc()))
+    for artifact in artifacts:
+        value = json.loads(artifact.content_json)
+        if value['question_id'] == item['question_id'] and value['revision'] == item['revision']:
+            return artifact.id
+    raise ValueError('The saved research-question revision is unavailable.')
+
+
+def _get_artifact(row, identifier, *, current_step_id=None, allow_earlier=False):
+    artifact = db.session.get(AgentArtifact, identifier) if identifier else None
+    if artifact is None:
+        raise ValueError('Use a saved source or read artifact that is available in this assignment.')
+    step = db.session.get(AgentStep, artifact.step_id)
+    if step is None or (step.state != 'ready' and step.id != current_step_id):
+        raise ValueError('The referenced operation did not complete.')
+    if artifact.run_id != row.id:
+        from backend.workspace.comparisons import can_read_run
+
+        owner = db.session.get(WorkspaceRun, artifact.run_id)
+        if not allow_earlier or owner is None or owner.status != 'completed' or not can_read_run(row, owner):
+            raise ValueError('The referenced artifact is outside this research run.')
+        if artifact.kind in ('authority_research', 'authority_source'):
+            from backend.util.document_preparation import validate_snapshot
+
+            validate_snapshot(owner.user_id, owner.chat_thread_id, json.loads(owner.data_json)['document_snapshot'])
+    return artifact, step, json.loads(artifact.content_json)
+
+
+def _upload_version(snapshot, reference):
+    return next((entry for entry in snapshot['files'] if entry['file_id'] == reference['file_id']
+                 and entry['artifact_id'] == reference['prepared_artifact_id']), None)
+
+
+def _validate_range(row, reference):
+    if not _upload_version(json.loads(row.data_json)['document_snapshot'], reference):
+        raise ValueError('The uploaded source version is outside this assignment.')
+
+
+def _returned_original(step, artifact_id, field):
+    result = json.loads(step.result_json or '{}')
+    return step.name in READ_TOOLS and not result.get('error') and result.get(field) == artifact_id
+
+
+def _lead(row, artifact_id, source_id=None, *, opinion_id=None, current_step_id=None):
+    artifact, step, value = _get_artifact(row, artifact_id, current_step_id=current_step_id, allow_earlier=True)
+    origin = {'source_artifact_id': artifact.id, 'step_id': step.id, 'sequence': step.sequence}
+    if artifact.kind == 'authority_research':
+        source = next((entry for entry in value.get('sources', []) if entry['id'] == source_id), None)
+        if not source:
+            raise ValueError('Use a saved research snapshot and its exact source_id together.')
+        if opinion_id is not None:
+            options = source.get('opinions') or []
+            if not any(option.get('opinion_id', option.get('id')) == opinion_id for option in options):
+                raise ValueError('Choose an opinion from the selected source.')
+        return {**origin, 'kind': 'authority', 'source_id': source_id, 'opinion_id': opinion_id,
+                'url': source.get('url'), 'title': source.get('title') or source.get('url') or 'Authority'}
+    if artifact.kind == 'authority_source' and value.get('role') == 'passage':
+        if not _returned_original(step, artifact.id, 'passage_artifact_id'):
+            raise ValueError('Use a passage from a successful original authority read.')
+        if source_id not in (None, value['source_id']) or opinion_id not in (None, value.get('opinion_id')):
+            raise ValueError('The specified identity does not match the saved authority passage.')
+        return {**origin, 'original_read': True, 'kind': 'authority', 'source_id': value['source_id'],
+                'opinion_id': value.get('opinion_id'),
+                'url': value.get('url'), 'title': value.get('title') or value.get('url') or 'Authority'}
+    if artifact.kind == 'search_response':
+        hit = next((entry for entry in value['response'].get('results', []) if entry['result_id'] == source_id), None)
+        if hit is None:
+            raise ValueError('Use the exact result_id from this saved search response.')
+        reference = {'file_id': hit['file_id'], 'prepared_artifact_id': hit['prepared_artifact_id'], **hit['offsets']}
+        _validate_range(row, reference)
+        return {**origin, 'kind': 'uploaded', 'source_id': source_id, 'title': hit['filename'], 'ranges': [reference]}
+    if artifact.kind == 'source':
+        if not _returned_original(step, artifact.id, 'artifact_id'):
+            raise ValueError('Use a passage from a successful original uploaded-source read.')
+        references = [{key: ref[key] for key in ('file_id', 'prepared_artifact_id', 'start', 'end')}
+                      for ref in value.get('references', []) if not source_id or ref.get('file_id') == source_id]
+        if not references:
+            raise ValueError('Use an original uploaded source passage from the saved read.')
+        for ref in references:
+            _validate_range(row, ref)
+        return {**origin, 'original_read': True, 'kind': 'uploaded', 'source_id': source_id,
+                'title': 'Uploaded source passage', 'ranges': references}
+    if artifact.kind == 'web_search':
+        result = next((entry for entry in value.get('results', []) if entry.get('url') == source_id), None)
+        if not result:
+            raise ValueError('Use the exact observed URL from the saved web search.')
+        return {**origin, 'kind': 'unsupported_web', 'source_id': source_id, 'url': source_id,
+                'title': result.get('title') or source_id}
+    raise ValueError('Use an original read or a saved source search. Summaries and drafts are not leads.')
+
+
+def _lead_key(lead):
+    if lead['kind'] == 'uploaded':
+        return lead['kind'], service.encode(lead['ranges'])
+    return lead['kind'], lead['source_id'], lead.get('opinion_id')
+
+
+def _reopen(item):
+    return {**item, 'status': 'open', 'finding': None, 'evidence': None, 'reason': None, 'closed_at': None,
+            'attempt_step_id': None, 'clarification_step_id': None, 'source_references': []}
+
+
+def _attach(row, step, item, lead, *, conflict=None):
+    existing = next((entry for entry in item['leads'] if _lead_key(entry) == _lead_key(lead)), None)
+    if existing and (item['status'] != 'answered' or existing['source_artifact_id'] == lead['source_artifact_id']):
+        return item
+    if item['status'] == 'not_needed':
+        raise ValueError('This question was closed by a later user clarification.')
+    if item['status'] != 'open' and lead['sequence'] <= item.get('closed_at', -1):
+        raise ValueError('A closed question can only reopen for a newly saved lead.')
+    updated = _reopen(item)
+    if item['status'] == 'answered':
+        if not lead.get('original_read') or not conflict or not conflict.strip():
+            raise ValueError('Attach a newly returned original passage and explain how it changes the prior finding.')
+        updated['reopened_by'] = {'source_artifact_id': lead['source_artifact_id'], 'reason': conflict.strip()}
+    if not existing:
+        updated['leads'] = [*item['leads'], lead]
+    return _save(row, step, updated)
+
+
+def _new_question(row, step, key, question, consequence, *, origin_artifact_id=None, lead=None, group_key=None, order=None):
+    question_id = str(uuid5(NAMESPACE_URL, f'{row.id}:research-follow-up:{key}'))
+    prior = next((item for item in records(row, current_step_id=step.id) if item['question_id'] == question_id), None)
+    if prior is not None:
+        return _attach(row, step, prior, lead) if lead and prior['status'] != 'superseded' else prior
+    return _save(row, step, {'question_id': question_id, 'question': question, 'consequence': consequence,
+                            'origin_artifact_id': origin_artifact_id, 'status': 'open', 'opened_at': step.sequence,
+                            'leads': [lead] if lead else [], 'choices': [], 'searches': [], 'finding': None, 'evidence': None,
+                            'group_key': group_key, 'order': order})
+
+
+def open_automatic(row, step, *, key, question, consequence, source_artifact_id, source_id, group_key=None, order=None):
+    """Register a deterministic candidate in the same transaction as its observation."""
+    lead = _lead(row, source_artifact_id, source_id, current_step_id=step.id)
+    if group_key is not None:
+        siblings = [entry for entry in records(row, current_step_id=step.id) if entry['group_key'] == group_key]
+        highest = max(siblings, key=lambda entry: entry['order'], default=None)
+        if highest is not None and highest['order'] >= order:
+            return highest
+        for entry in siblings:
+            if entry['status'] == 'open':
+                _save(row, step, {**entry, 'status': 'superseded'})
+    return _new_question(row, step, key, question, consequence, origin_artifact_id=source_artifact_id,
+                         lead=lead, group_key=group_key, order=order)
+
+
+def link_search(ops, question_id, result):
+    """Remember a search attempt without turning every result into a mandatory read."""
+    item = _get_question(ops.row, question_id, current_step_id=ops.step.id)
+    if any(attempt['step_id'] == ops.step.id for attempt in item['searches']):
+        return item
+    choices = list(item['choices'])
+    known = {_lead_key(lead) for lead in choices}
+    snapshots = [(result.get('research_id'), 'sources', 'source_id'),
+                 (result.get('search_result_artifact_id'), 'results', 'result_id')]
+    for artifact_id, field, id_key in snapshots:
+        if not artifact_id:
+            continue
+        for hit in result.get(field, [])[:8]:
+            source_id = hit.get(id_key) or hit.get('id')
+            if source_id:
+                lead = _lead(ops.row, artifact_id, source_id, current_step_id=ops.step.id)
+                if _lead_key(lead) not in known:
+                    known.add(_lead_key(lead))
+                    choices.append(lead)
+    additions = len(choices) > len(item['choices'])
+    has_results = bool(result.get('results') or result.get('sources') or result.get('source_count'))
+    item['searches'] = [*item['searches'], {'step_id': ops.step.id, 'has_results': has_results,
+                                          'has_more': bool(result.get('has_more')), 'failed': bool(result.get('error'))}]
+    item['choices'] = choices[-8:]
+    if additions and item['status'] == 'unresolved':
+        item = _reopen(item)
+    return _save(ops.row, ops.step, item)
+
+
+def _original_evidence(ops, evidence_artifact_id, exact_quote):
+    artifact, step, value = _get_artifact(ops.row, evidence_artifact_id, allow_earlier=True)
+    result = json.loads(step.result_json or '{}')
+    if step.name not in READ_TOOLS or result.get('error') or not exact_quote or not exact_quote.strip():
+        raise ValueError('Supply a successful original read and an exact quotation from it.')
+    if artifact.kind == 'authority_source' and value.get('role') == 'passage':
+        if (step.name != 'read_authority' or result.get('passage_artifact_id') != artifact.id
+                or exact_quote not in value['text']):
+            raise ValueError('The quotation does not occur in the law passage returned by the reader.')
+        offset = value['start'] + value['text'].index(exact_quote)
+        location = next((part for part in value.get('locations', [])
+                         if part.get('start', offset) <= offset < part.get('end', offset + 1)), {})
+        page = location.get('page_label') or location.get('page')
+        return {'kind': 'authority', 'artifact_id': artifact.id, 'source_id': value['source_id'],
+                'opinion_id': value.get('opinion_id'), 'url': value.get('url'),
+                'title': value.get('title') or value.get('url') or 'Authority',
+                'location': f'page {page}' if page else f'characters {offset}–{offset + len(exact_quote)}',
+                'start': value['start'], 'end': value['end'], 'quote': exact_quote}
+    if artifact.kind != 'source' or result.get('artifact_id') != artifact.id:
+        raise ValueError('Search previews and analysis do not count as original source text.')
+    chat = db.session.get(ChatThread, ops.row.chat_thread_id)
+    for ref in value.get('references', []):
+        entry = _upload_version(ops.snapshot, ref)
+        if not entry or not chat:
+            continue
+        # Use the version checked by the run lease and keep the transaction open.
+        prepared = db.session.get(DocumentPreparedArtifact, entry['artifact_id'])
+        if not prepared or prepared.document_id != entry['file_id']:
+            continue
+        upload = (UploadedFiles.query.join(DocumentPreparation, DocumentPreparation.uploaded_file_id == UploadedFiles.id)
+                  .filter(DocumentPreparation.id == entry['file_id'], DocumentPreparation.artifact_id == prepared.id,
+                          UploadedFiles.unique_id == entry['file_id']).one_or_none())
+        if not upload or upload.source == 'search':
+            continue
+        in_scope = (upload.chat_thread_id == chat.id and upload.project_id in (None, chat.projectId)
+                    if entry['scope'] == 'chat' else upload.chat_thread_id is None and upload.project_id == chat.projectId)
+        if not in_scope:
+            continue
+        start, end = ref['start'], ref['end']
+        offset = upload.content.find(exact_quote, start, end)
+        if offset != -1:
+            quote_end = offset + len(exact_quote)
+            blocks = json.loads(prepared.manifest_json).get('blocks') or []
+            pages = list(dict.fromkeys(str(block['page']) for block in blocks
+                         if block.get('page') is not None and block['start'] < quote_end and block['end'] > offset))
+            location = 'PDF page ' + pages[0] if len(pages) == 1 else f'characters {offset}–{quote_end}'
+            return {'kind': 'uploaded', 'artifact_id': artifact.id, 'file_id': ref['file_id'],
+                    'prepared_artifact_id': ref['prepared_artifact_id'], 'start': start, 'end': end,
+                    'title': upload.original_filename, 'quote_start': offset, 'quote_end': quote_end,
+                    'location': location, 'quote': exact_quote}
+    raise ValueError('The quotation does not occur within the original uploaded ranges returned by the reader.')
+
+
+def _same_lead(lead, evidence):
+    if lead['kind'] != evidence['kind']:
+        return False
+    if lead['kind'] == 'authority':
+        return (lead['source_id'] == evidence['source_id']
+                and lead['opinion_id'] in (None, evidence['opinion_id']))
+    ranges = [ref for ref in lead['ranges'] if ref['file_id'] == evidence['file_id']
+              and ref['prepared_artifact_id'] == evidence['prepared_artifact_id']]
+    if 'quote_start' in evidence:
+        return any(ref['start'] <= evidence['quote_start'] < evidence['quote_end'] <= ref['end'] for ref in ranges)
+    return any(ref['start'] < evidence['end'] and evidence['start'] < ref['end'] for ref in ranges)
+
+
+def _validate_evidence(ops, item, args):
+    evidence = _original_evidence(ops, args.evidence_artifact_id, args.quote)
+    leads = item['leads'] or item['choices']
+    matches_lead = not leads or any(_same_lead(lead, evidence) for lead in leads)
+    if item['group_key'] is not None:
+        from backend.domains.legal import research_follow_up as docket
+
+        candidate_lead = item['leads'][0]
+        _, _, candidate = _get_artifact(ops.row, candidate_lead['source_artifact_id'])
+        source = next(source for source in candidate['sources'] if source['id'] == candidate_lead['source_id'])
+        _, _, passage = _get_artifact(ops.row, args.evidence_artifact_id, allow_earlier=True)
+        expected = docket.docket_identity_for_source(source)
+        if expected is None or expected != docket.docket_identity_for_passage(passage, allow_url_only=True):
+            raise ValueError('Use an original passage that verifies the same court, docket and document.')
+        matches_lead = _same_lead(candidate_lead, evidence)
+    if not matches_lead:
+        if not getattr(args, 'replacement_reason', None) or not args.replacement_reason.strip():
+            raise ValueError('Use a matching original passage, or explain why a verified replacement answers the question.')
+        if item['group_key'] is None and not any(_same_lead(lead, evidence) for lead in item['choices']):
+            raise ValueError('Attach the replacement source to this question before using it.')
+        evidence['replacement_reason'] = args.replacement_reason
+    return evidence
+
+
+def _clarification(row, step_id, quote, *, after):
+    step = db.session.get(AgentStep, step_id) if step_id else None
+    if (step is not None and step.run_id == row.id and step.state == 'ready'
+            and step.name == 'request_user_input' and step.sequence > after):
+        answer = json.loads(step.result_json or '{}').get('answer')
+        if isinstance(answer, str) and quote and quote.strip() and quote in answer:
+            return step.id, answer
+    raise ValueError('Quote the actual user clarification and provide the exact step ID for it.')
+
+
+def _quoted_directive(pattern, original, quote):
+    return next((directive for directive in pattern.finditer(original)
+                 for quoted in re.finditer(re.escape(quote), original)
+                 if quoted.start() <= directive.start('directive') < directive.end('directive') <= quoted.end()), None)
+
+
+def _failure(ops, item, args):
+    step = db.session.get(AgentStep, args.attempt_step_id) if args.attempt_step_id else None
+    if (step is None or step.run_id != ops.row.id or step.state != 'ready'
+            or step.sequence >= ops.step.sequence):
+        raise ValueError('Provide a matching saved retrieval attempt from this run.')
+    result = json.loads(step.result_json or '{}')
+    attempted_lead = None
+    if args.reason == 'no_search_results':
+        linked = next((attempt for attempt in item['searches'] if attempt['step_id'] == step.id), None)
+        if (not linked or step.name not in ('search_sources', 'search_legal_sources', 'web_search')
+                or linked['failed'] or linked['has_results'] or linked['has_more']
+                or item['leads'] or item['choices']):
+            raise ValueError('The linked search did not establish an empty result for this question.')
+    else:
+        if step.name != 'read_authority' or result.get('read_status') != 'source_unavailable':
+            raise ValueError('An invalid opinion choice, phrase miss or validation error is not an unavailable source.')
+        leads = item['leads'][:1] if item['group_key'] is not None else item['leads'] or item['choices']
+        attempted_lead = next((lead for lead in leads if lead['kind'] == 'authority'
+                               and lead['source_id'] == result.get('source_id')
+                               and lead.get('opinion_id') in (None, result.get('opinion_id'))), None)
+        if attempted_lead is None or result.get('retryable'):
+            raise ValueError('The selected lead must have a recorded terminal read failure.')
+        alternatives = set(result.get('alternative_source_ids') or [])
+        if alternatives:
+            later_reads = AgentStep.query.filter(AgentStep.run_id == ops.row.id, AgentStep.state == 'ready',
+                                                  AgentStep.name == 'read_authority', AgentStep.sequence > step.sequence)
+            results = [json.loads(read.result_json or '{}') for read in later_reads]
+            attempted = {value.get('source_id') for value in results
+                         if value.get('read_status') == 'passage_returned'
+                         or (value.get('read_status') == 'source_unavailable' and not value.get('retryable'))}
+            if not alternatives <= attempted:
+                raise ValueError('Check the available source alternatives or record the applicable source restriction.')
+    return step.id, attempted_lead
+
+
+def _source_scope(ops, item, args):
+    restriction = args.quote
+    clarification = None
+    original = ops.data['query']
+    if args.clarification_step_id:
+        clarification, original = _clarification(ops.row, args.clarification_step_id, restriction, after=-1)
+    elif not restriction or not restriction.strip() or restriction not in original:
+        raise ValueError('Quote the user’s source restriction from the original request or a saved clarification.')
+    leads = item['leads'][:1] if item['group_key'] is not None else item['leads'] or item['choices']
+    external_only = leads and all(lead['kind'] in ('authority', 'unsupported_web') for lead in leads)
+    if external_only and _quoted_directive(_SUPPLIED_ONLY, original, restriction):
+        return clarification
+    exclusion = _quoted_directive(_EXCLUDES_SOURCE, original, restriction)
+    if (exclusion and leads and
+            all(lead.get('title') not in (None, 'Authority', 'Uploaded source passage')
+                and lead['title'].casefold() in exclusion['target'].casefold() for lead in leads)):
+        return clarification
+    raise ValueError('Quote an explicit user restriction that excludes the selected source.')
+
+
+def _resolve(ops, item, args):
+    if item['status'] != 'open':
+        raise ValueError('Only an open research question can receive an outcome.')
+    if args.outcome not in ('answered', 'unresolved', 'not_needed'):
+        raise ValueError('Choose answered, unresolved, or not_needed when resolving a question.')
+    if args.outcome == 'answered' and args.reason is not None:
+        raise ValueError('Use a reason only to explain an unresolved or narrowed question.')
+    if args.outcome == 'not_needed' and args.reason not in (None, 'scope_changed'):
+        raise ValueError('A question is no longer needed only after a later user clarification narrows it.')
+    if args.outcome == 'unresolved' and args.reason == 'scope_changed':
+        raise ValueError('Use not_needed for a question removed by a later user clarification.')
+    if not args.finding or not args.finding.strip():
+        raise ValueError('Explain what changed in the deliverable or how the missing evidence limits it.')
+    evidence, attempt, clarification, sources = None, None, None, []
+    if args.outcome == 'answered' or args.reason == 'insufficient_evidence':
+        evidence = _validate_evidence(ops, item, args)
+    elif args.outcome == 'not_needed':
+        clarification, original = _clarification(ops.row, args.clarification_step_id, args.quote, after=item['opened_at'])
+        if not _quoted_directive(_NARROWER_SCOPE, original, args.quote):
+            raise ValueError('Quote explicit wording that narrows the task in that later clarification.')
+    elif args.reason in ('read_failed', 'no_search_results'):
+        attempt, attempted_lead = _failure(ops, item, args)
+        if attempted_lead:
+            sources = [attempted_lead]
+    elif args.reason == 'unsupported_source':
+        if not item['leads'] or any(lead['kind'] != 'unsupported_web' for lead in item['leads']):
+            raise ValueError('Unsupported source applies to an observed standalone web link without a reader.')
+        sources = item['leads']
+    elif args.reason == 'outside_scope':
+        clarification = _source_scope(ops, item, args)
+    else:
+        raise ValueError('Use a verifiable reason for the unresolved research question.')
+    return _save(ops.row, ops.step, {**item, 'status': args.outcome, 'finding': args.finding.strip(),
+                                    'closed_at': ops.step.sequence, 'reason': args.reason, 'evidence': evidence,
+                                    'attempt_step_id': attempt, 'clarification_step_id': clarification,
+                                    'source_references': [{key: source[key] for key in ('url', 'title')} for source in sources]})
+
+
+def save(ops, args):
+    """Open a material question, nominate its lead, or save a checked outcome."""
+    if not enabled(ops.row):
+        raise ValueError('Research follow-up is disabled for this run.')
+    service.validate_execution(lock=True)
+    if args.action == 'open':
+        if not args.question or not args.question.strip() or not args.consequence or not args.consequence.strip():
+            raise ValueError('State the research question and what could change in the deliverable.')
+        if args.origin_artifact_id:
+            origin, _, _ = _get_artifact(ops.row, args.origin_artifact_id)
+            if origin.kind not in {'source', 'search_response', 'authority_source', 'authority_research',
+                                   'web_search', 'analysis', 'draft_review'}:
+                raise ValueError('Use a saved search, read, or analysis as the origin of this research question.')
+        lead = (_lead(ops.row, args.source_artifact_id, args.source_id, opinion_id=getattr(args, 'opinion_id', None))
+                if args.source_artifact_id else None)
+        key = 'question:' + service.fingerprint([' '.join(text.casefold().split())
+                                                  for text in (args.question, args.consequence)])
+        item = _new_question(ops.row, ops.step, key, args.question.strip(), args.consequence.strip(),
+                             origin_artifact_id=args.origin_artifact_id, lead=lead)
+    else:
+        item = validate_question(ops.row, args.question_id)
+        if args.action == 'attach':
+            lead = _lead(ops.row, args.source_artifact_id, args.source_id, opinion_id=getattr(args, 'opinion_id', None))
+            item = _attach(ops.row, ops.step, item, lead, conflict=args.replacement_reason)
+        else:
+            item = _resolve(ops, item, args)
+    return {'kind': KIND, 'artifact_id': _revision_artifact_id(ops.row, item, current_step_id=ops.step.id),
+            'question_id': item['question_id'], 'question': item,
+            'message': 'Research follow-up saved for this run.'}
+
+
+def reopen_after_read(row, step, result):
+    """Reopen a recorded gap when the exact lead now returns new original text."""
+    if not enabled(row) or result.get('error'):
+        return []
+    if step.name == 'read_authority' and result.get('passage_artifact_id'):
+        passages = [{'kind': 'authority', 'source_id': result.get('source_id'),
+                     'opinion_id': result.get('opinion_id'), 'start': result.get('start'), 'end': result.get('end')}]
+    elif step.name in ('read_sources', 'read_documents') and result.get('kind') == 'source':
+        passages = [{**ref, 'kind': 'uploaded'} for ref in result.get('references', [])]
+    else:
+        return []
+    passages = [passage for passage in passages if isinstance(passage.get('start'), int)
+                and isinstance(passage.get('end'), int)]
+    reopened = []
+    for item in outcomes(row):
+        if item['status'] != 'unresolved' or item['reason'] == 'outside_scope':
+            continue
+        previous = item.get('evidence') or {}
+        leads = item['leads'] or item['choices']
+        if any(_same_lead(lead, passage)
+               and not (previous.get('kind') == passage['kind'] and _same_lead(lead, previous)
+                        and previous['start'] <= passage['start'] and passage['end'] <= previous['end'])
+               for lead in leads for passage in passages):
+            reopened.append(_save(row, step, _reopen(item)))
+    return reopened
+
+
+class PendingResearchFollowUp(ValueError):
+    def __init__(self, questions):
+        super().__init__('Resolve or explain the outstanding material research questions before finishing.')
+        self.details = {'code': 'research_follow_up_pending', 'pending_research_questions': questions,
+                        'rejection_key': service.fingerprint([q['question_id'] + ':' + str(q['revision']) for q in questions])}
+
+
+def outcomes(row):
+    return [item for item in context(row, include_attempts=False) if item['status'] in ('answered', 'unresolved')]
+
+
+def preflight(row):
+    open_questions = pending(row)
+    if open_questions:
+        raise PendingResearchFollowUp(open_questions)
+    return outcomes(row)
+
+
+def _inline_text(value):
+    value = re.sub(r'([\\`*_\[\]~])', r'\\\1', escape(' '.join(value.split()), quote=False))
+    value = re.sub(r'\b(https?|ftp):(?=//)', r'\1&#58;', value, flags=re.IGNORECASE)
+    return re.sub(r'\bwww\.|(?<=\w)@(?=\w)', lambda match: match[0].replace('.', '&#46;').replace('@', '&#64;'),
+                  value, flags=re.IGNORECASE)
+
+
+def _source_reference(source):
+    title = _inline_text(source['title'])
+    url = source.get('url')
+    if url:
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme in ('https', 'http') and parsed.hostname and not (parsed.username or parsed.password):
+                destination = url_quote(url, safe=":/?#[]@!$&'()*+,;=%-._~")
+                title = f'[{title}](<{destination}>)'
+        except ValueError:
+            pass
+    location = source.get('location')
+    return f'{title}, {_inline_text(location)}' if location else title
+
+
+def completion_text(row):
+    lines = []
+    for item in outcomes(row):
+        prefix = 'Unresolved: ' if item['status'] == 'unresolved' else ''
+        sources = [item['evidence']] if item['evidence'] else item.get('source_references', [])
+        reference = f' ({"; ".join(_source_reference(source) for source in sources)})' if sources else ''
+        lines.append(f'- {prefix}{_inline_text(item["finding"])}{reference}')
+    return '\n\n### Research follow-up\n\n' + '\n'.join(lines) if lines else ''

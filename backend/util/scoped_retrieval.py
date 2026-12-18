@@ -357,7 +357,7 @@ def assemble(results, outcomes, state, pending, token):
     remaining = {(e['value']['file_id'], e['value']['prepared_artifact_id'],
                   e['value']['context_range']['start'], e['value']['context_range']['end'])
                  for e in pending if e['type'] == 'hit'}
-    return {'execution': {'status': 'complete',
+    response = {'execution': {'status': 'complete',
                           'requested_scope_searched': not (state['location_counts'].get('unresolved') or state['location_counts'].get('ambiguous')),
                           'selected_document_count': len(state['versions']),
                           'searched_document_count': len(state['searched_files']),
@@ -371,6 +371,9 @@ def assemble(results, outcomes, state, pending, token):
             'remaining_metadata': sum(e['type'] != 'hit' for e in pending),
             'coverage': 'Search execution and excerpt delivery do not establish substantive review completeness.',
             'budget': {'allowance': state['allowance'], 'estimated_tokens_used': 0}}
+    if state.get('search_result_artifact_id'):
+        response['search_result_artifact_id'] = state['search_result_artifact_id']
+    return response
 
 
 def measured(response):
@@ -380,14 +383,15 @@ def measured(response):
     return response['budget']['estimated_tokens_used']
 
 
-def pack_page(state, documents, token):
+def pack_page(state, documents, token, *, page_artifact_id=None):
     cursor = state.get('cursor', 0)
     pending = [{**copy.deepcopy(e), '_event_index': i} for i, e in enumerate(state['events'][cursor:], cursor)]
     pending += copy.deepcopy(state.get('tails', []))
     results, outcomes = [], []
     allowance = state['allowance']
     # Scope detail is itself paginated metadata rather than an unbounded header.
-    view_state = {**state, 'execution': [], 'execution_delivered': False}
+    view_state = {**state, 'execution': [], 'execution_delivered': False,
+                  'search_result_artifact_id': page_artifact_id}
 
     def render(rs, os, rest):
         response = assemble(rs, os, view_state, rest, token)
@@ -559,7 +563,11 @@ def response_allowance(ops):
 
 
 def execute(ops, args):
+    from backend.util import research_follow_up
+
     if args.action == 'new':
+        for question_id in {request.follow_up_id for request in args.requests if request.follow_up_id}:
+            research_follow_up.validate_question(ops.row, question_id)
         allowed = retrieval.authorized_artifacts(ops.snapshot, file_ids=args.file_ids or None)
         selected = set(allowed)
         if any(loc.file_id not in selected for r in args.requests for loc in r.locations):
@@ -599,11 +607,23 @@ def execute(ops, args):
     cached_id = identity(root, 'response')
     cached = AgentArtifact.query.filter_by(id=cached_id, run_id=ops.row.id, kind=PAGE_KIND).first()
     if cached is not None:
-        return json.loads(cached.content_json)['response']
-    next_id = identity(root, 'next')
-    response, next_state = pack_page(state, documents, next_id)
-    if response['has_more']:
-        ops.save(STATE_KIND, {'kind': STATE_KIND, 'root_id': state.get('root_id', root),
-            'versions': state['versions'], 'cursor': next_state['cursor'], 'tails': next_state['tails']}, artifact_id=next_id)
-    ops.save(PAGE_KIND, {'kind': PAGE_KIND, 'response': response}, artifact_id=cached_id)
+        response = json.loads(cached.content_json)['response']
+    else:
+        next_id = identity(root, 'next')
+        response, next_state = pack_page(state, documents, next_id,
+            page_artifact_id=cached_id if research_follow_up.enabled(ops.row) else None)
+        if response['has_more']:
+            ops.save(STATE_KIND, {'kind': STATE_KIND, 'root_id': state.get('root_id', root),
+                'versions': state['versions'], 'cursor': next_state['cursor'], 'tails': next_state['tails']}, artifact_id=next_id)
+        ops.save(PAGE_KIND, {'kind': PAGE_KIND, 'response': response}, artifact_id=cached_id)
+
+    linked = {}
+    for request in state['arguments']['requests']:
+        if question_id := request.get('follow_up_id'):
+            linked.setdefault(question_id, set()).add(request['request_id'])
+    for question_id, request_ids in linked.items():
+        research_follow_up.link_search(ops, question_id, {**response,
+            'requests': [request for request in response['requests'] if request['request_id'] in request_ids],
+            'results': [item for item in response['results']
+                        if any(attr['request_id'] in request_ids for attr in item['attributions'])]})
     return response

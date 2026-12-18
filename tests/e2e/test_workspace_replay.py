@@ -392,3 +392,366 @@ def test_real_queue_first_uploaded_edit_uses_shared_engine_then_controller_reads
         from backend.models import UploadedFiles
         assert AgentArtifact.query.filter_by(kind='draft').count()==1
         assert UploadedFiles.query.filter_by(unique_id=uid).one().content==raw.decode()
+
+
+@pytest.mark.parametrize('domain,assignment,source,fault,correction,unchanged', [
+    pytest.param(
+        'general', 'Publish the incident report from the supplied timeline.',
+        'At 09:42 the on-call engineer started rollback. Recovery was confirmed at 09:58. '
+        'The incident commander coordinated updates.',
+        'Rollback completed at 09:42.',
+        'Rollback started at 09:42. Recovery was confirmed at 09:58.',
+        'The incident commander coordinated updates.', id='incident-report'),
+    pytest.param(
+        'legal', 'Publish a draft addressing notice after the March 4 withdrawal motion. '
+        'Keep the separate request for monetary relief unchanged.',
+        'Rule 5(b): Serve appearing counsel unless the court orders personal service. '
+        'Rule 90(b): Counsel may withdraw only by court order. The record contains the March 4 motion only.',
+        'Counsel withdrew upon filing the March 4 motion.',
+        'The March 4 motion does not establish withdrawal. Serve appearing counsel unless the court orders personal service.',
+        'The separate request for monetary relief remains unchanged.', id='umi-notice'),
+])
+def test_real_queue_saved_draft_review_repairs_source_error(
+        replay, monkeypatch, domain, assignment, source, fault, correction, unchanged):
+    replay.app.config['WORKSPACE_SAVED_DRAFT_REVIEW'] = True
+    raw = source.encode()
+    group = replay.client.post('/api/workspace/upload-groups', json={
+        'scope': 'chat', 'scopeId': replay.chat, 'selectionId': 'saved-draft-review',
+        'documents': [{'client_upload_id': 'evidence', 'filename': 'evidence.txt', 'file_size': len(raw)}],
+    })
+    assert group.status_code == 201
+    entry, = group.json['documents']
+    file_id = entry['document_id']
+    upload = replay.client.post('/api/workspace/upload-groups/' + group.json['group_id'] + '/files', data={
+        'clientUploadIds': json.dumps([entry['clientUploadId']]), 'files': (io.BytesIO(raw), 'evidence.txt'),
+    }, content_type='multipart/form-data')
+    assert upload.status_code == 202
+    deadline = time.monotonic() + 15
+    while True:
+        catalogue = replay.client.get('/api/workspace/document-preparation',
+                                      query_string={'conversation_id': replay.chat}).json
+        document, = catalogue['documents']
+        if document['status'] == 'ready':
+            break
+        assert time.monotonic() < deadline, catalogue
+        time.sleep(.02)
+
+    initial = f'# Draft\n\n{fault}\n\n{unchanged}'
+    final = initial.replace(fault, correction)
+    references, checked = {}, []
+
+    def parse(prompt, schema, **kwargs):
+        if schema is agent_tasks.EditorWriteCheck:
+            return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False,
+                          source_preservation_requested=False, reason='User requests publication.', supporting_wording='')
+        if schema is document_drafts.MarkdownDraftResult:
+            assert source in prompt
+            return schema(title='Draft', markdown=initial, update_court_format=False)
+        if schema is document_drafts.MarkdownRevisionResult:
+            assert json.loads(prompt)['target_document']['markdown'] == initial
+            return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+                          replacements=[{'old_text': fault, 'new_text': correction}])
+        evidence = json.loads(prompt.rsplit('Original evidence:\n', 1)[1])
+        original, = [item for item in evidence if source in item['text']]
+        previous = references.get('finding')
+        excerpt = correction if previous else fault
+        assert excerpt in prompt
+        checked.append(excerpt)
+        return schema.model_validate({'delivery': 'draft', 'summary': 'Compared the draft against the original source.',
+            'findings': [{'previous_finding_id': previous, 'issue': 'Timing and effect of the event',
+                'draft_excerpt': excerpt, 'evidence_ids': [original['artifact_id']],
+                'outcome': 'supported' if previous else 'needs_revision',
+                'explanation': 'The corrected text matches the record.' if previous else 'The record supports a narrower statement.',
+                'missing_evidence': None}]})
+
+    def draft_request(request):
+        references['source'] = outputs(request)[-1]['artifact_id']
+        return 'create_draft', {'instructions': assignment, 'material_ids': [references['source']], 'domain': domain}
+
+    def review_request():
+        return 'analyze_material', {'mode': 'saved_draft_review', 'target_ids': ['working_draft'],
+                                   'material_ids': [], 'instructions': 'Review the current draft.', 'domain': domain}
+
+    def publish_request(review_id):
+        return 'complete_task', {'response': 'Draft saved in Output.', 'candidate_id': 'working_draft',
+                                 'draft_review_id': review_id}
+
+    def after_missing_review(request):
+        assert outputs(request)[-1]['code'] == 'missing_draft_review'
+        return review_request()
+
+    def after_first_review(request):
+        review = outputs(request)[-1]
+        references['first_review'] = review['artifact_id']
+        references['finding'] = review['findings'][0]['finding_id']
+        return publish_request(references['first_review'])
+
+    def revise(request):
+        assert outputs(request)[-1]['code'] == 'draft_review_needs_revision'
+        return 'revise_draft', {'target': 'working_draft', 'revision_mode': 'general_revision',
+                              'instructions': 'Patch the finding and preserve the unrelated paragraph.',
+                              'material_ids': [references['source']], 'domain': domain}
+
+    def after_stale_review(request):
+        assert outputs(request)[-1]['code'] == 'stale_draft_review'
+        return review_request()
+
+    monkeypatch.setattr(base, 'chat_completion_parse', parse)
+    replay.actions = [
+        ('read_sources', {'artifact_id': None, 'ranges': [{'file_id': file_id, 'start': 0, 'end': len(source)}],
+                          'start': 0, 'end': None}),
+        draft_request,
+        publish_request(None),
+        after_missing_review,
+        after_first_review,
+        revise,
+        lambda request: publish_request(references['first_review']),
+        after_stale_review,
+        lambda request: publish_request(outputs(request)[-1]['artifact_id']),
+    ]
+    start = time.perf_counter()
+    replay.submit(assignment, promptAttachments=[{'file_id': file_id}])
+    replay.wait('completed')
+    replay.timings['saved_draft_review_seconds'] = round(time.perf_counter() - start, 3)
+    replay.timings['saved_draft_review_calls'] = len(checked)
+    assert checked == [fault, correction]
+    history = replay.history()
+    assert history['document']['markdown'] == final
+    assert len(history['history']) == 1
+    with replay.app.app_context():
+        result = json.loads(db.session.get(WorkspaceRun, replay.run_id).result_json)
+        assert result['draft_review']['candidate_id'] == history['document']['revision_id']
+
+
+def test_real_queue_research_follow_up_checks_a_nonlegal_correction(replay):
+    from markdown_it import MarkdownIt
+    from tests.test_research_follow_up import INITIAL_TIMELINE, CORRECTED_TIMELINE, CORRECTED_FINDING
+
+    replay.app.config['WORKSPACE_RESEARCH_FOLLOW_UP'] = True
+    timeline = f'{INITIAL_TIMELINE}\n\n{CORRECTED_TIMELINE}'
+    content = timeline.encode()
+    group = replay.client.post('/api/workspace/upload-groups', json={
+        'scope': 'chat', 'scopeId': replay.chat, 'selectionId': 'incident-follow-up',
+        'documents': [{'client_upload_id': 'timeline', 'filename': 'timeline.txt', 'file_size': len(content)}],
+    })
+    assert group.status_code == 201
+    entry, = group.json['documents']
+    file_id = entry['document_id']
+    upload = replay.client.post('/api/workspace/upload-groups/' + group.json['group_id'] + '/files', data={
+        'clientUploadIds': json.dumps(['timeline']), 'files': (io.BytesIO(content), 'timeline.txt'),
+    }, content_type='multipart/form-data')
+    assert upload.status_code == 202
+    deadline = time.monotonic() + 15
+    while True:
+        catalogue = replay.client.get('/api/workspace/document-preparation',
+                                      query_string={'conversation_id': replay.chat}).json
+        document, = catalogue['documents']
+        if document['status'] == 'ready':
+            break
+        assert time.monotonic() < deadline, catalogue
+        time.sleep(.02)
+
+    saved = {}
+
+    def read(start, end):
+        return 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+                                'ranges': [{'file_id': file_id, 'start': start, 'end': end}]}
+
+    def ask_after_read(request):
+        original = outputs(request)[-1]
+        assert INITIAL_TIMELINE in original['text']
+        return 'save_research_follow_up', {'action': 'open', 'question': 'When was recovery confirmed?',
+            'consequence': 'Correct the incident timeline.', 'origin_artifact_id': original['artifact_id']}
+
+    def read_correction(request):
+        blocked = outputs(request)[-1]
+        assert blocked['code'] == 'research_follow_up_pending'
+        question, = blocked['pending_research_questions']
+        saved['question_id'] = question['question_id']
+        return read(len(INITIAL_TIMELINE) + 2, len(timeline))
+
+    def attach_correction(request):
+        original = outputs(request)[-1]
+        assert CORRECTED_TIMELINE in original['text']
+        saved['source'] = original['artifact_id']
+        return 'save_research_follow_up', {'action': 'attach', 'question_id': saved['question_id'],
+                                          'source_artifact_id': saved['source']}
+
+    def record_answer(request):
+        assert not outputs(request)[-1].get('error')
+        return 'save_research_follow_up', {'action': 'resolve', 'question_id': saved['question_id'],
+            'outcome': 'answered', 'finding': CORRECTED_FINDING, 'evidence_artifact_id': saved['source'],
+            'quote': 'Recovery was confirmed at 09:58.'}
+
+    replay.actions = [read(0, len(INITIAL_TIMELINE)), ask_after_read,
+                      complete('Recovery was confirmed at 09:42.'), read_correction, attach_correction,
+                      record_answer, complete('Reviewed the recovery time.')]
+    started = time.perf_counter()
+    replay.submit('Review the incident timeline and confirm when recovery ended.', promptAttachments=[{'file_id': file_id}])
+    replay.wait('completed')
+    replay.timings['research_follow_up_seconds'] = round(time.perf_counter() - started, 3)
+    replay.timings['research_follow_up_source_reads'] = 2
+    history = replay.history()['history']
+    assert len(history) == 1
+    rendered = MarkdownIt().render(history[0]['response'])
+    assert CORRECTED_FINDING in rendered
+    assert 'Recovery was confirmed at 09:42.' not in rendered
+    assert 'timeline.txt' in history[0]['response']
+    assert replay.calls == len(replay.actions)
+
+
+def test_real_queue_research_follow_up_detects_unregistered_later_docket_lead(replay, monkeypatch):
+    from backend.domains.legal import authority_research, authority_sources
+    from tests.test_research_follow_up import (AUDIT, CORRECTED_DISPOSITION, JULY_COPY, JULY_TEXT, JULY_URL,
+                                              LATER_ORDER, LATER_TEXT, UNRELATED)
+
+    replay.app.config['WORKSPACE_RESEARCH_FOLLOW_UP'] = True
+    monkeypatch.setattr(authority_research, '_discover_mentions', lambda *args, **kwargs: [])
+    monkeypatch.setattr(authority_sources, 'lookup_citations', lambda *args, **kwargs: ([], None))
+    monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: (
+        'The July ruling concerns a stay pending appeal.',
+        {'sources': [{'url': url} for url in (JULY_URL, JULY_COPY, LATER_ORDER, UNRELATED)],
+         'annotations': [{'url': JULY_URL, 'title': 'July stay ruling'}]}))
+    fetched, saved = [], {}
+
+    def fetch(source, **kwargs):
+        url = source['url']
+        assert url in (JULY_URL, LATER_ORDER)
+        fetched.append(url)
+        return {'status': 'read', 'text': JULY_TEXT if url == JULY_URL else LATER_TEXT, 'url': url}
+
+    monkeypatch.setattr(authority_sources, 'fetch_source', fetch)
+
+    def find_rulings(request):
+        return 'search_legal_sources', {'research_id': outputs(request)[-1]['research_id'], 'authority_ids': [],
+                                        'query': 'Find the rulings on the appeal.', 'provider': 'web'}
+
+    def read(source):
+        return 'read_authority', {'research_id': source['research_id'], 'source_id': source['source_id'],
+                                  'query': None, 'opinion_id': None, 'start': 0}
+
+    def read_july(request):
+        sources = {source['url']: source for source in outputs(request)[-1]['sources']}
+        saved['later'] = sources[LATER_ORDER]
+        assert not saved['later'].get('date')
+        return read(sources[JULY_URL])
+
+    def read_later(request):
+        rejection = outputs(request)[-1]
+        assert rejection['code'] == 'research_follow_up_pending'
+        question, = rejection['pending_research_questions']
+        assert LATER_ORDER in json.dumps(question)
+        assert UNRELATED not in json.dumps(question)
+        saved['question_id'] = question['question_id']
+        return read(saved['later'])
+
+    def record_answer(request):
+        passage = outputs(request)[-1]
+        assert passage['text'] == LATER_TEXT
+        return 'save_research_follow_up', {'action': 'resolve', 'question_id': saved['question_id'],
+            'outcome': 'answered', 'finding': CORRECTED_DISPOSITION, 'evidence_artifact_id': passage['passage_artifact_id'],
+            'quote': 'The Court dismisses Camshaft’s contempt appeal.'}
+
+    premature_reply = 'The July ruling denied the stay pending appeal. Later history is unverified.'
+    replay.actions = [('lookup_courtlistener_citations', AUDIT), find_rulings, read_july,
+                      complete(premature_reply), read_later, record_answer, complete('Reviewed the appellate history.')]
+    started = time.perf_counter()
+    replay.submit('Review the cited appellate history and correct the asserted disposition.')
+    replay.wait('completed')
+    replay.timings['research_follow_up_seconds'] = round(time.perf_counter() - started, 3)
+    replay.timings['research_follow_up_source_reads'] = len(fetched)
+    assert fetched == [JULY_URL, LATER_ORDER]
+    history = replay.history()['history']
+    assert len(history) == 1
+    assert CORRECTED_DISPOSITION in history[0]['response']
+    assert premature_reply not in history[0]['response']
+    assert LATER_ORDER in history[0]['response']
+
+
+@pytest.mark.parametrize('domain', ['general', 'legal'], ids=['incident-coverage', 'uncited-service-rule'])
+def test_real_queue_gap_plan_checks_material_omission_before_publication(replay, domain):
+    from tests.test_gap_plan import plan_arguments
+
+    replay.app.config['WORKSPACE_GAP_PLAN'] = True
+    replay.app.config['WORKSPACE_RESEARCH_FOLLOW_UP'] = True
+    if domain == 'legal':
+        assignment = 'Assess the motion for default judgment and identify what the supplied rules require.'
+        initial = 'The motion requests default judgment and states that written notice was served on the company.'
+        original = 'Service on a represented party shall be made upon its attorney unless the court orders personal service.'
+        question = 'Who must receive notice while the company has counsel of record?'
+        consequence = 'Notice compliance affects whether the requested default judgment can proceed.'
+        finding = 'Confirm counsel of record and service on counsel before relying on notice compliance.'
+        filename = 'motion-and-rules.txt'
+    else:
+        assignment = 'Review the incident report and decide whether the evidence establishes recovery for all regions.'
+        initial = 'The report states that recovery was complete at 09:58 based on the north-region monitor.'
+        original = 'The south-region monitor remained unavailable until 10:17. The north-region recovery did not establish recovery for every region.'
+        question = 'Does the recovery observation cover every affected region?'
+        consequence = 'The final recovery conclusion depends on the scope of the observed monitoring evidence.'
+        finding = 'Qualify the 09:58 recovery time as north-region recovery and report the later south-region observation.'
+        filename = 'incident-monitoring.txt'
+    text = f'{initial}\n\n{original}'
+    payload = text.encode()
+    group = replay.client.post('/api/workspace/upload-groups', json={
+        'scope': 'chat', 'scopeId': replay.chat, 'selectionId': f'{domain}-gap-plan',
+        'documents': [{'client_upload_id': 'source', 'filename': filename, 'file_size': len(payload)}],
+    })
+    assert group.status_code == 201
+    file_id = group.json['documents'][0]['document_id']
+    uploaded = replay.client.post('/api/workspace/upload-groups/' + group.json['group_id'] + '/files', data={
+        'clientUploadIds': json.dumps(['source']), 'files': (io.BytesIO(payload), filename),
+    }, content_type='multipart/form-data')
+    assert uploaded.status_code == 202
+    deadline = time.monotonic() + 15
+    while True:
+        documents = replay.client.get('/api/workspace/document-preparation',
+            query_string={'conversation_id': replay.chat}).json['documents']
+        if documents and documents[0]['status'] == 'ready':
+            break
+        assert time.monotonic() < deadline, documents
+        time.sleep(.02)
+
+    saved = {}
+
+    def read(start, end):
+        return 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+                                'ranges': [{'file_id': file_id, 'start': start, 'end': end}]}
+
+    def plan_after_orientation(request):
+        assert initial in outputs(request)[-1]['text']
+        return 'save_gap_plan', plan_arguments(domain=domain, gaps=[{
+            'gap_id': None, 'question': question, 'consequence': consequence,
+            'category': 'Missing prerequisite' if domain == 'legal' else 'Missing evidence coverage',
+            'next_action': 'Read the remaining original source passage.', 'material': True, 'exclusion_reason': None,
+        }])
+
+    def premature_completion(request):
+        result = outputs(request)[-1]
+        assert not result.get('error'), result
+        issue, = result['plan']['gaps']
+        saved['question_id'] = issue['question_id']
+        return complete('The initial statement establishes the requested conclusion.')
+
+    def read_missing_evidence(request):
+        assert outputs(request)[-1].get('error')
+        return read(len(initial) + 2, len(text))
+
+    def resolve(request):
+        result = outputs(request)[-1]
+        assert original in result['text']
+        return 'save_research_follow_up', {'action': 'resolve', 'question_id': saved['question_id'],
+            'outcome': 'answered', 'finding': finding, 'evidence_artifact_id': result['artifact_id'], 'quote': original}
+
+    replay.actions = [read(0, len(initial)), plan_after_orientation, premature_completion,
+                      read_missing_evidence, resolve, complete(finding)]
+    started = time.perf_counter()
+    replay.submit(assignment, promptAttachments=[{'file_id': file_id}])
+    replay.wait('completed')
+    replay.timings['gap_plan_seconds'] = round(time.perf_counter() - started, 3)
+    replay.timings['gap_plan_original_reads'] = 2
+    history = replay.history()['history']
+    assert len(history) == 1
+    assert finding in history[0]['response']
+    assert filename in history[0]['response']
+    assert 'The initial statement establishes the requested conclusion.' not in history[0]['response']
+    assert replay.calls == 6

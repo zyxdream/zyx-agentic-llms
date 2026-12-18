@@ -146,6 +146,7 @@ def submit(user_id, data, *, commit=True):
         data = attach_model_settings(data, previous)
         if (existing.user_id != user_id or existing.chat_thread_id != draft_id
                 or any((previous.get(key) != data.get(key) for key in ('query', 'selected_section', 'draft_mode')))
+                or previous.get('gap_plan_scope', 'auto') != data.get('gap_plan_scope', 'auto')
                 or run_model_settings(previous) != run_model_settings(data)
                 or model_catalog.normalize_selection(previous.get('model_selection'))
                     != model_catalog.normalize_selection(data.get('model_selection'))
@@ -172,6 +173,22 @@ def submit(user_id, data, *, commit=True):
     data['conversation_id'] = data['chat_thread_id'] = chat.public_id
     data['draft_document_id'] = document.public_id
     data['_source_context_version'] = 1
+    from backend.util import gap_plan
+    from backend.models import ConversationTurn
+    prior_turn = ConversationTurn.query.filter_by(chat_thread_id=draft_id).order_by(
+        ConversationTurn.position.desc()).first()
+    prior_run = db.session.get(Workflow, prior_turn.run_id) if prior_turn and prior_turn.run_id else None
+    prior_assignment = json.loads(prior_run.data_json) if prior_run else None
+    data.update(gap_plan.admission(data, prior=prior_assignment))
+    if current_app.config.get('WORKSPACE_HANDOFF_PRESENTATION'):
+        data['_handoff_presentation'] = {'version': 1}
+    if current_app.config.get('WORKSPACE_SAVED_DRAFT_REVIEW'):
+        data['_saved_draft_review'] = True
+    if current_app.config.get('WORKSPACE_RESEARCH_FOLLOW_UP'):
+        data['_research_follow_up'] = True
+    if gap_plan.substantive_legal(data):
+        data['_saved_draft_review'] = True
+        data['_research_follow_up'] = True
     from backend.util import conversation_context
     data['_conversation_context_version'] = conversation_context.VERSION
     row = Workflow(id=workflow_id, user_id=user_id, chat_thread_id=draft_id, active_chat_thread_id=draft_id, draft_document_id=document.id, base_draft_version=document.draft_version, status='running', phase='agent', data_json=encode(data), draft_hash=fingerprint(draft_value(draft_id)), evidence_budget=int(current_app.config.get('WORKSPACE_EVIDENCE_TOKENS', 64000)), created_at=now(), updated_at=now(), last_progress_at=now(), deadline=now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600))))
@@ -294,7 +311,7 @@ def owned(workflow_id, user_id):
     owned_scope(user_id, 'chat', row.chat_thread_id)
     return row
 
-def stage_publication(row, response, draft, *, output_files=None):
+def stage_publication(row, response, draft, *, output_files=None, draft_review=None, research_application=None):
     """Stage workflow completion with its draft and conversation writes.
 
     The publication caller owns the single commit; helpers must not publish a
@@ -303,7 +320,13 @@ def stage_publication(row, response, draft, *, output_files=None):
     from backend.util import workspace_store
     document = workspace_store.document_for_chat(row.chat_thread_id, row.draft_document_id)
     chat = db.session.get(ChatThread, row.chat_thread_id)
-    row.result_json = encode({'response': response, 'text': draft, 'output_files': output_files or [], 'chat_thread_id': chat.public_id, 'draft_document_id': document.public_id})
+    result = {'response': response, 'text': draft, 'output_files': output_files or [],
+              'chat_thread_id': chat.public_id, 'draft_document_id': document.public_id}
+    if draft_review:
+        result['draft_review'] = draft_review
+    if research_application is not None:
+        result['research_application'] = research_application
+    row.result_json = encode(result)
     (row.status, row.phase, row.active_chat_thread_id) = ('completed', 'finalize', None)
     row.lease_token = row.lease_until = None
     (row.error_message, row.dispatch_pending, row.updated_at) = (None, False, now())
@@ -326,7 +349,9 @@ def complete_published_answer(row):
         from backend.models import AgentArtifact
         candidate = db.session.get(AgentArtifact, metadata.get('candidate_id')) if metadata.get('candidate_id') else None
         draft = json.loads(candidate.content_json)['draft'] if candidate and candidate.kind == 'draft' else workspace_store.load(row.chat_thread_id)['draft']
-    stage_publication(row, turn.assistant_text, draft, output_files=metadata.get('output_files', []))
+    stage_publication(row, turn.assistant_text, draft, output_files=metadata.get('output_files', []),
+                      draft_review=metadata.get('draft_review'),
+                      research_application=metadata.get('research_application'))
     db.session.commit()
     return True
 
@@ -462,6 +487,14 @@ def cancel(row):
         except Exception:
             current_app.logger.exception('Could not revoke cancelled Workspace task')
 
+def reset_completion_rejection(row):
+    payload = json.loads(row.payload_json or '{}')
+    if 'completion_rejection' in payload or 'draft_review_rejection' in payload:
+        payload.pop('completion_rejection', None)
+        payload.pop('draft_review_rejection', None)
+        row.payload_json = encode(payload)
+
+
 def retry(row):
     from backend.workspace import comparisons
     if comparisons.is_comparison(row):
@@ -494,6 +527,7 @@ def retry(row):
     row.deadline = now() + timedelta(seconds=int(current_app.config.get('WORKSPACE_REQUEST_SECONDS', 21600)))
     row.expected_task_id = row.lease_token = row.lease_until = None
     (row.dispatch_pending, row.updated_at, row.attempts) = (True, now(), 0)
+    reset_completion_rejection(row)
     AgentStep.query.filter_by(run_id=row.id).filter(AgentStep.state.in_(('failed', 'running', 'cancelled'))).update({'state': 'queued', 'summary_json': None, 'result_json': None, 'updated_at': now()}, synchronize_session='fetch')
     prepare_agent_dispatch(row)
     db.session.commit()

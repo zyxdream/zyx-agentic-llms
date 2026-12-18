@@ -14,10 +14,11 @@ The original assignment and actual clarifications remain authoritative. The
 controller is instructed to inspect actual working content with `read_sources`
 when needed before completion; a candidate ID/title or save-success message alone
 does not establish fulfillment. It can choose more reading, revision, clarification,
-calculation or a target-bound `analyze_material` review. Review is optional and
-remains tied to its exact target. No backend semantic approval gate is added.
-Existing version, ownership, cancellation and publication guards remain
-application guarantees.
+calculation or a target-bound `analyze_material` review. When saved-draft review
+is enabled at admission, a changed source-based draft requires a current review
+before delivery. The reviewer assesses the draft and evidence. The application
+checks the saved revision, evidence scope and disposition of material findings.
+See [saved-draft review](agent-harness.md#saved-draft-review).
 
 ## Material purposes
 

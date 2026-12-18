@@ -20,6 +20,7 @@ from backend.util import working_draft
 from backend.util import skill_state
 from backend.util.document_preparation import PreparationError
 from backend.util.document_drafts import CONDITION_STRENGTH_GUIDANCE, GENERAL_SOURCE_GUIDANCE
+from backend.util.gap_plan import GENERAL_GUIDANCE
 from backend.util.task_analytics import task_llm_usage_scope, LLM_USAGE_CHAT
 from backend.ai import agent_tools
 from backend.ai import model_settings
@@ -232,6 +233,7 @@ PLANNING_AND_CLARIFICATION_GUIDANCE = (
     "citations, quotations or legal review; otherwise use general. Set domain explicitly on analyze_material, "
     "create_draft and revise_draft. Do not add legal guidance to general work.\n"
 )
+PLANNING_AND_CLARIFICATION_GUIDANCE += GENERAL_GUIDANCE
 SYSTEM += PLANNING_AND_CLARIFICATION_GUIDANCE
 
 SKILL_PROCEDURE_GUIDANCE = (
@@ -258,6 +260,27 @@ FINAL_RESPONSE_GUIDANCE = (
     "the findings, not generic advice.\n"
 )
 
+CONCISE_HANDOFF_GUIDANCE = (
+    '\nDeliver the full requested analysis, audit table or revision in Output when the user requested a saved document. '
+    'With a selected Output, make response a concise actionable handoff: lead with the supported result, identify '
+    'what was saved and the important findings or changes, then state consequential unresolved gaps and the next '
+    'necessary action. Use a few short paragraphs or bullets, normally under 200 words, with no minimum length '
+    'or automatic truncation. Preserve necessary qualifications and explicit requests for a detailed chat answer. '
+    'Do not copy the saved audit table, full analysis, procedural history or research log into response. '
+    'For an answer-only request, give the complete answer in chat; do not create an unnecessary Output. '
+    'Write neutrally and factually, organizing evidence and consequences clearly. Avoid promotional wording, '
+    'reassurance, process narration, stacked hedges and repeated summaries. Do not invent a minimum word count '
+    'for the writer. For legal matters, identify the specific missing record or decision and its consequence; '
+    'do not claim filing readiness or complete verification without support. '
+    'Account for every answered or unresolved research question in research_application using its exact current '
+    'question_id and revision. An answered finding may be applied in the selected draft or response; an unresolved '
+    'limitation must occur once in response. Related questions may share one verbatim sentence or paragraph. '
+    'Use [] when no research outcomes exist. The application does not append the research list; supporting records '
+    'remain accessible through Steps and saved results. Citation audits are exposed separately, so do not repeat '
+    'their full table. Supply repeat_output_instruction only for an actual user instruction explicitly requiring '
+    'the complete content in both chat and Output. Otherwise use null.\n'
+)
+
 class ControllerError(RuntimeError):
     """A user-facing controller/provider failure, retained for explicit Retry."""
 
@@ -278,7 +301,7 @@ class EditorWriteCheck(BaseModel):
         return 'not_forbidden'
 
 
-EDITOR_WRITE_VERSION = 2
+EDITOR_WRITE_VERSION = 3
 
 EDITOR_WRITE_SYSTEM = (
     "Classify whether the user's instructions permit publishing this candidate to the live editor.\n"
@@ -292,7 +315,7 @@ EDITOR_WRITE_SYSTEM = (
     "explicit_editor_write_requested is true only when the user explicitly asks to save, create, put, update or\n"
     "publish content in the live editor, Output or draft, or asks for a new review/report as the output.\n"
     "explicit_editor_change_prohibited is true only when the user explicitly says not to change the live editor,\n"
-    "Output or draft, asks for analysis only, or says not to publish. A request to leave an attached source,\n"
+    "Output or draft, asks for analysis or a chat response only, or says not to publish. A request to leave an attached source,\n"
     "original file, uploaded file or context document unchanged is source preservation, not this prohibition.\n"
     "source_preservation_requested is true when the user asks to leave an attached or context document unchanged.\n"
     "Candidate metadata: is_new_draft=true means the candidate is a separate new document, not a revision of an\n"
@@ -332,32 +355,39 @@ def _candidate_context(row, candidate):
     }
 
 
-def check_editor_write(row, step, candidate=None):
-    """Enforce explicit editor restrictions only when a candidate is published."""
-    from backend.ai import base
+def _editor_write_source(row, step, candidate, data):
     from backend.util.agent_context import clarifications
-    data = json.loads(row.data_json)
-    files = data.get('document_snapshot', {}).get('files', [])
-    source = {
+
+    return {
         'version': EDITOR_WRITE_VERSION,
         'assignment': data['query'],
         'clarifications': clarifications(row, step.sequence),
         'candidate': _candidate_context(row, candidate),
         'attached_documents': [
             {'filename': item.get('filename'), 'scope': item.get('scope')}
-            for item in files
+            for item in data.get('document_snapshot', {}).get('files', [])
         ],
     }
+
+
+def _cached_editor_write_check(cached, context_hash):
+    if not isinstance(cached, dict) or cached.get('context_hash') != context_hash:
+        return None
+    try:
+        check = EditorWriteCheck.model_validate({name: cached.get(name) for name in EditorWriteCheck.model_fields})
+    except ValidationError:
+        return None
+    return check if check.reason.strip() else None
+
+
+def _resolve_editor_write_check(row, step, candidate):
+    from backend.ai import base
+
+    data = json.loads(row.data_json)
+    source = _editor_write_source(row, step, candidate, data)
     context_hash = service.fingerprint(source)
     cached = json.loads(row.payload_json)['agent_context'].get('editor_write_check')
-    check = None
-    if isinstance(cached, dict) and cached.get('context_hash') == context_hash:
-        try:
-            check = EditorWriteCheck.model_validate({name: cached.get(name) for name in EditorWriteCheck.model_fields})
-        except ValidationError:
-            pass
-        if check is not None and (not check.reason.strip()):
-            check = None
+    check = _cached_editor_write_check(cached, context_hash)
     if check is None:
         # Utility role: cheap classification, not controller reasoning.
         utility = model_settings.run_model_setting(data, 'utility')
@@ -380,6 +410,12 @@ def check_editor_write(row, step, candidate=None):
         }
         current.payload_json = service.encode(payload)
         db.session.commit()
+    return check
+
+
+def check_editor_write(row, step, candidate=None):
+    """Enforce explicit editor restrictions only when a candidate is published."""
+    check = _resolve_editor_write_check(row, step, candidate)
     if check.decision == 'forbidden':
         raise ValueError('The user prohibited editor changes. ' + check.reason + ' Finish with candidate_id=null to answer without changing the editor.')
     if check.decision == 'unclear':
@@ -535,8 +571,45 @@ def initialize(row):
                         '<current_attachments>',
                         escape(service.encode(sections['current_attachments'])),
                         '</current_attachments>']
+    instructions = system_instructions()
+    from backend.util import gap_plan
+    if gap_plan.substantive_legal(row) or gap_plan.general_substantive(row):
+        instructions += ('\nThe application has classified this request as '
+                         + data['_gap_plan']['domain'] + ' ' + data['_gap_plan']['scope'] + '. '
+                         + data['_gap_plan']['reason'] + '\n')
+        if gap_plan.substantive_legal(row):
+            instructions += (
+                'Read supplied material as needed, then use save_gap_plan before research, substantive analysis '
+                'or drafting. Resolve the selected material questions and apply their findings to the deliverable. '
+                'Review a saved draft with analyze_material(mode="saved_draft_review") before publishing it.\n')
+        else:
+            instructions += '\n' + gap_plan.GENERAL_PROCEDURE
+    if data.get('_saved_draft_review'):
+        instructions += (
+            '\nSource-based drafts with a new title or body need a saved review before publication. '
+            'Call analyze_material with mode=saved_draft_review and target_ids=["working_draft"]. '
+            'Address its findings, then review the new candidate after changes. Pass the accepted review '
+            'artifact ID as complete_task.draft_review_id. When the review determines a material evidence '
+            'gap prevents draft delivery, use that review ID with candidate_id=null, no selected files, '
+            'and explain what is missing. A supported draft can still disclose a material limitation.\n'
+        )
+    if data.get('_research_follow_up'):
+        instructions += (
+            '\nUse save_research_follow_up for specific research questions that could change a conclusion, edit, or '
+            'recommendation. Open a question before a targeted search or when a saved search, read, or analysis '
+            'reveals a material lead. Link later targeted searches with follow_up_id. Check the exact original '
+            'passage and save what the result changes, or record the observed reason and effect of a genuine '
+            'gap. Handle open questions from saved research before complete_task. Apply the outcomes to the deliverable. '
+            'Workspace renders saved findings and limitations with their source locations in the final reply.\n'
+        )
+    from backend.util import completion_presentation
+    if completion_presentation.enabled(row):
+        instructions = instructions.replace(
+            'Workspace renders saved findings and limitations with their source locations in the final reply.',
+            'Apply the findings to the delivered work and identify its treatment in research_application.')
+        instructions += CONCISE_HANDOFF_GUIDANCE
     messages = [
-        {'role': 'system', 'content': system_instructions()},
+        {'role': 'system', 'content': instructions},
         {'role': 'user', 'content': '<project_context>\n' + escape(service.encode(project)) + '\n</project_context>'},
         {'role': 'user', 'content': '\n'.join(session_parts)},
     ]
@@ -571,7 +644,7 @@ def initialize(row):
             'current_date': current_date, 'current_draft': current_draft,
             'documents': sections['documents'], 'draft_mode': data.get('draft_mode'),
             'generated_files': generated, 'selected_section': data.get('selected_section')}
-        messages = [{'role': 'system', 'content': system_instructions()},
+        messages = [{'role': 'system', 'content': instructions},
                     {'role': 'user', 'content': service.encode(legacy_content)}]
         context_snapshot = {
             'assignment': data['query'], 'conversation': legacy_conversation,
@@ -665,10 +738,14 @@ def model_request(row):
 def publish(row, args, step):
     """Publish atomically, including validation errors returned as observations."""
     try:
+        from backend.util import research_follow_up, gap_plan
         from backend.domains.legal import citation_review
+        gap_plan.preflight(row, step, args.response, args.candidate_id)
+        research_follow_up.preflight(row)
         review = citation_review.preflight(row, args.citation_review_results)
         if review['review_scope_ids']:
             review = {**review, 'presentation': 'details'}
+        _prepare_answer_only_permission(row, args, step)
         from backend.util.output_files import preflight_output_files
         verification = preflight_output_files(row, args.output_file_ids)
         from backend.workspace import comparisons
@@ -678,6 +755,49 @@ def publish(row, args, step):
     except Exception:
         db.session.rollback()
         raise
+
+
+def _prepare_answer_only_permission(row, args, step):
+    """Assess an explicit editor restriction before the final publication locks."""
+    from backend.util import draft_review
+
+    if args.candidate_id is not None or args.draft_review_id is not None:
+        return
+    data = json.loads(row.data_json)
+    if not data.get('_saved_draft_review') or not (head := working_draft.ensure(row)):
+        return
+    candidate = AgentArtifact.query.filter_by(id=head, run_id=row.id, kind='draft').one()
+    source = _editor_write_source(row, step, candidate, data)
+    cached = json.loads(row.payload_json)['agent_context'].get('editor_write_check')
+    if _cached_editor_write_check(cached, service.fingerprint(source)):
+        return
+    try:
+        draft_review.preflight(row, step, None, None)
+    except draft_review.DraftReviewValidationError:
+        _resolve_editor_write_check(row, step, candidate)
+
+
+def preflight_saved_draft(row, args, step, candidate_id):
+    from backend.util import draft_review
+
+    if candidate_id is None and args.draft_review_id is None:
+        data = json.loads(row.data_json)
+        if data.get('_saved_draft_review'):
+            cached = json.loads(row.payload_json)['agent_context'].get('editor_write_check')
+            if isinstance(cached, dict) and cached.get('decision') in ('forbidden', 'unclear'):
+                head = working_draft.ensure(row)
+                saved = AgentArtifact.query.filter_by(id=head, run_id=row.id, kind='draft').first() if head else None
+                if saved is not None:
+                    source = _editor_write_source(row, step, saved, data)
+                    if _cached_editor_write_check(cached, service.fingerprint(source)):
+                        return None
+    result = draft_review.preflight(row, step, candidate_id, args.draft_review_id)
+    if result and result.get('withheld') and args.output_file_ids:
+        raise draft_review.DraftReviewValidationError(
+            'files_with_withheld_draft', result['candidate_id'],
+            'Explain the missing evidence without selecting files when the draft is withheld.')
+    return result
+
 
 def _publish(row, args, step, verification, review):
     """Publish the controller's final response and optional saved draft candidate.
@@ -717,13 +837,26 @@ def _publish(row, args, step, verification, review):
         state['draft'] = candidate['draft']
         workspace_state.merge_validated_cases(state, candidate.get('validated_cases', {}))
     draft = db.session.get(ChatThread, row.chat_thread_id)
+    from backend.util import research_follow_up
     response, _, _ = workspace_state.finalize_llm_response_for_display(args.response, state, None, verify_citations=False)
     if not response.strip():
         raise ValueError('The final response could not be prepared for display.')
     from backend.util import document_reading
-    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
     service.lock_publication_chat(row.chat_thread_id)
     row = service.validate_execution(lock=True)
+    candidate_id = working_draft.publication_target(row, args.candidate_id)
+    draft_review = preflight_saved_draft(row, args, step, candidate_id)
+    from backend.util import completion_presentation
+    research_application = None
+    if completion_presentation.enabled(row):
+        research_application = completion_presentation.prepare(
+            row, args, response, candidate_id, candidate.get('draft') if saved is not None else None,
+            withheld=bool(draft_review and draft_review.get('withheld')))
+    else:
+        response += research_follow_up.completion_text(row)
+    response += document_reading.completion_text(row, json.loads(row.data_json)['document_snapshot'])
+    if research_application is not None:
+        research_application['published_response_digest'] = service.fingerprint(response)
     data = json.loads(row.data_json)
     from backend.util.output_files import resolve_output_files
     output_files = resolve_output_files(row, args.output_file_ids, verification=verification)
@@ -735,6 +868,10 @@ def _publish(row, args, step, verification, review):
     meta['output_files'] = output_files
     if review['review_scope_ids']:
         meta['citation_review'] = review
+    if draft_review:
+        meta['draft_review'] = draft_review
+    if research_application is not None:
+        meta['research_application'] = research_application
     meta['document_scope'] = data['document_snapshot']
     meta['chat_thread_id'] = state['chat_thread_id']
     meta['draft_document_id'] = state['draft_document_id']
@@ -752,10 +889,20 @@ def _publish(row, args, step, verification, review):
         auxiliary['validated_cases'] = changed_cases
     workspace_store.patch_auxiliary(row.chat_thread_id, auxiliary, remove=('active_task_id',), merge=('validated_cases',))
     step.state, step.updated_at = ('ready', service.now())
-    step.result_json = service.encode({'published': True, 'candidate_id': args.candidate_id, 'output_files': output_files, 'file_verification': verification, 'citation_review': review, 'chat_thread_id': state['chat_thread_id'], 'draft_document_id': state['draft_document_id']})
-    step.summary_json = service.encode({'artifact_id': args.candidate_id, 'message': 'Final result published.'})
+    completion = {'published': True, 'candidate_id': args.candidate_id, 'output_files': output_files,
+                  'file_verification': verification, 'citation_review': review,
+                  'chat_thread_id': state['chat_thread_id'], 'draft_document_id': state['draft_document_id']}
+    if draft_review:
+        completion['draft_review'] = draft_review
+    if research_application is not None:
+        completion['research_application'] = research_application
+    step.result_json = service.encode(completion)
+    publication_message = ('Explanation saved. Output is unchanged.'
+                           if draft_review and draft_review.get('withheld') else 'Final result published.')
+    step.summary_json = service.encode({'artifact_id': args.candidate_id, 'message': publication_message})
     skill_state.clear(row)
-    service.stage_publication(row, response, state['draft'], output_files=output_files)
+    service.stage_publication(row, response, state['draft'], output_files=output_files, draft_review=draft_review,
+                              research_application=research_application)
     db.session.commit()
     if saved is not None:
         title = str(state['draft'].get('title') or '').strip() or 'Untitled document'
@@ -811,6 +958,7 @@ def advance(self, workflow_id):
         return {'stale': True}
     row = db.session.get(service.Workflow, workflow_id)
     from backend.util import agent_context, live_progress
+    from backend.util.draft_review import DraftReviewExecutionError
     try:
         with service.execution(row.id, token), task_llm_usage_scope(row.chat_thread_id, LLM_USAGE_CHAT):
             if service.complete_published_answer(row):
@@ -871,7 +1019,7 @@ def advance(self, workflow_id):
                         return {'awaiting_confirmation': True}
                     if step.name == 'complete_task':
                         publish(row, args, step)
-                        return {'completed': True}
+                        return {'withheld': True} if row.status == 'failed' else {'completed': True}
                     result = agent_tools.Operations(row, step, self).execute(step.name, args)
                 except (ValidationError, ValueError) as exc:
                     # Material-bearing tools mark a reducible budget failure so the
@@ -887,6 +1035,13 @@ def advance(self, workflow_id):
                     elif isinstance(exc, ValidationError):
                         result['issues'] = [{'path': list(e['loc']), 'code': e['type'], 'message': e['msg']}
                                             for e in exc.errors(include_input=False)]
+                rejection_key = result.get('rejection_key') if step.name == 'complete_task' else None
+                if rejection_key:
+                    from backend.workspace import comparisons
+                    if comparisons.is_generator(row):
+                        comparison = comparisons.comparison_for(row)
+                        comparisons.lock_comparison(comparison)
+                        service.Workflow.query.filter_by(id=comparison.id).with_for_update().one()
                 row = locked_workflow(row.id, token)
                 if not result.get('error'):
                     used = [ref['file_id'] for ref in result.get('references', [])]
@@ -901,7 +1056,20 @@ def advance(self, workflow_id):
                     payload['agent_sources'] = list(sources.values())
                     row.payload_json = service.encode(payload)
                     working_draft.promote(row, step, result)
+                from backend.util import research_follow_up
+                operation = agent_tools.canonical_tool_name(step.name)
+                tracking_research = research_follow_up.enabled(row)
+                if tracking_research and operation in {
+                        'search_sources', 'search_legal_sources', 'web_search', 'read_sources', 'read_documents',
+                        'read_authority', 'analyze_material', 'lookup_courtlistener_citations'}:
+                    result['research_observation_id'] = step.id
                 step.result_json, step.state = (service.encode(result), 'ready')
+                if tracking_research and not result.get('error'):
+                    if operation in {'search_legal_sources', 'read_authority'}:
+                        from backend.domains.legal import research_follow_up as docket_follow_up
+                        docket_follow_up.observe(row, step)
+                    if operation in research_follow_up.READ_TOOLS:
+                        research_follow_up.reopen_after_read(row, step, result)
                 if step.name == 'load_skill' and not result.get('error'):
                     skill_state.activate(
                         row, result.get('loaded', []), step.sequence)
@@ -916,12 +1084,30 @@ def advance(self, workflow_id):
                     metadata = json.loads(step.summary_json or '{}')
                     metadata['reading_observation'] = reading_checkpoints.tool_observation(row, step, result)
                     step.summary_json = service.encode(metadata)
+                if rejection_key:
+                    payload = json.loads(row.payload_json)
+                    previous_rejection = payload.get('completion_rejection', payload.get('draft_review_rejection'))
+                    if previous_rejection == rejection_key:
+                        # On Retry the controller must see the rejection and make a fresh decision.
+                        # Any still-queued calls came from the same model decision.
+                        skipped = {'error': True, 'message': 'Skipped after publication was rejected.'}
+                        steps(row).order_by(None).filter(
+                            AgentStep.sequence > step.sequence, AgentStep.state == 'queued').update(
+                            {'state': 'ready', 'result_json': service.encode(skipped),
+                             'summary_json': service.encode(skipped), 'updated_at': service.now()},
+                            synchronize_session='fetch')
+                        step.updated_at = service.now()
+                        service.stop(row, result['message'] + ' Click Retry to resume from the saved findings.')
+                        return {'stopped': True}
+                    payload['completion_rejection'] = rejection_key
+                    row.payload_json = service.encode(payload)
             step.updated_at = row.updated_at = row.last_progress_at = service.now()
             next_task_id = service.prepare_agent_dispatch(row)
             db.session.commit()
         dispatch(row, task_id=next_task_id)
         return {'continued': True}
     except (service.WorkflowStopped, PreparationError, ContextBudgetExceeded, SoftTimeLimitExceeded,
+            DraftReviewExecutionError,
             ControllerError, agent_context.CompactionError) as exc:
         db.session.rollback()
         stop_owned_workflow(workflow_id, token, str(exc) or 'The agent worker reached its execution timeout. Click Retry to resume saved work.')

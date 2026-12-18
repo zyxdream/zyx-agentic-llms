@@ -156,6 +156,20 @@ BASE_DRAFT_INSTRUCTIONS = (
     + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE + TABULAR_STATE_GUIDANCE
 )
 
+CONCISE_WRITING_GUIDANCE = (
+    '\nWrite in neutral, fact-led language, with organization proportionate to the requested document. '
+    'For an assessment, state the supported conclusion first, then organize evidence and its consequences by issue. '
+    'Put a requested audit or findings table in one place; do not repeat every row in surrounding prose. '
+    'Distinguish established facts, reported allegations, inferences and recommendations. State supported conclusions '
+    'directly and qualify uncertainty where it affects a conclusion or action, without stacking hedges. '
+    'Omit promotional wording, reassurance, process narration and repeated introductory or closing summaries. '
+    'Respect requested brevity: do not invent a minimum word count or add unnecessary appendices and templates. '
+    'Preserve necessary source support, material qualifications, requested editing limits and the conventions of '
+    'the requested document. In particular, preserve required legal-filing structure rather than forcing an '
+    'assessment-style opening into a filing. Complete substantive work belongs in this document; the chat reply '
+    'can briefly identify the result and next action.\n'
+)
+
 LEGAL_DRAFT_INSTRUCTIONS = (
     'For your own statement about a case holding or reasoning, use relevant retrieved source passages '
     'supplied in materials, with their opinion identity and limitations. Case metadata, search previews '
@@ -252,7 +266,7 @@ def draft_word_count(draft):
 
 
 def write_document(*, assignment, instructions, conversation, materials, target, answers, model,
-                   reasoning_effort, domain='legal', skill_fragments=''):
+                   reasoning_effort, domain='legal', skill_fragments='', presentation_version=None):
     """Send the assignment, context, instructions and selected evidence to the writer LLM.
 
     Workspace revisions return patches or a rewrite inside this same call.
@@ -271,8 +285,9 @@ def write_document(*, assignment, instructions, conversation, materials, target,
     schema = MarkdownRevisionResult if workspace_revision else MarkdownDraftResult
     editing_instructions = REVISION_INSTRUCTIONS if workspace_revision else 'Write or revise the requested document as complete Markdown. '
     domain_instructions = LEGAL_DRAFT_INSTRUCTIONS if domain == 'legal' else ''
+    writing_guidance = CONCISE_WRITING_GUIDANCE if presentation_version == 1 else ''
     result = chat_completion_parse(prompt, schema, model=model, reasoning_effort=reasoning_effort,
-        sys_prompt=editing_instructions + BASE_DRAFT_INSTRUCTIONS + domain_instructions + skill_fragments,
+        sys_prompt=editing_instructions + BASE_DRAFT_INSTRUCTIONS + domain_instructions + skill_fragments + writing_guidance,
         raise_on_incomplete=True)
     if result is None:
         raise ValueError('The drafting provider did not return a document that matches the required schema after retries.')

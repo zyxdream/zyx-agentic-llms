@@ -376,8 +376,21 @@ def _prepare(row, request, *, notes_checkpoint, gate):
                        'working_draft_state': current_work}
         initial = [*context['input'], {'role': 'user', 'content':
             '<current_state>\n' + escape(service.encode(state_value)) + '\n</current_state>'}]
-    from backend.util import reading_checkpoints
+    from backend.util import reading_checkpoints, research_follow_up, gap_plan
     from backend.util.document_reading import notes_context
+    issue_plan = gap_plan.context(row)
+    if issue_plan:
+        initial.append({'role': 'user', 'content': '<issue_plan>\n'
+                        + escape(service.encode(issue_plan)) + '\n</issue_plan>'})
+    follow_ups = research_follow_up.context(row)
+    if follow_ups:
+        initial.append({'role': 'user', 'content': '<research_follow_ups>\n'
+                        + escape(service.encode(follow_ups)) + '\n</research_follow_ups>'})
+        follow_up_clarifications = research_follow_up.clarification_choices(row)
+        if follow_up_clarifications:
+            initial.append({'role': 'user', 'content': '<research_follow_up_clarifications>\n'
+                            + escape(service.encode(follow_up_clarifications))
+                            + '\n</research_follow_up_clarifications>'})
     reading_notes = notes_context(row)
     if reading_notes is not None:
         # Pinned outside the compactable groups. The utility summarizer has no

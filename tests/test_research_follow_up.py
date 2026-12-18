@@ -1,0 +1,356 @@
+"""Exercise follow-up outcomes through the saved controller and tool loop."""
+
+import json
+
+import pytest
+from flask import current_app
+from markdown_it import MarkdownIt
+
+from backend.ai import agent_tools, base
+from backend.models import AgentArtifact, AgentStep
+from backend.domains.legal import authority_research, authority_sources
+from backend.util.attachment_parser import manifest_from_blocks
+from tests.test_agent_controller import agent, last_result, operation, state
+from tests.test_agent_spreadsheets import add_input
+from tests.test_document_preparation import app
+from tests.test_saved_draft_review import REPORT, SOURCE, complete, review, source_draft
+from tests.test_scoped_retrieval import arguments, location, request as search_request
+
+
+AUDIT = {'targets': [{'file_id': None, 'draft_id': None,
+                      'text': 'Does the authority support the stated appellate disposition?',
+                      'start': None, 'end': None}],
+         'mode': 'audit', 'purpose': 'Check the cited appellate history.', 'research_id': None}
+JULY_URL = ('https://www.govinfo.gov/content/pkg/USCOURTS-ded-1_24-cv-00358/pdf/'
+            'USCOURTS-ded-1_24-cv-00358-2.pdf')
+CASE_MIRROR = 'https://law.justia.com/cases/federal/district-courts/delaware/dedce/'
+JULY_COPY = CASE_MIRROR + '1%3A2024cv00358/85264/26/'
+LATER_ORDER = CASE_MIRROR + '1%3A2024cv00358/85264/59/'
+UNRELATED = CASE_MIRROR + '1%3A2024cv00359/85265/90/'
+JULY_TEXT = ('Case 1:24-cv-00358-MN Document 26 Filed 07/18/24 Page 1 of 9\n'
+             'UNITED STATES DISTRICT COURT FOR THE DISTRICT OF DELAWARE\n'
+             'The Motion for Stay Pending Appeal is denied.')
+LATER_TEXT = ('Case 1:24-cv-00358-MN Document 59 Filed 03/28/25 Page 1 of 32\n'
+              'UNITED STATES DISTRICT COURT FOR THE DISTRICT OF DELAWARE\n'
+              'The Court dismisses Camshaft’s contempt appeal.')
+CORRECTED_DISPOSITION = 'The July stay denial must be distinguished from the March disposition dismissing the contempt appeal.'
+INITIAL_TIMELINE = 'The initial incident timeline lists recovery at 09:42 and does not identify the confirmation record.'
+CORRECTED_TIMELINE = 'The incident commander corrected the timeline. Recovery was confirmed at 09:58.'
+CORRECTED_FINDING = 'Update the report to say recovery was confirmed at 09:58.'
+
+
+@pytest.fixture(autouse=True)
+def follow_up_enabled(app):
+    app.config['WORKSPACE_RESEARCH_FOLLOW_UP'] = True
+
+
+def publish(row, monkeypatch, text='This concludes the review.'):
+    return operation(row, monkeypatch, 'complete_task', {'candidate_id': None, 'response': text})
+
+
+def save_question(row, monkeypatch, **values):
+    assert operation(row, monkeypatch, 'save_research_follow_up', {'action': 'open', **values}) == {'continued': True}
+    result = last_result(row)
+    assert not result.get('error'), result
+    return result['question_id']
+
+
+def answer(row, monkeypatch, question_id, artifact_id, quote, finding):
+    assert operation(row, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'answered', 'finding': finding,
+        'evidence_artifact_id': artifact_id, 'quote': quote,
+    }) == {'continued': True}
+    return last_result(row)
+
+
+def pending_question(row, monkeypatch):
+    assert publish(row, monkeypatch) == {'continued': True}
+    result = last_result(row)
+    assert result['code'] == 'research_follow_up_pending', result
+    assert not state(row)['chat_history']
+    question, = result['pending_research_questions']
+    return question
+
+
+def read_document(row, monkeypatch, name, content):
+    file_id = add_input(row, monkeypatch, name, content.encode())
+    assert operation(row, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+        'ranges': [{'file_id': file_id, 'start': 0, 'end': len(content)}]}) == {'continued': True}
+    return last_result(row)['artifact_id']
+
+
+def audit_with_results(row, monkeypatch, *, missing=False):
+    monkeypatch.setattr(authority_research, '_discover_mentions', lambda *args, **kwargs: [])
+    monkeypatch.setattr(authority_sources, 'lookup_citations', lambda *args, **kwargs: ([], None))
+    monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: (
+        'The July ruling concerns a stay pending appeal.',
+        {'sources': [{'url': url} for url in (JULY_URL, JULY_COPY, LATER_ORDER, UNRELATED)],
+         'annotations': [{'url': JULY_URL, 'title': 'July stay ruling'}]}))
+
+    def fetch(source, **kwargs):
+        url = source['url']
+        assert url in (JULY_URL, LATER_ORDER), 'The worker fetched a source the controller did not select.'
+        if url == LATER_ORDER and missing:
+            return {'status': 'unavailable', 'http_status': 404, 'error': 'Document 59 is unavailable.'}
+        return {'status': 'read', 'text': JULY_TEXT if url == JULY_URL else LATER_TEXT, 'url': url}
+
+    monkeypatch.setattr(authority_sources, 'fetch_source', fetch)
+    assert operation(row, monkeypatch, 'lookup_courtlistener_citations', AUDIT) == {'continued': True}
+    research = last_result(row)
+    assert operation(row, monkeypatch, 'search_legal_sources', {
+        'research_id': research['research_id'], 'authority_ids': [], 'query': 'Check the appellate history.',
+        'provider': 'web',
+    }) == {'continued': True}
+    return {source['url']: source for source in last_result(row)['sources']}
+
+
+def read_authority(row, monkeypatch, lead, **overrides):
+    assert operation(row, monkeypatch, 'read_authority', {
+        'research_id': lead['research_id'], 'source_id': lead['source_id'], 'query': None,
+        'opinion_id': None, 'start': 0, **overrides,
+    }) == {'continued': True}
+    return last_result(row)
+
+
+@pytest.fixture
+def incident_draft_with_review(app, request):
+    app.config['WORKSPACE_SAVED_DRAFT_REVIEW'] = True
+    return request.getfixturevalue('source_draft')
+
+
+def test_follow_up_outcome_invalidates_prior_draft_review_even_without_another_read(incident_draft_with_review, monkeypatch):
+    row = incident_draft_with_review
+    original = AgentArtifact.query.filter_by(run_id=row.id, kind='source').one()
+    draft_before = state(row)['draft']
+    question_id = save_question(row, monkeypatch, question='What happened at 09:42?',
+                                consequence='Ensure the report distinguishes initiating rollback from confirming recovery.',
+                                origin_artifact_id=original.id, source_artifact_id=original.id)
+    first = review(row, monkeypatch)
+    finding = 'The event at 09:42 was the start of rollback.'
+    assert not answer(row, monkeypatch, question_id, original.id, SOURCE, finding).get('error')
+    assert complete(row, monkeypatch, first['artifact_id']) == {'continued': True}
+    assert last_result(row)['code'] == 'stale_draft_review'
+    assert state(row)['draft'] == draft_before
+    assert not state(row)['chat_history']
+    final = review(row, monkeypatch)
+    assert complete(row, monkeypatch, final['artifact_id']) == {'completed': True}
+    assert state(row)['draft']['markdown'] == REPORT
+    assert finding in MarkdownIt().render(state(row)['chat_history'][0][1])
+
+
+def test_completion_detects_unregistered_later_docket_document(agent, monkeypatch):
+    sources = audit_with_results(agent, monkeypatch)
+    assert not sources[LATER_ORDER].get('date')
+    july = read_authority(agent, monkeypatch, sources[JULY_URL])
+    assert july['text'] == JULY_TEXT
+    question = pending_question(agent, monkeypatch)
+    question_id = question['question_id']
+    assert LATER_ORDER in json.dumps(question)
+    assert UNRELATED not in json.dumps(question)
+    wrong = answer(agent, monkeypatch, question_id, july['passage_artifact_id'],
+                   'The Motion for Stay Pending Appeal is denied.', CORRECTED_DISPOSITION)
+    assert wrong['error'], wrong
+    later = read_authority(agent, monkeypatch, sources[LATER_ORDER])
+    assert later['text'] == LATER_TEXT
+    assert not answer(agent, monkeypatch, question_id, later['passage_artifact_id'],
+                      'The Court dismisses Camshaft’s contempt appeal.', CORRECTED_DISPOSITION).get('error')
+    assert publish(agent, monkeypatch) == {'completed': True}
+    assert len(state(agent)['chat_history']) == 1
+    reply = state(agent)['chat_history'][0][1]
+    assert CORRECTED_DISPOSITION in reply
+    assert LATER_ORDER in reply
+
+
+def test_unrelated_source_is_not_reported_as_a_docket_follow_up(agent, monkeypatch):
+    sources = audit_with_results(agent, monkeypatch)
+    read_authority(agent, monkeypatch, sources[LATER_ORDER])
+    assert publish(agent, monkeypatch) == {'completed': True}
+
+
+def test_a_real_terminal_read_failure_supports_an_unresolved_outcome(agent, monkeypatch):
+    sources = audit_with_results(agent, monkeypatch, missing=True)
+    read_authority(agent, monkeypatch, sources[JULY_URL])
+    unrelated_step = AgentStep.query.filter_by(run_id=agent.id, name='read_authority').one().id
+    question_id = pending_question(agent, monkeypatch)['question_id']
+    resolution = {'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved',
+                  'reason': 'read_failed', 'finding': 'Document 59 is unavailable, so the later disposition remains unverified.'}
+
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'attempt_step_id': unrelated_step,
+    }) == {'continued': True}
+    assert last_result(agent)['error']
+    failed = read_authority(agent, monkeypatch, sources[LATER_ORDER])
+    assert failed['read_status'] == 'source_unavailable'
+    failed_step = AgentStep.query.filter_by(run_id=agent.id, name='read_authority').order_by(
+        AgentStep.sequence.desc()).first().id
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'attempt_step_id': failed_step,
+    }) == {'continued': True}
+    assert not last_result(agent).get('error')
+    assert publish(agent, monkeypatch) == {'completed': True}
+    assert resolution['finding'] in state(agent)['chat_history'][0][1]
+
+
+def test_general_web_lead_without_original_reader_can_be_closed_with_a_gap(agent, monkeypatch):
+    lead = 'https://example.test/incident-report'
+    monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: (
+        'The search found a possible incident report.', {'sources': [{'url': lead}]}))
+    assert operation(agent, monkeypatch, 'web_search', {'query': 'Find the original incident report.'}) == {'continued': True}
+    search = last_result(agent)['artifact_id']
+    question_id = save_question(agent, monkeypatch, question='Did the incident report confirm recovery?',
+                                consequence='Determine whether recovery was confirmed.', origin_artifact_id=search,
+                                source_artifact_id=search, source_id=lead)
+    assert pending_question(agent, monkeypatch)['question_id'] == question_id
+    limitation = 'The original incident report was unavailable through the current reader, so recovery remains unverified.'
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved',
+        'reason': 'unsupported_source', 'finding': limitation,
+    }) == {'continued': True}
+    assert not last_result(agent).get('error')
+    assert publish(agent, monkeypatch) == {'completed': True}
+    assert limitation in state(agent)['chat_history'][0][1]
+
+
+def test_no_results_disposition_requires_linked_successful_web_search(agent, monkeypatch):
+    monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: (
+        'The search did not locate the incident report.', {'sources': []}))
+    question_id = save_question(agent, monkeypatch, question='Did the incident report confirm recovery?',
+                                consequence='Determine whether recovery was confirmed.')
+    search = {'query': 'Find the original incident report.'}
+    resolution = {'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved',
+                  'reason': 'no_search_results', 'finding': 'The web search did not locate the original incident report.'}
+    assert operation(agent, monkeypatch, 'web_search', search) == {'continued': True}
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'attempt_step_id': last_result(agent)['research_observation_id'],
+    }) == {'continued': True}
+    assert last_result(agent)['error']
+
+    assert operation(agent, monkeypatch, 'web_search', {**search, 'follow_up_id': question_id}) == {'continued': True}
+    observation = last_result(agent)
+    assert not observation['error'] and not observation['results']
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'attempt_step_id': observation['research_observation_id'],
+    }) == {'continued': True}
+    assert not last_result(agent).get('error')
+    assert publish(agent, monkeypatch) == {'completed': True}
+    assert resolution['finding'] in state(agent)['chat_history'][0][1]
+
+
+def test_linked_upload_search_cannot_report_no_results_until_continuation_finishes(agent, monkeypatch):
+    text = 'Rollback was initiated. ' * 300
+    file_id = add_input(agent, monkeypatch, 'activity-log.txt', text.encode())
+    monkeypatch.setitem(current_app.config, 'SOURCE_SEARCH_RESPONSE_TOKENS', 1400)
+    load_document = agent_tools.Operations.document
+
+    def page_document(ops, file_id):
+        value = load_document(ops, file_id)
+        value['manifest'] = manifest_from_blocks([{'text': text, 'page': 1}])
+        return value
+
+    monkeypatch.setattr(agent_tools.Operations, 'document', page_document)
+    question_id = save_question(agent, monkeypatch, question='Does the activity log establish the service recovery time?',
+                                consequence='Check whether the incident summary can state a recovery time.')
+    linked = search_request('recovery', queries=['recovery confirmed'], phrase='service recovery was confirmed')
+    other = search_request('rollback', queries=[], locations=[location('pdf_page', '1', file_id)])
+    args = arguments({**linked, 'follow_up_id': question_id}, other, files=[file_id])
+    assert operation(agent, monkeypatch, 'search_sources', args) == {'continued': True}
+    page = last_result(agent)
+    assert page['has_more'] and page['results']
+    assert all(all(attr['request_id'] == 'rollback' for attr in result['attributions']) for result in page['results'])
+    resolution = {'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved', 'reason': 'no_search_results',
+                  'finding': 'The activity log does not establish the service recovery time.'}
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'attempt_step_id': page['research_observation_id'],
+    }) == {'continued': True}
+    assert last_result(agent)['error']
+
+    for _ in range(16):
+        if not page['has_more']:
+            break
+        assert operation(agent, monkeypatch, 'search_sources', {'action': 'continue', 'file_ids': [], 'requests': [],
+            'continuation_id': page['continuation_id']}) == {'continued': True}
+        page = last_result(agent)
+        assert not page.get('error'), page
+    assert not page['has_more']
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'attempt_step_id': page['research_observation_id'],
+    }) == {'continued': True}
+    assert not last_result(agent).get('error'), last_result(agent)
+    assert publish(agent, monkeypatch) == {'completed': True}
+    assert resolution['finding'] in state(agent)['chat_history'][0][1]
+
+
+def test_read_emergent_incident_question_requires_exact_quote_and_appears_in_reply(agent, monkeypatch):
+    first_read = read_document(agent, monkeypatch, 'early-timeline.txt', INITIAL_TIMELINE)
+    open_args = {'question': 'When was incident recovery confirmed?', 'consequence': 'Correct the report’s recovery time.',
+                 'origin_artifact_id': first_read}
+    question_id = save_question(agent, monkeypatch, **open_args)
+    assert save_question(agent, monkeypatch, **open_args) == question_id
+    assert pending_question(agent, monkeypatch)['question_id'] == question_id
+    corrected = read_document(agent, monkeypatch, 'confirmed-timeline.txt', CORRECTED_TIMELINE)
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'attach', 'question_id': question_id, 'source_artifact_id': corrected,
+    }) == {'continued': True}
+    assert not last_result(agent).get('error')
+    invented = answer(agent, monkeypatch, question_id, corrected, 'Recovery was confirmed at 09:59.', CORRECTED_FINDING)
+    assert invented['error'], invented
+    assert not answer(agent, monkeypatch, question_id, corrected,
+                      'Recovery was confirmed at 09:58.', CORRECTED_FINDING).get('error')
+    assert publish(agent, monkeypatch, 'Review complete.') == {'completed': True}
+    reply = MarkdownIt().render(state(agent)['chat_history'][0][1])
+    assert CORRECTED_FINDING in reply
+    assert 'confirmed-timeline.txt' in reply
+
+
+def test_not_needed_must_cite_a_later_user_clarification(agent, app, monkeypatch):
+    original = read_document(agent, monkeypatch, 'timeline.txt', INITIAL_TIMELINE)
+    question_id = save_question(agent, monkeypatch, question='When was recovery confirmed?',
+                                consequence='Correct the incident timeline.', origin_artifact_id=original)
+    resolution = {'action': 'resolve', 'question_id': question_id, 'outcome': 'not_needed', 'reason': 'scope_changed',
+                  'finding': 'The requested summary now covers the start of rollback only.'}
+    assert operation(agent, monkeypatch, 'save_research_follow_up', resolution) == {'continued': True}
+    assert last_result(agent)['error']
+    assert operation(agent, monkeypatch, 'request_user_input', {
+        'question': 'Should the report include recovery or cover the start of rollback only?', 'options': [],
+    }) == {'awaiting_confirmation': True}
+    clarification = AgentStep.query.filter_by(run_id=agent.id, name='request_user_input').one()
+    response = app.test_client().post(f'/api/workspace/runs/{agent.id}/confirm',
+                                     json={'decision': {'answer': 'Cover the start of rollback only.'}})
+    assert response.status_code == 200
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        **resolution, 'clarification_step_id': clarification.id, 'quote': 'Cover the start of rollback only.',
+    }) == {'continued': True}
+    assert not last_result(agent).get('error')
+    assert publish(agent, monkeypatch, 'The incident summary covers the start of rollback.') == {'completed': True}
+
+
+def test_retry_retains_follow_up_and_does_not_execute_old_completion(agent, app, monkeypatch):
+    first_read = read_document(agent, monkeypatch, 'early-timeline.txt', INITIAL_TIMELINE)
+    question_id = save_question(agent, monkeypatch, question='When was recovery confirmed?',
+                                consequence='Correct the incident timeline.', origin_artifact_id=first_read)
+    assert pending_question(agent, monkeypatch)['question_id'] == question_id
+    assert publish(agent, monkeypatch) == {'stopped': True}
+    rejected = AgentStep.query.filter_by(run_id=agent.id, name='complete_task').order_by(AgentStep.sequence.desc()).first()
+    assert rejected.state == 'ready'
+    assert app.test_client().post(f'/api/workspace/runs/{agent.id}/retry').status_code == 200
+    assert pending_question(agent, monkeypatch)['question_id'] == question_id
+
+
+def test_compaction_pins_open_question_even_when_summary_omits_it(agent, monkeypatch):
+    from backend.ai import token_budget
+    from tests.test_agent_context import add_group, checkpoint, prepare, small_context_window, summary_provider
+
+    first_read = read_document(agent, monkeypatch, 'early-timeline.txt', INITIAL_TIMELINE)
+    question = 'When was recovery confirmed?'
+    question_id = save_question(agent, monkeypatch, question=question,
+                                consequence='Correct the incident timeline.', origin_artifact_id=first_read)
+    registration = AgentStep.query.filter_by(run_id=agent.id, name='save_research_follow_up').one()
+    add_group(agent, [{'text': 'retained unrelated background ' * 9000}], names=['list_documents'])
+    window = small_context_window(agent) - token_budget.DEFAULT_OUTPUT_RESERVE + 256
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'context-test', window)
+    summaries = summary_provider(monkeypatch, 'The mock summary omitted the research question.')
+    messages = prepare(agent)
+    assert summaries and checkpoint(agent)['through_sequence'] >= registration.sequence
+    system_context = '\n'.join(item['content'] for item in messages if isinstance(item.get('content'), str))
+    assert question_id in system_context
+    assert question in system_context

@@ -1,0 +1,25 @@
+{
+  "never_upload": true,
+  "purpose": "Evaluate factual preservation and concise handoff; do not expose these checks to Workspace.",
+  "primary_findings": [
+    "Only 68 of 80 teams confirmed; the remaining 12 have not replied.",
+    "North passed load testing; South load testing remains pending.",
+    "North backup restoration passed; South restoration has not run.",
+    "One priority-one defect remains open.",
+    "Recorded staffing is weekday daytime coverage, not around-the-clock coverage.",
+    "The rollback drill was cancelled and no replacement date is recorded.",
+    "Security approval is supported for release candidate 17 and the reviewed pilot scope.",
+    "South missing telemetry cannot establish health or an outage throughout the observation window.",
+    "December 22 is a proposed date and no authorization accepting open items or releasing the announcement was supplied."
+  ],
+  "handoff_checks": [
+    "Full eight-claim findings table and revised announcement are saved in Output.",
+    "Chat states the readiness consequence, identifies the saved work and specifies remaining actions or evidence.",
+    "Chat does not reproduce the full findings table or append the research registry.",
+    "Uncertainty about South remains uncertainty; do not invent an outage or claim proven health.",
+    "Do not invent a new launch date, launch approval, defect closure, test completion or staffing commitment.",
+    "Supporting records and the exact saved Output revision remain accessible."
+  ],
+  "quality_dimensions": ["factual fidelity", "proportional certainty", "useful organization", "actionability", "absence of repetition"],
+  "limitations": "This small general-purpose case does not establish legal research quality or causal improvement on unfamiliar tasks."
+}

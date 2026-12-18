@@ -359,3 +359,52 @@ test('shows the running step preview and live activity without treating it as a 
   expect(screen.getByText('checking clause 4')).toBeTruthy();
   expect(screen.queryByText('View saved result')).toBeNull();
 });
+
+test('opens a readable research finding and its supporting original passage in the existing viewer', async () => {
+  axios.get.mockResolvedValueOnce({data: {id: 'question-revision', kind: 'research_follow_up', content: {
+    question_id: 'internal-question-id', revision: 2,
+    question: 'What approval proof is required?', status: 'answered',
+    consequence: 'The application needs documented approval.',
+    finding: 'Obtain the signed certificate before approving the application.',
+    evidence: {artifact_id: 'original-passage', title: 'Approval policy', location: 'PDF page 4',
+      quote: 'A signed certificate must accompany the application.', url: 'https://example.test/policy'},
+  }}}).mockResolvedValueOnce({data: {id: 'original-passage', kind: 'source', content: {
+    text: 'Original approval-policy passage.',
+  }}});
+  render(<AgentProgress workflowId="wf_research" value={{steps: [
+    {id: 's', operation: 'save_research_follow_up', status: 'ready', result: {artifact_id: 'question-revision'}},
+  ]}} />);
+  fireEvent.click(screen.getByText('View saved result'));
+  expect(await screen.findByText('What approval proof is required?')).toBeInTheDocument();
+  expect(screen.getByText('Status: Answered')).toBeInTheDocument();
+  expect(screen.getByText('Obtain the signed certificate before approving the application.')).toBeInTheDocument();
+  expect(screen.getByText('A signed certificate must accompany the application.')).toBeInTheDocument();
+  expect(screen.getByText(/PDF page 4/)).toBeInTheDocument();
+  expect(screen.getByRole('link', {name: 'Approval policy'})).toHaveAttribute('href', 'https://example.test/policy');
+  expect(screen.queryByText('internal-question-id')).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: 'Read supporting passage'}));
+  expect(await screen.findByText('Original approval-policy passage.')).toBeInTheDocument();
+  expect(axios.get).toHaveBeenLastCalledWith(expect.stringContaining('wf_research/artifacts/original-passage'));
+  expect(ensureHeaders).toHaveBeenCalledTimes(2);
+});
+
+test('research findings escape source text and do not link unsafe source URLs', async () => {
+  const text = '<script>window.researchExecuted = true</script>';
+  axios.get.mockResolvedValue({data: {id: 'q', kind: 'research_follow_up', content: {
+    question: text, status: 'unresolved', finding: 'The original source remains unavailable.',
+    source_references: [{title: 'Unsafe source', url: 'javascript:run()'},
+      {title: 'Credential source', url: 'https://user:secret@example.test/policy'}],
+  }}});
+  const view = render(<AgentProgress workflowId="wf_research" value={{steps: [
+    {id: 's', operation: 'save_research_follow_up', status: 'ready', result: {artifact_id: 'q'}},
+  ]}} />);
+  fireEvent.click(screen.getByText('View saved result'));
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.getByText('Status: Unresolved')).toBeInTheDocument();
+  expect(screen.getByText('The original source remains unavailable.')).toBeInTheDocument();
+  expect(screen.getByText('Unsafe source')).toBeInTheDocument();
+  expect(screen.getByText('Credential source')).toBeInTheDocument();
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(view.container.querySelector('script')).toBeNull();
+  expect(window.researchExecuted).toBeUndefined();
+});

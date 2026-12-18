@@ -1,0 +1,10 @@
+item,scope,status,recorded_at,notes
+Participation,Customer teams,68 confirmed of 80 invited,2026-12-18 10:00 UTC,The remaining 12 teams have not replied
+Load test,North,Passed,2026-12-18 09:00 UTC,Executed against release candidate 17
+Load test,South,Pending,2026-12-18 10:00 UTC,Test window not yet assigned
+Backup restoration,North,Passed,2026-12-17 16:00 UTC,Restored sample tenant and checked record counts
+Backup restoration,South,Not run,2026-12-18 10:00 UTC,Restore environment still being prepared
+Priority-one defects,Release candidate 17,One open and one closed,2026-12-18 10:00 UTC,Open item AST-204 affects report export
+Support coverage,Pilot,Weekdays 08:00 to 18:00 UTC assigned,2026-12-18 10:00 UTC,Overnight and weekend rota awaiting team confirmation
+Rollback drill,Release candidate 17,Cancelled,2026-12-17 15:00 UTC,Rescheduling request sent; no replacement date recorded
+Security review,Release candidate 17,Approved,2026-12-17 17:00 UTC,Security owner approved the reviewed scope without outstanding conditions

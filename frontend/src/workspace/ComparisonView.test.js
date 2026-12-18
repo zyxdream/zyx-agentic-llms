@@ -58,6 +58,22 @@ function renderView(overrides = {}) {
   return {...props, container: view.container, unmount: view.unmount};
 }
 
+test('shows why a draft was withheld and keeps the other result available', () => {
+  const ordinary = run();
+  const withheld = generator({status: 'failed', ready: true, successful: false, value: {
+    error_code: 'draft_withheld', error_message: 'The requested signed order is missing.',
+    response: 'Provide the signed order so I can prepare the draft.'
+  }});
+  renderView({run: run({status: 'failed', ready: true, generators_completed: false,
+    generators: [withheld, ordinary.generators[1]]})});
+
+  expect(screen.getByText('Draft withheld')).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toContain('The requested signed order is missing.');
+  expect(screen.getByText('Provide the signed order so I can prepare the draft.')).toBeTruthy();
+  expect(screen.queryByRole('button', {name: /Retry OpenAI/})).toBeNull();
+  expect(screen.getByText('DeepSeek summary.')).toBeTruthy();
+});
+
 test('offers the saved citation audit separately from the candidate reply', () => {
   renderView({run: run({generators: [generator({value: {response: 'Short deliverable summary.',
     citation_review: {
