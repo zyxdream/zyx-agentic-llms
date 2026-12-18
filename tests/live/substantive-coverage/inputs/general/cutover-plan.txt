@@ -1,0 +1,7 @@
+ORION REPORTING CUTOVER — PROPOSED PLAN
+
+Recommendation: Proceed with the reporting-store cutover on 21 December 2026 at 09:00 UTC. The rehearsal completed successfully, and recovery can be completed in 30 minutes if a rollback is needed. The new reporting format is ready for downstream use.
+
+The recovery estimate uses the measured backup-transfer duration. The team will restore the latest backup and return traffic to the previous service if the new store is unavailable.
+
+Delivery owner: Maya Chen. Operations owner: Theo Grant. The coordination call remains scheduled for 21 December 2026 at 08:30 UTC. The customer support update remains scheduled for 12:00 UTC that day.

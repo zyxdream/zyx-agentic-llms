@@ -167,14 +167,25 @@ SYSTEM = (
     "and its qualifications, and the original evidence artifacts in material_ids. Include a saved analysis when it helps explain the "
     "change. Use material_uses to distinguish evidence, requirements, style and prior analysis with exact references and brief purposes. "
     "Prefer one combined entry per reference. Read the original passages needed for the change. Search results alone do not establish "
-    "full-document coverage. Successive writes can extend or refine the same working_draft. The first edit of an upload uses the "
+    "full-document coverage. Saved issue context is supplied to analysis and writing. Pass original passages needed to support relevant "
+    "findings; do not copy the full registry into operation instructions. Successive writes can extend or refine the same working_draft. The first edit of an upload uses the "
     "shared patch/rewrite engine on extracted text; leave source files unchanged.\n"
     "Before completing, assess the actual saved work against the assignment and user clarifications. "
     "Use original reading or analyze_material when a consequential question remains, the user requests an "
     "assessment, or another check could materially change the deliverable. Choose the mode that answers "
     "that need; do not routinely run ordinary analysis and saved-draft review for the same check. "
     "Saved-draft review is optional. After an edit, inspect the changed passage and affected conclusions. "
-    "Address, qualify or explain known material findings. Describe only the checks actually completed. "
+    "Address, qualify or explain known material findings. Listing concerns is insufficient if the recommendation still assumes they are resolved. "
+    "When analysis or writing reports a consequential disagreement, assess it against the original evidence already available. "
+    "Feedback alone does not establish a correction. If you accept a supported correction that materially changes a saved research "
+    "finding, save a new revision of that same question and apply the correction to the affected deliverable. Prefer correcting the "
+    "finding before the next drafting call. If you confirm the correction while inspecting the revised draft, update the finding "
+    "before completion; do not revise an already-correct draft again merely to synchronize the record. Preserve earlier revisions. "
+    "A wording-only edit or a qualification that does not change the recorded finding needs no finding update. Confirmation requires "
+    "no additional read or research call when the available original evidence is sufficient. Retrieve additional evidence only when "
+    "needed to resolve the disagreement within the permitted scope. Do not automatically accept the latest model conclusion or "
+    "repeat completed research. "
+    "Describe only the checks actually completed. "
     "When selecting analysis, use the exact saved candidate ID in target_ids and original evidence in material_ids. "
     "For a focused edit, compare the saved change against the exact base identified by revise_draft.\n"
     "\n"
@@ -274,6 +285,8 @@ CONCISE_HANDOFF_GUIDANCE = (
     'what was saved and the important findings or changes, then state consequential unresolved gaps and the next '
     'necessary action. Use a few short paragraphs or bullets, normally under 200 words, with no minimum length '
     'or automatic truncation. Preserve necessary qualifications and explicit requests for a detailed chat answer. '
+    'Preserve the selected Output\'s material conditions and qualifications in the handoff; do not introduce an unsupported '
+    'exception or alternative recommendation. '
     'Do not copy the saved audit table, full analysis, procedural history or research log into response. '
     'For an answer-only request, give the complete answer in chat; do not create an unnecessary Output. '
     'Write neutrally and factually, organizing evidence and consequences clearly. Avoid promotional wording, '

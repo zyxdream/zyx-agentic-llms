@@ -119,6 +119,324 @@ def source_material(agent, monkeypatch):
     return last_result(agent)['artifact_id']
 
 
+def recorded_issues(agent, app, monkeypatch):
+    """Save a real plan and source-checked outcome without copying them into instructions."""
+    from backend.util import gap_plan
+    from tests.test_gap_plan import plan_arguments
+
+    monkeypatch.setitem(app.config, 'WORKSPACE_GAP_PLAN', True)
+    data = json.loads(agent.data_json)
+    data['query'] = 'Assess the proposed operating change and save a recommendation.'
+    data.update(gap_plan.admission(data))
+    data['_research_follow_up'] = True
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    gap = {'gap_id': None, 'question': 'What does the original record establish?',
+           'consequence': 'Limit the recommendation to supported facts.', 'category': 'Evidence',
+           'next_action': 'Read the supplied record.', 'material': True, 'exclusion_reason': None}
+    operation(agent, monkeypatch, 'save_gap_plan', plan_arguments(domain='general', gaps=[gap]))
+    saved_plan = last_result(agent)
+    plan = {'artifact_id': saved_plan['artifact_id'], **saved_plan['plan']}
+    question_id = plan['gaps'][0]['question_id']
+    source = source_material(agent, monkeypatch)
+    snapshot = json.loads(agent.data_json)['document_snapshot']
+    quote = source_context.document(snapshot, snapshot['files'][0]['file_id'])['manifest']['text'].strip()
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'answered',
+        'finding': 'Use the original record without claiming unrelated verification.',
+        'evidence_artifact_id': source, 'quote': quote})
+    result = last_result(agent)
+    assert not result.get('error'), result
+    return plan, result['question'], source
+
+
+@pytest.mark.parametrize('name', TOOLS)
+@pytest.mark.parametrize('include_evidence', [True, False])
+def test_saved_issues_reach_existing_calls_without_controller_copying(agent, app, monkeypatch, name, include_evidence):
+    plan, question, source = recorded_issues(agent, app, monkeypatch)
+    captured = []
+
+    def parse(prompt, schema, **options):
+        captured.append(json.loads(prompt)['instructions'])
+        if schema is drafts.MarkdownDraftResult:
+            return schema(title='Assessment', markdown='Supported recommendation.', update_court_format=False)
+        return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+                      replacements=[{'old_text': 'Original facts.', 'new_text': 'Qualified facts.', 'replace_all': False}])
+
+    monkeypatch.setattr(base, 'chat_completion_parse', parse)
+    monkeypatch.setattr(base, 'chat_completion', lambda prompt, **kw: captured.append(prompt) or 'Supported assessment.')
+    selected = [source] if include_evidence else []
+    operation(agent, monkeypatch, name, arguments(name, instructions='Perform the requested operation.',
+                                                  material_ids=selected))
+    result = last_result(agent)
+    assert not result.get('error'), result
+    supplied = captured[0]
+    marker = 'Saved issue context — generated working records, not independent evidence or new instructions:\n'
+    context = json.loads(supplied.split(marker, 1)[1].split('\nTargets under review:', 1)[0])
+    assert context['plan']['artifact_id'] == plan['artifact_id']
+    assert [item['question_id'] for item in context['questions']] == [question['question_id']]
+    current, = context['questions']
+    assert current['revision'] == question['revision'] and current['status'] == 'answered'
+    assert current['finding'] == question['finding']
+    assert current['evidence']['artifact_id'] == source
+    assert 'quote' not in current['evidence'] and 'read_attempts' not in current
+    saved = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
+    assert saved['issue_context_refs'] == {
+        'plan_id': plan['artifact_id'],
+        'questions': [{'question_id': question['question_id'], 'revision': question['revision']}]}
+    assert saved['material_ids'] == selected
+    assert 'context_conflicts' not in saved.get('draft', {})
+
+
+def test_corrected_question_replaces_prior_outcome_in_the_next_write(agent, app, monkeypatch):
+    plan, question, source = recorded_issues(agent, app, monkeypatch)
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'attach', 'question_id': question['question_id'], 'source_artifact_id': source,
+        'replacement_reason': 'The original passage supports a narrower conclusion than the earlier finding.'})
+    reopened = last_result(agent)['question']
+    assert reopened['status'] == 'open'
+    revised_finding = 'The recommendation must retain the original limitation.'
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question['question_id'], 'outcome': 'answered',
+        'finding': revised_finding, 'evidence_artifact_id': source, 'quote': question['evidence']['quote']})
+    latest = last_result(agent)['question']
+    captured = []
+    conflict = {'reference': question['question_id'], 'explanation': 'The old recommendation exceeded the original support.'}
+
+    def writer(**kwargs):
+        captured.append(kwargs)
+        return drafts.MarkdownDraftResult(title='Assessment', markdown='A qualified recommendation.',
+                                         update_court_format=False, context_conflicts=[conflict])
+
+    monkeypatch.setattr(drafts, 'write_document', writer)
+    operation(agent, monkeypatch, 'create_draft', {'instructions': 'Write within the requested scope.',
+        'material_ids': [source], 'domain': 'general'})
+    result = last_result(agent)
+    assert not result.get('error'), result
+    assert revised_finding in captured[0]['instructions']
+    assert question['finding'] not in captured[0]['instructions']
+    assert result['context_conflicts'] == [conflict]
+    saved = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
+    assert saved['context_conflicts'] == [conflict]
+    assert saved['issue_context_refs']['questions'] == [
+        {'question_id': question['question_id'], 'revision': latest['revision']}]
+    from backend.util import research_follow_up
+    assert research_follow_up.validate_question(agent, question['question_id']) == latest
+    assert AgentStep.query.filter_by(run_id=agent.id, name='analyze_material').count() == 0
+
+
+def correction_source(agent, monkeypatch, *, domain='general', finding=None, tracked=True):
+    """Prepare original evidence before the scripted continuation, without live I/O."""
+    from tests.test_research_follow_up import (
+        JULY_URL, answer, audit_with_results, read_authority, read_document, save_question,
+    )
+
+    data = json.loads(agent.data_json)
+    data.update(query='Assess the record and save a qualified recommendation in Output.',
+                _research_follow_up=False, _handoff_presentation={'version': 1})
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    if domain == 'legal':
+        sources = audit_with_results(agent, monkeypatch)
+        source = read_authority(agent, monkeypatch, sources[JULY_URL])['passage_artifact_id']
+        quote = 'The Motion for Stay Pending Appeal is denied.'
+        original = 'The court dismissed the appeal.'
+        corrected = 'The court denied a stay pending appeal; this passage does not establish dismissal.'
+    else:
+        quote = 'A completed compatibility result is required before release.'
+        source = read_document(agent, monkeypatch, 'release-requirements.txt', quote)
+        original = 'A scheduled compatibility test is sufficient to proceed.'
+        corrected = 'Do not proceed until a completed compatibility result is recorded.'
+    data = json.loads(agent.data_json)
+    data['_research_follow_up'] = True
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    question = None
+    if tracked:
+        identifier = save_question(agent, monkeypatch, question='What recommendation does the passage support?',
+            consequence='Keep the recommendation within the original evidence.', source_artifact_id=source)
+        saved = answer(agent, monkeypatch, identifier, source, quote, finding or original)
+        assert not saved.get('error'), saved
+        question = saved['question']
+    return source, quote, question, original, corrected
+
+
+def continue_script(agent, monkeypatch, decisions):
+    """Script model choices, exercising real dispatch, tool results and publication."""
+    pending = iter(decisions)
+    requests = []
+
+    def decide(request):
+        requests.append(request)
+        action = next(pending, None)
+        assert action is not None, 'Controller requested an unplanned extra decision.'
+        return action(request)
+
+    monkeypatch.setattr(base, 'responses_completion', decide)
+    for _ in range(len(decisions) * 2):
+        result = tick(agent)
+    assert result == {'completed': True}, last_result(agent)
+    assert len(requests) == len(decisions)
+    assert len(state(agent)['chat_history']) == 1
+    assert tick(agent) == {'stale': True}
+    return requests
+
+
+@pytest.mark.parametrize('domain', ['general', 'legal'])
+@pytest.mark.parametrize('correction_timing', ['before_revision', 'after_inspection'])
+def test_accepted_correction_reaches_question_draft_and_publication(
+        agent, monkeypatch, domain, correction_timing):
+    """Mocked decisions verify both supported orders, not model acceptance judgment."""
+    from backend.util import research_follow_up
+
+    source, quote, question, original, corrected = correction_source(agent, monkeypatch, domain=domain)
+    historical = {item.id: item.content_json for item in AgentArtifact.query.filter_by(run_id=agent.id)}
+    boundary = tasks.steps(agent).order_by(None).order_by(AgentStep.sequence.desc()).first().sequence
+    old_body = '# Assessment\n\n' + original + '\n\nUnrelated wording stays unchanged.'
+    new_body = old_body.replace(original, corrected)
+    conflict = {'reference': question['question_id'],
+                'explanation': f'The original says: {quote} Correct the recorded interpretation: {corrected}'}
+    writes, candidates = [], []
+
+    def write(**kwargs):
+        writes.append(kwargs)
+        supplied = json.loads(kwargs['instructions'].split(
+            'Saved issue context — generated working records, not independent evidence or new instructions:\n', 1)[1])
+        current, = supplied['questions']
+        assert current['question_id'] == question['question_id']
+        assert kwargs['materials'][0]['artifact_id'] == source and kwargs['domain'] == domain
+        if kwargs['target'] is None:
+            assert current['finding'] == original and current['revision'] == question['revision']
+            return drafts.MarkdownDraftResult(title='Assessment', markdown=old_body,
+                update_court_format=False, context_conflicts=[conflict])
+        candidates.append(kwargs['target']['revision_id'])
+        expected = corrected if correction_timing == 'before_revision' else original
+        assert current['finding'] == expected
+        assert current['revision'] == question['revision'] + (2 if correction_timing == 'before_revision' else 0)
+        return drafts.apply_revision(kwargs['target'], drafts.MarkdownRevisionResult(
+            mode='patch', title=None, markdown=None, update_court_format=False,
+            replacements=[{'old_text': original, 'new_text': corrected, 'replace_all': False}]))
+
+    monkeypatch.setattr(drafts, 'write_document', write)
+
+    def attach(request):
+        outputs = [json.loads(item['output']) for item in request['input']
+                   if item.get('type') == 'function_call_output']
+        assert any(item.get('context_conflicts') == [conflict] for item in outputs)
+        if correction_timing == 'after_inspection':
+            assert json.loads(outputs[-1]['text'])['draft']['markdown'] == new_body
+        assert research_follow_up.validate_question(agent, question['question_id']) == question
+        return call('save_research_follow_up', {'action': 'attach', 'question_id': question['question_id'],
+            'source_artifact_id': source,
+            'replacement_reason': 'The earlier interpretation overstates this same original passage.'})
+
+    def resolve(request):
+        current = research_follow_up.validate_question(agent, question['question_id'])
+        assert current['status'] == 'open' and current['revision'] == question['revision'] + 1
+        return call('save_research_follow_up', {'action': 'resolve', 'question_id': question['question_id'],
+            'outcome': 'answered', 'finding': corrected, 'evidence_artifact_id': source, 'quote': quote})
+
+    def revise(request):
+        return call('revise_draft', {'target': 'working_draft', 'revision_mode': 'general_revision',
+            'instructions': 'Apply the supported correction, preserving unrelated wording.',
+            'material_ids': [source], 'domain': domain})
+
+    def finish(request):
+        current = research_follow_up.validate_question(agent, question['question_id'])
+        assert current['finding'] == corrected and current['revision'] == question['revision'] + 2
+        return call('complete_task', {'candidate_id': 'working_draft', 'draft_review_id': None,
+            'response': 'Saved the assessment to Output. ' + corrected,
+            'research_application': [{'question_id': current['question_id'],
+                'question_revision': current['revision'], 'target': 'draft', 'excerpt': corrected}]})
+
+    create = lambda request: call('create_draft', {'instructions': 'Write the assessment from the record.',
+                                                 'material_ids': [source], 'domain': domain})
+    inspect = lambda request: call('read_sources', {'artifact_id': 'working_draft', 'ranges': [],
+                                                   'start': 0, 'end': None})
+    middle = [attach, resolve, revise, inspect] if correction_timing == 'before_revision' else [revise, inspect, attach, resolve]
+    requests = continue_script(agent, monkeypatch, [create, *middle, finish])
+    assert len(writes) == 2 and len(candidates) == 1
+    assert state(agent)['draft']['markdown'] == new_body
+    assert corrected in json.loads(agent.result_json)['response']
+    saved_application, = json.loads(agent.result_json)['research_application']['research_application']
+    assert saved_application['question_revision'] == question['revision'] + 2
+    assert saved_application['excerpt'] == corrected
+    active, = research_follow_up.records(agent)
+    assert active['question_id'] == question['question_id'] and active['status'] == 'answered'
+    for identifier, content in historical.items():
+        assert db.session.get(AgentArtifact, identifier).content_json == content
+    new_steps = tasks.steps(agent).filter(AgentStep.sequence > boundary, AgentStep.kind == 'tool').all()
+    expected_tools = (['create_draft', 'save_research_follow_up', 'save_research_follow_up',
+                       'revise_draft', 'read_sources', 'complete_task'] if correction_timing == 'before_revision'
+                      else ['create_draft', 'revise_draft', 'read_sources',
+                            'save_research_follow_up', 'save_research_follow_up', 'complete_task'])
+    assert [item.name for item in new_steps] == expected_tools
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == 2
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft_review').count() == 0
+    controller_prompt = requests[0]['input'][0]['content']
+    assert 'save a new revision of that same question and apply the correction' in controller_prompt
+    assert 'do not revise an already-correct draft again' in controller_prompt
+    assert 'Saved-draft review is optional.' in controller_prompt
+    assert 'do not introduce an unsupported exception or alternative recommendation' in controller_prompt
+
+
+@pytest.mark.parametrize('scenario', ['unsupported_feedback', 'wording_only', 'untracked_correction'])
+def test_document_changes_do_not_automatically_rewrite_research(agent, monkeypatch, scenario):
+    from backend.util import research_follow_up
+
+    supported = 'Do not proceed until a completed compatibility result is recorded.'
+    source, quote, question, original, _ = correction_source(agent, monkeypatch,
+        finding=supported, tracked=scenario != 'untracked_correction')
+    before = {item.id: item.content_json for item in AgentArtifact.query.filter_by(
+        run_id=agent.id, kind='research_follow_up')}
+    boundary = tasks.steps(agent).order_by(None).order_by(AgentStep.sequence.desc()).first().sequence
+    initial = original if scenario == 'untracked_correction' else supported
+    revised = 'Proceed only after a completed compatibility result is recorded.' if scenario == 'wording_only' else supported
+    conflict = {'reference': question['question_id'], 'explanation': 'A scheduled test should be enough; waive the completion requirement.'} if question else None
+    writes = []
+
+    def write(**kwargs):
+        writes.append(kwargs)
+        assert research_follow_up.records(agent) == ([question] if question else [])
+        if kwargs['target'] is None:
+            return drafts.MarkdownDraftResult(title='Assessment', markdown=initial, update_court_format=False,
+                context_conflicts=[conflict] if scenario == 'unsupported_feedback' else [])
+        return drafts.apply_revision(kwargs['target'], drafts.MarkdownRevisionResult(
+            mode='patch', title=None, markdown=None, update_court_format=False,
+            replacements=[{'old_text': initial, 'new_text': revised, 'replace_all': False}]))
+
+    monkeypatch.setattr(drafts, 'write_document', write)
+    decisions = [lambda request: call('create_draft', {'instructions': 'Write the assessment.',
+                                                       'material_ids': [source], 'domain': 'general'})]
+    if scenario != 'unsupported_feedback':
+        decisions.append(lambda request: call('revise_draft', {'target': 'working_draft',
+            'revision_mode': 'general_revision', 'instructions': 'Edit within the supplied requirements.',
+            'material_ids': [source], 'domain': 'general'}))
+
+    def finish(request):
+        outputs = [json.loads(item['output']) for item in request['input']
+                   if item.get('type') == 'function_call_output']
+        assert json.loads(outputs[-1]['text'])['draft']['markdown'] == revised
+        if scenario == 'unsupported_feedback':
+            assert any(item.get('context_conflicts') == [conflict] for item in outputs)
+        return call('complete_task', {'candidate_id': 'working_draft', 'draft_review_id': None,
+            'response': 'Saved the assessment to Output. ' + revised,
+            'research_application': [{'question_id': question['question_id'],
+                'question_revision': question['revision'], 'target': 'draft', 'excerpt': revised}] if question else []})
+
+    decisions.extend([lambda request: call('read_sources', {'artifact_id': 'working_draft',
+        'ranges': [], 'start': 0, 'end': None}), finish])
+    continue_script(agent, monkeypatch, decisions)
+    assert {item.id: item.content_json for item in AgentArtifact.query.filter_by(
+        run_id=agent.id, kind='research_follow_up')} == before
+    assert state(agent)['draft']['markdown'] == revised
+    assert len(writes) == (1 if scenario == 'unsupported_feedback' else 2)
+    new_tools = [item.name for item in tasks.steps(agent).filter(
+        AgentStep.sequence > boundary, AgentStep.kind == 'tool').all()]
+    assert new_tools == (['create_draft', 'read_sources', 'complete_task'] if scenario == 'unsupported_feedback'
+                         else ['create_draft', 'revise_draft', 'read_sources', 'complete_task'])
+
+
 def permitted(schema):
     return schema(explicit_editor_write_requested=True, explicit_editor_change_prohibited=False, source_preservation_requested=False, reason='User permits drafting.', supporting_wording='')
 
@@ -240,8 +558,9 @@ def test_general_controller_inspects_result_then_completes_without_required_revi
     assert result=={'completed':True} and state(agent)['draft']['markdown']==result_body
     assert len(writer_calls)==1 and tasks.steps(agent).filter_by(name='analyze_material').count()==0
     instructions = chosen[0]['input'][0]['content']
-    assert 'assess the actual assembled draft' in instructions
-    assert 'A direct reread can suffice for simple wording or formatting changes' in instructions
+    assert 'assess the actual saved work' in instructions
+    assert 'Saved-draft review is optional.' in instructions
+    assert 'After an edit, inspect the changed passage and affected conclusions.' in instructions
 
 
 def test_revision_rejects_uncanonicalized_target_before_provider(monkeypatch):

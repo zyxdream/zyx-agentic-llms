@@ -1,0 +1,1 @@
+Assess the attached cutover plan against the operating requirements and recorded test results. Save a concise readiness assessment and revised recommendation in Output. Explain material gaps and their practical effect, preserve unrelated ownership and scheduling details, and give a short chat handoff. Use only the supplied materials.

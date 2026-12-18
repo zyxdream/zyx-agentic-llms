@@ -243,16 +243,21 @@ def _reopen(item):
 
 def _attach(row, step, item, lead, *, conflict=None):
     existing = next((entry for entry in item['leads'] if _lead_key(entry) == _lead_key(lead)), None)
-    if existing and (item['status'] != 'answered' or existing['source_artifact_id'] == lead['source_artifact_id']):
+    same_original = (lead.get('original_read') and (
+        (item.get('evidence') or {}).get('artifact_id') == lead['source_artifact_id']
+        or (existing and existing['source_artifact_id'] == lead['source_artifact_id'])))
+    reinterpretation = bool(item['status'] == 'answered' and same_original and conflict and conflict.strip())
+    if existing and not reinterpretation and (
+            item['status'] != 'answered' or existing['source_artifact_id'] == lead['source_artifact_id']):
         return item
     if item['status'] == 'not_needed':
         raise ValueError('This question was closed by a later user clarification.')
-    if item['status'] != 'open' and lead['sequence'] <= item.get('closed_at', -1):
-        raise ValueError('A closed question can only reopen for a newly saved lead.')
+    if item['status'] != 'open' and lead['sequence'] <= item.get('closed_at', -1) and not reinterpretation:
+        raise ValueError('Use a newly saved lead, or an already-used original passage with replacement_reason correcting its interpretation.')
     updated = _reopen(item)
     if item['status'] == 'answered':
         if not lead.get('original_read') or not conflict or not conflict.strip():
-            raise ValueError('Attach a newly returned original passage and explain how it changes the prior finding.')
+            raise ValueError('Attach an original passage and explain how it changes or corrects the prior finding.')
         updated['reopened_by'] = {'source_artifact_id': lead['source_artifact_id'], 'reason': conflict.strip()}
     if not existing:
         updated['leads'] = [*item['leads'], lead]

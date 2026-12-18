@@ -112,6 +112,51 @@ def read_authority(row, monkeypatch, lead, **overrides):
     return last_result(row)
 
 
+@pytest.mark.parametrize('kind', ['uploaded', 'authority'])
+def test_correct_answer_using_the_same_original_without_rereading(agent, monkeypatch, kind):
+    from backend.util import research_follow_up
+
+    if kind == 'uploaded':
+        quote = 'Backup transfer alone does not establish recovery.'
+        source = read_document(agent, monkeypatch, 'requirements.txt', quote)
+    else:
+        sources = audit_with_results(agent, monkeypatch)
+        source = read_authority(agent, monkeypatch, sources[JULY_URL])['passage_artifact_id']
+        quote = 'The Motion for Stay Pending Appeal is denied.'
+    question_id = save_question(agent, monkeypatch, question='What does the original passage establish?',
+        consequence='Correct the recommendation if its interpretation is unsupported.', source_artifact_id=source)
+    first = answer(agent, monkeypatch, question_id, source, quote, 'Earlier interpretation needing correction.')
+    assert not first.get('error'), first
+    before = first['question']
+    original_revision = AgentArtifact.query.filter_by(id=first['artifact_id'], run_id=agent.id).one()
+    original_text = original_revision.content_json
+    reads_before = AgentStep.query.filter(AgentStep.run_id == agent.id,
+        AgentStep.name.in_(['read_sources', 'read_authority'])).count()
+    attach = {'action': 'attach', 'question_id': question_id, 'source_artifact_id': source}
+    operation(agent, monkeypatch, 'save_research_follow_up', attach)
+    assert last_result(agent)['question']['revision'] == before['revision']
+    reason = 'The earlier interpretation overstated what this same original passage establishes.'
+    operation(agent, monkeypatch, 'save_research_follow_up', {**attach, 'replacement_reason': reason})
+    reopened = last_result(agent)
+    assert not reopened.get('error'), reopened
+    assert reopened['question']['status'] == 'open'
+    assert reopened['question_id'] == question_id
+    assert reopened['question']['revision'] == before['revision'] + 1
+    assert reopened['question']['reopened_by']['source_artifact_id'] == source
+    assert reopened['question']['reopened_by']['reason'] == reason
+    operation(agent, monkeypatch, 'save_research_follow_up', {**attach, 'replacement_reason': reason})
+    assert last_result(agent)['question']['revision'] == reopened['question']['revision']
+    rejected = answer(agent, monkeypatch, question_id, source, 'A quotation absent from the original.', 'Changed finding.')
+    assert rejected['error'] and research_follow_up.validate_question(agent, question_id)['status'] == 'open'
+    corrected = answer(agent, monkeypatch, question_id, source, quote, 'Corrected interpretation and recommendation.')
+    assert not corrected.get('error'), corrected
+    assert corrected['question']['status'] == 'answered'
+    assert corrected['question']['revision'] == before['revision'] + 2
+    assert original_revision.content_json == original_text
+    assert AgentStep.query.filter(AgentStep.run_id == agent.id,
+        AgentStep.name.in_(['read_sources', 'read_authority'])).count() == reads_before
+
+
 @pytest.fixture
 def incident_draft_with_review(app, request):
     app.config['WORKSPACE_SAVED_DRAFT_REVIEW'] = True
@@ -321,6 +366,11 @@ def test_not_needed_must_cite_a_later_user_clarification(agent, app, monkeypatch
         **resolution, 'clarification_step_id': clarification.id, 'quote': 'Cover the start of rollback only.',
     }) == {'continued': True}
     assert not last_result(agent).get('error')
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'attach', 'question_id': question_id, 'source_artifact_id': original,
+        'replacement_reason': 'Reinterpret the same passage and restore the excluded recovery issue.'})
+    from backend.util import research_follow_up
+    assert research_follow_up.validate_question(agent, question_id)['status'] == 'not_needed'
     assert publish(agent, monkeypatch, 'The incident summary covers the start of rollback.') == {'completed': True}
 
 

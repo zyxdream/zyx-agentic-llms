@@ -1,0 +1,12 @@
+ORION REHEARSAL LOG — 16 DECEMBER 2026 — ALL TIMES UTC
+
+09:40 — Rollback decision recorded.
+10:10 — Backup transfer completed.
+10:50 — Record-integrity validation completed.
+11:05 — Access-control restoration completed.
+11:15 — Representative report generated successfully; previous service returned to usable operation.
+
+Reporting format smoke test: a report opened in the new reporting application.
+Billing Export compatibility and transaction reconciliation: assigned to Priya Shah; the test was scheduled for 17 December. This record contains no result or completion sign-off for that test.
+
+No later rehearsal or compatibility-result record is included in this packet.

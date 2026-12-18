@@ -18,12 +18,12 @@ from backend.util.tool_errors import ToolExecutionError
 KIND = 'gap_plan'
 VERSION = 1
 GENERAL_GUIDANCE = (
-    'Before settling a consequential conclusion, recommendation, or edit, check what missing fact, prerequisite, '
-    'exception, dependency, conflicting evidence, or alternative explanation could change it. Start from the user’s '
-    'requested outcome and the available original material. Tie each material question to a specific conclusion or '
-    'action, then pursue the useful checks within the user’s scope. Verify what can be established and explain any '
-    'remaining gap and its consequence. Keep this check proportionate to the task and preserve material questions '
-    'across context compaction.'
+    'For substantive assessments, compare the requested outcome with prerequisites, exceptions, dependencies and '
+    'conflicting evidence that could change it, including issues absent from the document. Treat domain knowledge '
+    'as a source of questions, not verified facts. An early plan is provisional: later original text can introduce '
+    'another consequential condition. Investigate within the permitted source scope, then apply findings to the '
+    'requested conclusion or explain the remaining limitation. Keep this proportionate to the task and preserve '
+    'material questions across context compaction.'
 )
 GENERAL_PROCEDURE = (
     'Prepare an initial issue plan using the assignment, actual user clarifications, and available original material.\n'
@@ -39,9 +39,11 @@ GENERAL_PROCEDURE = (
     'Separate planned checks into Track A for explicit claims and references, and Track B for potential omissions. '
     'Choose reading, calculation, record inspection, or research according to what would resolve each question. '
     'Track A is recorded in track_a. Track B is the next_action on each material gap.\n'
-    'Link selected material questions to the research follow-up record. Add newly discovered material questions as '
-    'the investigation develops, retaining earlier identifiers and outcomes. Save concise findings and evidence '
-    'references. Sources establish the applicability of a proposed framework.'
+    'Link selected material questions to the research follow-up record. The initial plan is provisional: later '
+    'original reading can reveal another condition or conflict. Reuse a question when it covers that issue; add a '
+    'different material question when needed. Save findings with evidence references and their consequence for '
+    'the requested result. Do not rewrite the plan or notes after every read. Sources establish the applicability '
+    'of a proposed framework.'
 )
 EXTERNAL_TOOLS = {'lookup_courtlistener_citations', 'lookup_authorities', 'search_legal_sources',
                   'web_search', 'read_authority'}

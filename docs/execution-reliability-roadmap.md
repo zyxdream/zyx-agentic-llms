@@ -290,3 +290,91 @@ research or ChatGPT comparison was exercised. Neither draft changed.
 Evidence, input hashes, diagnostics, verification and limits:
 `artifacts/review-correction-v2-20261218/REPORT.md` and
 [the review-correction pack](../tests/live/review-correction/README.md).
+
+### Separate Plan 2: substantive coverage and finding preservation
+
+Plan 2 is implemented separately from optional-review correction accounting.
+`backend/ai/agent_tools.py` now passes a compact, read-only projection of existing
+issue plans and current research-question outcomes to ordinary analysis and
+writing. The existing operation records retain `issue_context_refs`. This does
+not select source evidence, change question status, add a model invocation or
+require saved-draft review.
+
+The three amendments are included: generated findings are fallible working
+records; writers return consequential disagreements through `context_conflicts`
+outside the document, including unchanged writes; and an answered question can
+be explicitly corrected using the same successful original passage and an
+explanation, retaining exact-quote validation and immutable history. The
+controller decides whether to read, correct the record, qualify or edit. General
+instructions cover consequential omissions; legal instructions add authoritative
+conditions, exceptions, actors, recipients, timing, proof and effects on relief.
+
+Offline verification: 141 focused tests and 122 integration tests passed in
+separate commands; three database-selection regressions also passed. Four
+specifically authorized Workspace-only live requests completed: legal and general,
+once before and once after, with identical original inputs and role settings.
+Expected findings stayed outside prompts. All published once without formal
+saved-draft review. The actual controller/writer model was SubQ Savant 1.4.
+
+The live outcome is mixed. Both baselines already discovered the core omissions,
+so improved discovery accuracy is not established. Revised writers received the
+saved context; the legal writer identified three source/interpretation conflicts,
+which the final draft qualified. General elapsed time fell from 13.1 to 6.3
+minutes; legal elapsed time rose from 21.7 to 32.2 minutes. Both revised first
+successful writer results contained only a title and needed expansion. Unsupported
+or insufficiently qualified recommendations remain, including a general chat
+suggestion to proceed despite a requirement gap. The legal registry itself was
+not corrected after the writer feedback. These are unresolved quality/execution
+issues; publication and valid provenance alone are not a substantive pass.
+
+Same-original correction and ordinary-analysis handoff were verified offline;
+neither was selected in these live requests. No new gate, automatic correction,
+extra review stage or UMI/ChatGPT rerun was added to address the new observations.
+Detailed results, trace locations and remaining work:
+`artifacts/substantive-coverage-20261218/REPORT.md` and
+[the substantive-coverage pack](../tests/live/substantive-coverage/README.md).
+
+### Follow-up: carry accepted corrections into findings and deliverables
+
+`backend/agent_tasks.py` now instructs the controller to save a new revision of
+the same research question when it accepts an evidence-supported material
+correction, and apply it to the affected deliverable. Prefer updating the finding
+before the next drafting call; updating after draft inspection but before
+completion is also permitted. Do not edit an already-correct draft again, change
+a finding merely for wording, accept unsupported feedback, or repeat sufficient
+original reading. The final handoff must preserve Output's material conditions.
+`backend/ai/agent_tools.py` documents the existing same-original `attach` then
+`resolve` sequence. This follow-up changes instructions and tests, not research
+state, writer schemas, publication validation or optional-review behavior.
+
+Seven new controlled controller-loop scenarios in
+`tests/test_drafting_materials.py` cover both timings for general and legal
+evidence, unsupported feedback, wording-only edits and an untracked document
+correction. They verify immutable history, current question revisions at
+publication and no additional research, original reread or review. The final
+offline command covering `tests/test_drafting_materials.py`,
+`tests/test_research_follow_up.py`, `tests/test_execution_reliability.py` and
+`tests/test_comparison_generators.py` passed **144 tests in 123.20 seconds**.
+Compilation and `git diff --check` passed. These are controlled execution tests;
+no subsequent real-model confirmation has been run.
+
+Future live agent-improvement tests must explicitly use GPT 6.1 and verify the
+saved model settings. The earlier SubQ selection was incorrect for the user's
+intended evaluation; retain those observations as historical evidence, not as a
+GPT 6.1 performance baseline. No additional paid request was made for this fix.
+
+### Deferred: useful follow-up questions from existing research records
+
+User-requested future item, 18 December 2026; no implementation is authorized by
+this entry. Consider an optional next-prompt hint or brief follow-up section using
+the issue plan and research-question records that already exist. The legal Plan 2
+run independently raised diversity-disclosure requirements and possible
+forum-selection/arbitration terms in a missing agreement. Preserve their actual
+status: the disclosure rule was read and discussed; the agreement terms remained
+unknown. The existing saved records already retain these questions.
+
+If pursued, reuse those records without adding a research/review stage. Any hint
+must distinguish a verified finding from an unverified possibility, stay within
+the user's scope and identify a useful next action. Do not automatically append
+all research notes or repeat Output in chat; Plan 3's concise-handoff objective
+continues to apply. Validate usefulness and presentation before enabling it.

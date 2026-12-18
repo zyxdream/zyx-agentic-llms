@@ -15,7 +15,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def snapshot(run):
     state = json.loads((run / 'state.json').read_text())
-    connection = sqlite3.connect((ROOT / 'instance/zyx-agentic-llms.db').as_uri() + '?mode=ro', uri=True)
+    location = run / 'database.json'
+    database = (Path(json.loads(location.read_text())['database_path']) if location.exists()
+                else ROOT / 'instance/zyx-agentic-llms.db').resolve()
+    if not database.is_relative_to(ROOT / 'instance'):
+        raise ValueError('Live suite database must be inside this repository instance directory.')
+    connection = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA query_only=ON')
     connection.execute('BEGIN')

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "path": "general/cutover-plan.txt",
+      "sha256": "008585310dee7b0bdb383e200636faf8a6f9f30198248005e9f901bcd20474d8",
+      "bytes": 681
+    },
+    {
+      "path": "general/operating-requirements.txt",
+      "sha256": "164d50c5337fbfaa2ba3af464c1f48ba47bf72a588af2df54263533d94414757",
+      "bytes": 826
+    },
+    {
+      "path": "general/rehearsal-log.txt",
+      "sha256": "80f3797d6362e907aec2f44f31be04628ceac995864263e1d9cd6a8e32d399d0",
+      "bytes": 688
+    },
+    {
+      "path": "legal/client-intake.txt",
+      "sha256": "b3b8a3dd874f77f8f64313d84836de34770dd71bf02a55f6e10e36cc7f589e96",
+      "bytes": 1335
+    },
+    {
+      "path": "legal/draft-complaint.txt",
+      "sha256": "1d6881d2aa6e69ff3df27a273546ffeab75fee7e735a3e698f4a58fb36a727cd",
+      "bytes": 910
+    }
+  ],
+  "upload_allowlist": [
+    "general/cutover-plan.txt",
+    "general/operating-requirements.txt",
+    "general/rehearsal-log.txt",
+    "legal/client-intake.txt",
+    "legal/draft-complaint.txt"
+  ]
+}

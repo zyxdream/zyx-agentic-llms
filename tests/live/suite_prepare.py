@@ -56,6 +56,12 @@ def main():
     sys.path.insert(0, str(ROOT))
     from scripts import dev
     os.environ.update(dev.environment())
+    from sqlalchemy.engine import make_url
+    database = Path(make_url(os.environ.get('ZYX_DATABASE_URL',
+        'sqlite:///' + str(ROOT / 'instance/zyx-agentic-llms.db'))).database).resolve()
+    if not database.is_relative_to(ROOT / 'instance'):
+        raise SystemExit('Live suite database must be inside this repository instance directory.')
+    (out / 'database.json').write_text(json.dumps({'database_path': str(database)}, indent=2) + '\n')
     from backend.ai import model_settings
     selection = None
     if args.model:

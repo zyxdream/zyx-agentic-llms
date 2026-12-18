@@ -89,8 +89,9 @@ GENERAL_REVIEW = Skill(
     ),
     analysis=(
         'Build a finding ledger for the requested scope: claim or issue, supplied source location, '
-        'status (supported, unsupported, conflicting or unresolved), and limitation. Do not expand '
-        'beyond the requested scope.'
+        'status (supported, unsupported, conflicting or unresolved), and limitation. Stay within the '
+        'requested task. A substantive assessment includes unmentioned issues that materially affect '
+        'its outcome; a citation-only, quotation-only or formatting request remains limited to that check.'
     ),
 )
 

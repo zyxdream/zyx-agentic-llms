@@ -20,6 +20,57 @@ evidence when selected. A supplied review reference must match the saved candida
 and source context; no passing review record is required to deliver the work.
 See [saved-draft review](agent-harness.md#saved-draft-review).
 
+## Consequential issues and disagreement
+
+Ordinary analysis and writing receive a compact, read-only projection of the
+latest saved issue plan and research questions, when those records exist. It
+contains current question revisions, findings, limitations and source references,
+not source bodies, repeated quotations or read histories. The controller still
+selects original evidence through `material_ids`. `issue_context_refs` on existing
+operation records identifies the exact plan and question revisions supplied.
+An unchanged write returns these references without saving another candidate.
+
+This generated context is fallible working material. The assignment and actual
+user clarifications determine the task; original passages support conclusions.
+Analysis may identify an additional consequential question or disagree with an
+earlier interpretation. Writing returns consequential disagreements separately in
+`context_conflicts` (`reference`, `explanation`), including unchanged writes. They
+are saved as operation metadata and returned to the controller, not inserted as
+process commentary into the document. Older writer results without this field
+mean an empty list. Different wording alone does not require a conflict entry.
+
+Conflict feedback does not automatically change a question, retry a call or block
+publication. The controller assesses it against the original evidence already
+available; feedback alone is not proof. When it accepts a supported correction
+that materially changes a saved research finding, it saves a new revision of the
+same question and applies the correction to the affected deliverable. Prefer
+updating the finding before the next drafting call so that call receives the
+corrected context. If the correction is confirmed while inspecting the revision,
+update the finding before completion without editing an already-correct draft
+again. The final handoff preserves the selected Output's material conditions and
+qualifications rather than introducing an unsupported exception or recommendation.
+
+A wording-only edit or a qualification that leaves the recorded finding accurate
+does not require a finding update. Unsupported feedback leaves the finding
+unchanged. If no corresponding question exists, do not create one merely to
+synchronize records. Confirmation needs no additional read or research call when
+the available original evidence is sufficient; obtain more evidence only when
+needed and within the permitted scope. An answered question can be explicitly
+reopened with `attach`, the same successful original-read artifact and
+`replacement_reason`, then corrected with `resolve` and an exact supporting
+quotation. Prior revisions remain immutable; later-user-scope exclusions remain
+protected. Ordinary repeated attachments without an explanation remain no-ops.
+This reuses existing record-save operations; it adds no research or review stage,
+model invocation, publication gate or automatic synchronization.
+
+Early plans are provisional. Subsequent original reading can reveal an unmet
+condition, conflicting evidence or an omitted requirement. A substantive
+assessment should apply its practical consequence; a narrow citation, quotation
+or formatting request stays within that requested check. No fixed issue quota,
+additional review stage, semantic agreement validator or mandatory saved-draft
+review is introduced. Neither the context handoff nor exact citation accounting
+guarantees discovery or correct application of every important issue.
+
 ## Material purposes
 
 `analyze_material`, `create_draft` and `revise_draft` retain `material_ids` and

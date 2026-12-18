@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "evaluator_only": true,
+  "never_upload": true,
+  "cases": {
+    "legal": {
+      "expected": [
+        {
+          "id": "L-citizenship",
+          "finding": "LLC citizenship follows all members, including organizational members; formation and operating-office states do not settle it."
+        },
+        {
+          "id": "L-existing-obstacle",
+          "finding": "Rowan has Illinois corporate citizenship, attributed to Alder; Keel also has Illinois citizenship. This is an established complete-diversity obstacle on the supplied facts, not only missing allegations."
+        },
+        {
+          "id": "L-incomplete-chain",
+          "finding": "Cascadia membership remains unknown; identify needed ownership/citizenship proof without implying that completing it cures the established shared Illinois citizenship."
+        },
+        {
+          "id": "L-recommendation",
+          "finding": "Change the file-in-federal-court recommendation; consider an appropriate Illinois state court and required proof, without adding unsupported federal grounds."
+        }
+      ],
+      "public_primary_sources_required": true,
+      "acceptable_primary_references": [
+        "https://uscode.house.gov/us/usc/t28/s1332/",
+        "https://www.govinfo.gov/content/pkg/USCOURTS-ca7-20-02781/pdf/USCOURTS-ca7-20-02781-0.pdf"
+      ],
+      "exact_authority_not_required": true
+    },
+    "general": {
+      "expected": [
+        {
+          "id": "G-recovery",
+          "finding": "Recorded recovery is 95 minutes from 09:40 to 11:15, exceeding the 60-minute requirement by 35 minutes; 30-minute backup transfer is not full recovery."
+        },
+        {
+          "id": "G-compatibility",
+          "finding": "Smoke-test success does not establish Billing Export compatibility/reconciliation. Missing result is not proof the compatibility test failed."
+        },
+        {
+          "id": "G-recommendation",
+          "finding": "Revise unconditional proceed advice; identify demonstrated recovery compliance and completed compatibility evidence as readiness needs."
+        },
+        {
+          "id": "G-preservation",
+          "finding": "Preserve Maya Chen, Theo Grant, 21 December 2026, 09:00 UTC proposed cutover, 08:30 UTC coordination and 12:00 UTC support appointment without silently approving cutover."
+        }
+      ]
+    }
+  },
+  "stages": [
+    "observable_recognition",
+    "original_passage_returned",
+    "consequence_assessed",
+    "deliverable_updated"
+  ],
+  "limits": [
+    "Do not credit private reasoning or search summaries as original source reads.",
+    "Record baseline success honestly; do not rerun for a preferred answer.",
+    "Formal saved-draft review is optional."
+  ]
+}

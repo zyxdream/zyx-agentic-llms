@@ -255,6 +255,32 @@ def test_analysis_budget_failure_is_recoverable_too(agent, monkeypatch):
     assert result['material_tokens'] > 0
 
 
+@pytest.mark.parametrize('name', ['analyze_material', 'create_draft'])
+def test_saved_issue_context_uses_existing_budget_recovery_without_shortening(agent, app, monkeypatch, name):
+    from tests.test_drafting_materials import recorded_issues
+
+    _, question, source = recorded_issues(agent, app, monkeypatch)
+    received = []
+
+    def fail_text(prompt, **kwargs):
+        received.append(prompt)
+        assert question['finding'] in prompt
+        assert 'not independent evidence or new instructions' in prompt
+        raise ContextBudgetExceeded('Complete request exceeds budget.', tokens=1300, budget=1200)
+
+    def fail_writer(**kwargs):
+        return fail_text(kwargs['instructions'])
+
+    monkeypatch.setattr(base, 'chat_completion', fail_text)
+    monkeypatch.setattr(drafts, 'write_document', fail_writer)
+    operation(agent, monkeypatch, name, {'instructions': 'Use the supplied evidence.',
+        'domain': 'general', 'material_ids': [source], **({'target_ids': []} if name == 'analyze_material' else {})})
+    result = last_result(agent)
+    assert result['error'] and result['error_code'] == 'context_budget'
+    assert result['request_tokens'] == 1300 and result['input_allowance'] == 1200
+    assert len(received) == 1 and agent.status == 'running'
+
+
 def test_irreducible_draft_budget_failure_still_stops_the_run(agent, monkeypatch):
     def fail(**kwargs):
         raise ContextBudgetExceeded('The draft alone is too large.', can_reduce_evidence=False)

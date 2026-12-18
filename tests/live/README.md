@@ -38,6 +38,17 @@ signed-in Workspace account, the real local services and paid provider calls.
 
 ## Suites
 
+### Substantive coverage throughout research and drafting
+
+Pack: [substantive-coverage/](substantive-coverage/README.md).
+Two fresh one-prompt Workspace-only cases: a legal filing assessment with public
+primary-source research and an operational cutover assessment using supplied
+records. Run each once before and once after the change with identical inputs and
+settings, keeping `reviewer-checks.json` out of uploads and prompts. Trace observable
+discovery, original reading, consequence assessment and final application.
+Saved-draft review is optional. No product comparison or judge is run. Live
+results must distinguish baseline successes from demonstrated improvements.
+
 ### Concise handoff presentation and writing
 
 Pack: [concise-handoff/](concise-handoff/README.md).

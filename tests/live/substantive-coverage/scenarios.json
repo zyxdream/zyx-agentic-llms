@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "suite": "substantive-coverage",
+  "input_root": "tests/live/substantive-coverage/inputs",
+  "projects": [
+    {
+      "id": "legal",
+      "title": "legal substantive coverage assessment",
+      "documents": [
+        "legal/client-intake.txt",
+        "legal/draft-complaint.txt"
+      ],
+      "turns": [
+        {
+          "id": "L1",
+          "conversation": "initial",
+          "prompt_file": "prompts/L1.txt",
+          "prompt_sha256": "7e6777138655ec219052d30dc2f983c8f04c55e899bb8a8f0b302dae61df8d1c"
+        }
+      ]
+    },
+    {
+      "id": "general",
+      "title": "general substantive coverage assessment",
+      "documents": [
+        "general/cutover-plan.txt",
+        "general/operating-requirements.txt",
+        "general/rehearsal-log.txt"
+      ],
+      "turns": [
+        {
+          "id": "G1",
+          "conversation": "initial",
+          "prompt_file": "prompts/G1.txt",
+          "prompt_sha256": "e4bb3d42938b5d68ab1bba586d8e4484a313b4ea9b662cdb96050d8ae16aa96d"
+        }
+      ]
+    }
+  ],
+  "execution": {
+    "workspace_only": true,
+    "comparisons": false,
+    "expected_findings_in_prompts": false,
+    "fresh_project_per_case": true
+  }
+}

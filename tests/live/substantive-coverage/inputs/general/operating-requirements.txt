@@ -1,0 +1,7 @@
+REPORTING SERVICE — APPROVED OPERATING REQUIREMENTS
+
+An interrupted cutover must return the previous service to usable operation within 60 minutes of the rollback decision. Recovery is complete after the backup is transferred, record integrity is validated, access controls are restored and a representative report is successfully generated. Backup transfer alone does not meet this condition.
+
+Before production cutover, the team must demonstrate that the downstream Billing Export consumer can read the new reporting format and reconcile a representative export to its source transactions. A completed result must be recorded; a scheduled or started test is insufficient.
+
+These requirements govern readiness. They do not change the named delivery or operations owners or the coordination and support-update appointments.

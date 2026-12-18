@@ -22,6 +22,54 @@ def written(markdown=SOURCE, *, title='Reconciliation', update=False):
     return documents.MarkdownDraftResult(title=title, markdown=markdown, update_court_format=update)
 
 
+@pytest.mark.parametrize('mode', ['create', 'patch', 'rewrite'])
+def test_writer_conflict_feedback_survives_without_entering_document(monkeypatch, mode):
+    conflict = {'reference': 'question-one',
+                'explanation': 'The saved conclusion overstates the original passage; keep its qualification.'}
+
+    def provider(prompt, schema, **kwargs):
+        if mode == 'create':
+            return schema(title='Assessment', markdown='Qualified conclusion.', update_court_format=False,
+                          context_conflicts=[conflict])
+        return schema(mode=mode, title=None,
+                      markdown='Qualified conclusion.' if mode == 'rewrite' else None,
+                      replacements=[] if mode == 'rewrite' else [
+                          {'old_text': 'Original conclusion.', 'new_text': 'Qualified conclusion.', 'replace_all': False}],
+                      update_court_format=False, context_conflicts=[conflict])
+
+    monkeypatch.setattr(base, 'chat_completion_parse', provider)
+    result = documents.write_document(assignment='Assess.', instructions='Use the original support.',
+        conversation={}, materials=[], target=None if mode == 'create' else {'title': 'Assessment', 'markdown': 'Original conclusion.'},
+        answers=[], model='mock', reasoning_effort='medium', domain='general')
+    assert result.markdown == 'Qualified conclusion.'
+    assert [item.model_dump() for item in result.context_conflicts] == [conflict]
+    assert conflict['explanation'] not in result.markdown
+
+
+def test_older_writer_results_need_no_conflict_field():
+    assert written().context_conflicts == []
+    revision = documents.MarkdownRevisionResult(mode='patch', title=None, markdown=None,
+                                                replacements=[], update_court_format=False)
+    assert revision.context_conflicts == []
+    assert documents.apply_revision({'title': 'Old', 'markdown': SOURCE}, revision).context_conflicts == []
+
+
+def test_unchanged_write_returns_conflicts_without_saving_another_candidate(agent, monkeypatch):
+    monkeypatch.setattr(documents, 'write_document', lambda **kw: written())
+    operation(agent, monkeypatch, 'create_draft', {'instructions': 'Create.', 'domain': 'general', 'material_ids': []})
+    candidate = last_result(agent)['artifact_id']
+    count = AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count()
+    conflict = {'reference': 'question-one', 'explanation': 'Relevant source evidence was not selected; preserve the existing qualification.'}
+    monkeypatch.setattr(documents, 'write_document', lambda **kw: documents.MarkdownDraftResult(
+        title='Reconciliation', markdown=SOURCE, update_court_format=False, context_conflicts=[conflict]))
+    operation(agent, monkeypatch, 'revise_draft', {'instructions': 'Revise only when supported.',
+        'target': 'working_draft', 'revision_mode': 'general_revision', 'domain': 'general', 'material_ids': []})
+    result = last_result(agent)
+    assert result['unchanged'] and result['context_conflicts'] == [conflict]
+    assert result['working_candidate_id'] == candidate
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == count
+
+
 def test_markdown_source_survives_legacy_storage_adapters_without_normalization(monkeypatch):
     draft = {'format_version': 2, 'source_format': 'markdown', 'title': 'Table',
              'markdown': SOURCE, 'revision_id': 'saved', 'parent_revision_id': None,

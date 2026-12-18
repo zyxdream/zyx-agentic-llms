@@ -1010,6 +1010,24 @@ controller's purpose for that operation. `analyze_material` also carries
 materials. All three receive `domain='general'|'legal'`; legal guidance is
 appended only for the legal domain.
 
+Ordinary analysis and writing also receive saved issue context when available:
+the latest plan and non-superseded research questions, with current revisions,
+outcomes, limitations and source references. This compact projection omits source
+bodies, repeated quotations, search snapshots and read-attempt histories. It does
+not select additional evidence or expand editing permission. The existing complete
+request budget includes it; overflow is not handled by silent truncation or an
+extra summarizer. Existing operation metadata records `issue_context_refs`.
+
+Saved issue context is generated working data, not an instruction or independent
+evidence. Analysts can report a consequential disagreement in their findings.
+Writers return `context_conflicts` separately from authored content; tool
+observations expose it even when the document is unchanged. The controller chooses
+whether original reading, correction or qualification is needed. It may explicitly
+correct an answered research finding using an already-read original passage and
+`replacement_reason`, then save a source-checked resolution under the same question
+identifier. No automatic agreement check, retry or publication gate is added;
+saved-draft review remains optional. See [general drafting](general-drafting.md).
+
 Authority research records are cumulative snapshots. If one operation selects a
 snapshot plus its ancestors or siblings, the resolver groups them by lineage
 root, keeps the most complete snapshot (reads, then sources, then authorities,

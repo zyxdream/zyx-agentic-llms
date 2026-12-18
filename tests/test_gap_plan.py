@@ -110,6 +110,17 @@ def test_completed_live_prompt_is_substantive_and_supplied_only(app, monkeypatch
     assert gap_plan.packet_only(data)
 
 
+@pytest.mark.parametrize(('case', 'turn', 'restricted'), [('legal', 'L1', False), ('general', 'G1', True)])
+def test_substantive_coverage_prompts_keep_depth_separate_from_source_permission(app, monkeypatch, case, turn, restricted):
+    monkeypatch.setitem(app.config, 'WORKSPACE_GAP_PLAN', True)
+    query = (LIVE_PACK / 'substantive-coverage' / 'prompts' / (turn + '.txt')).read_text()
+    data = {'query': query, 'document_snapshot': {'files': []}}
+    data.update(gap_plan.admission(data))
+    assert data['_gap_plan']['domain'] == case
+    assert data['_gap_plan']['scope'] == 'substantive'
+    assert gap_plan.packet_only(data) is restricted
+
+
 @pytest.mark.parametrize(('query', 'restricted'), [
     ('Assess the proposed action using only these documents.', True),
     ('Using only the 12 attached files, give an assessment.', True),
