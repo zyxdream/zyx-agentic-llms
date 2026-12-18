@@ -12,6 +12,7 @@ from backend.database import db
 from backend.models import AgentArtifact, AgentStep, ChatThread, DocumentPreparation, DocumentPreparedArtifact, UploadedFiles, WorkspaceRun
 from backend.util import workspace_service as service
 from backend.util.tool_errors import ToolExecutionError
+from backend.util.source_matching import find_source_quote
 
 
 KIND = 'research_follow_up'
@@ -329,26 +330,36 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
     artifact, step, value = _get_artifact(ops.row, evidence_artifact_id, allow_earlier=True, field='evidence_artifact_id')
     result = json.loads(step.result_json or '{}')
     if step.name not in READ_TOOLS or result.get('error') or not exact_quote or not exact_quote.strip():
-        raise ToolExecutionError('research_original_read_required', 'Supply a successful original read and an exact quotation from it.',
+        raise ToolExecutionError('research_original_read_required', 'Supply a successful original read and an original supporting excerpt copied from it.',
             issues=[{'path': ['evidence_artifact_id'], 'code': 'original_read_required', 'received': evidence_artifact_id},
                     {'path': ['quote'], 'code': 'exact_original_quote_required', 'received': exact_quote}],
-            next_action='Use the saved artifact returned by a successful original read, and copy its exact wording.')
+            next_action='Use the saved artifact returned by a successful original read, and copy an original supporting excerpt.')
     if artifact.kind == 'authority_source' and value.get('role') == 'passage':
+        span = find_source_quote(value['text'], exact_quote)
         if (step.name != 'read_authority' or result.get('passage_artifact_id') != artifact.id
-                or exact_quote not in value['text']):
-            raise ToolExecutionError('research_quote_mismatch', 'The quotation does not occur in the original authority passage.', issues=[{'path': ['quote'], 'code': 'not_in_original', 'received': exact_quote}], next_action='Read the cited original passage and copy an exact quotation from it.')
-        offset = value['start'] + value['text'].index(exact_quote)
+                or span is None):
+            raise ToolExecutionError('research_quote_mismatch',
+                'The submitted supporting excerpt could not be matched within the selected original authority passage. '
+                'This does not determine whether the document\'s quotation is accurate or supported.',
+                issues=[{'path': ['quote'], 'code': 'not_in_original', 'received': exact_quote}],
+                next_action='Copy a supporting excerpt from the available original evidence into quote. '
+                            'Preserve the document\'s quotation separately for analysis. '
+                            'Read again only if the available evidence is insufficient.')
+        lo, hi = span
+        offset, quote_end = value['start'] + lo, value['start'] + hi
         location = next((part for part in value.get('locations', [])
-                         if part.get('start', offset) <= offset < part.get('end', offset + 1)), {})
+                         if part.get('start', offset) <= offset and quote_end <= part.get('end', offset)), {})
         page = location.get('page_label') or location.get('page')
         return {'kind': 'authority', 'artifact_id': artifact.id, 'source_id': value['source_id'],
                 'opinion_id': value.get('opinion_id'), 'url': value.get('url'),
                 'title': value.get('title') or value.get('url') or 'Authority',
-                'location': f'page {page}' if page else f'characters {offset}–{offset + len(exact_quote)}',
-                'start': value['start'], 'end': value['end'], 'quote': exact_quote}
+                'location': f'page {page}' if page else f'characters {offset}–{quote_end}',
+                'start': value['start'], 'end': value['end'], 'quote_start': offset, 'quote_end': quote_end,
+                'quote': value['text'][lo:hi]}
     if artifact.kind != 'source' or result.get('artifact_id') != artifact.id:
         raise ValueError('Search previews and analysis do not count as original source text.')
     chat = db.session.get(ChatThread, ops.row.chat_thread_id)
+    original_ranges = []
     for ref in value.get('references', []):
         entry = _upload_version(ops.snapshot, ref)
         if not entry or not chat:
@@ -366,10 +377,17 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
                     if entry['scope'] == 'chat' else upload.chat_thread_id is None and upload.project_id == chat.projectId)
         if not in_scope:
             continue
-        start, end = ref['start'], ref['end']
-        offset = upload.content.find(exact_quote, start, end)
-        if offset != -1:
-            quote_end = offset + len(exact_quote)
+        original_ranges.append((ref, prepared, upload))
+    # Preserve literal-match priority across every authorized range. Only then
+    # allow whitespace differences, never stitching separate intervals together.
+    for allow_whitespace in (False, True):
+        for ref, prepared, upload in original_ranges:
+            start, end = ref['start'], ref['end']
+            span = find_source_quote(upload.content, exact_quote, start, end,
+                                     allow_whitespace=allow_whitespace)
+            if span is None:
+                continue
+            offset, quote_end = span
             blocks = json.loads(prepared.manifest_json).get('blocks') or []
             pages = list(dict.fromkeys(str(block['page']) for block in blocks
                          if block.get('page') is not None and block['start'] < quote_end and block['end'] > offset))
@@ -377,8 +395,14 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
             return {'kind': 'uploaded', 'artifact_id': artifact.id, 'file_id': ref['file_id'],
                     'prepared_artifact_id': ref['prepared_artifact_id'], 'start': start, 'end': end,
                     'title': upload.original_filename, 'quote_start': offset, 'quote_end': quote_end,
-                    'location': location, 'quote': exact_quote}
-    raise ToolExecutionError('research_quote_mismatch', 'The quotation does not occur within the original uploaded ranges.', issues=[{'path': ['quote'], 'code': 'not_in_original', 'received': exact_quote}], next_action='Read the saved original range and copy its exact wording.')
+                    'location': location, 'quote': upload.content[offset:quote_end]}
+    raise ToolExecutionError('research_quote_mismatch',
+        'The submitted supporting excerpt could not be matched within the selected original uploaded ranges. '
+        'This does not determine whether the document\'s quotation is accurate or supported.',
+        issues=[{'path': ['quote'], 'code': 'not_in_original', 'received': exact_quote}],
+        next_action='Copy a supporting excerpt from the available original evidence into quote. '
+                    'Preserve the document\'s quotation separately for analysis. '
+                    'Read again only if the available evidence is insufficient.')
 
 
 def _same_lead(lead, evidence):

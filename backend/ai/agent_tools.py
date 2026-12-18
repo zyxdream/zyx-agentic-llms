@@ -208,7 +208,7 @@ class SaveResearchFollowUp(Arguments):
     outcome: Literal['answered', 'unresolved', 'not_needed'] | None
     finding: str | None = Field(description='Resolved finding and its effect on the answer, or the specific remaining gap and what it limits.')
     evidence_artifact_id: str | None = Field(description='Saved original source passage for a finding supported by the read.')
-    quote: str | None = Field(description='Verbatim excerpt from the cited original passage or the relevant user clarification.')
+    quote: str | None = Field(description='Supporting excerpt copied from the selected original evidence. Source whitespace may differ, but wording, punctuation and capitalization must match. Copy user clarifications verbatim. Supply the document quotation under review separately in analysis instructions.')
     replacement_reason: str | None = Field(description='Explain how a replacement answers the question, how a new original passage changes a finding, or why the earlier interpretation of the same saved original passage needs correction.')
     attempt_step_id: str | None = Field(description='Saved matching failed read or empty search step for an unresolved question.')
     reason: Literal['read_failed', 'unsupported_source', 'scope_changed', 'insufficient_evidence',
@@ -484,8 +484,9 @@ TOOL_TYPES = {
         'Track a question that could change a specific conclusion or edit. Plan-created questions are already '
         'registered: reuse their question_id values. open needs question and consequence; attach needs '
         'question_id and source_artifact_id plus its observed source_id and opinion_id when applicable. '
-        'Resolve answered with question_id, finding, evidence_artifact_id and an exact quote from a successful '
-        'original read. For a replacement, attach it first and supply replacement_reason. For an accepted '
+        'Resolve answered with question_id, finding, evidence_artifact_id and a quote of the wording from a successful '
+        'original read. Only whitespace formatting may differ; the application retains the original matched text. '
+        'For a replacement, attach it first and supply replacement_reason. For an accepted '
         'material correction to an answered finding, reuse its question_id. Attach the same successful '
         'original-read artifact with replacement_reason explaining the interpretation correction, then '
         'resolve with the corrected finding and an exact supporting quotation. This saves new revisions; '

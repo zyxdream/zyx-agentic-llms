@@ -7,6 +7,7 @@ from flask import current_app
 from markdown_it import MarkdownIt
 
 from backend.ai import agent_tools, base
+from backend.database import db
 from backend.models import AgentArtifact, AgentStep
 from backend.domains.legal import authority_research, authority_sources
 from backend.util.attachment_parser import manifest_from_blocks
@@ -155,6 +156,147 @@ def test_correct_answer_using_the_same_original_without_rereading(agent, monkeyp
     assert original_revision.content_json == original_text
     assert AgentStep.query.filter(AgentStep.run_id == agent.id,
         AgentStep.name.in_(['read_sources', 'read_authority'])).count() == reads_before
+
+
+@pytest.mark.parametrize('kind', ['uploaded', 'authority'])
+def test_whitespace_quote_saves_original_text_and_original_offsets(agent, monkeypatch, kind):
+    original = 'Notice\nwithin\t30\u00a0days is required.'
+    prefix = 'Unrelated introductory text.\n'
+    text = prefix + original + '\nUnrelated closing text.'
+    if kind == 'uploaded':
+        source = read_document(agent, monkeypatch, 'notice.txt', text)
+    else:
+        monkeypatch.setitem(audit_with_results.__globals__, 'JULY_TEXT', text)
+        leads = audit_with_results(agent, monkeypatch)
+        source = read_authority(agent, monkeypatch, leads[JULY_URL], start=len(prefix))['passage_artifact_id']
+    saved_source = db.session.get(AgentArtifact, source).content_json
+    question_id = save_question(agent, monkeypatch, question='What notice is required?',
+        consequence='Qualify the proposed filing.', source_artifact_id=source)
+    submitted = 'Notice within 30 days is required.'
+    result = answer(agent, monkeypatch, question_id, source, submitted, 'Notice within 30 days is required.')
+    assert not result.get('error'), result
+    evidence = result['question']['evidence']
+    assert evidence['quote'] == original
+    assert (evidence['quote_start'], evidence['quote_end']) == (len(prefix), len(prefix) + len(original))
+    assert text[evidence['quote_start']:evidence['quote_end']] == evidence['quote']
+    assert evidence['location'] == f'characters {len(prefix)}–{len(prefix) + len(original)}'
+    assert db.session.get(AgentArtifact, source).content_json == saved_source
+    step = AgentStep.query.filter_by(run_id=agent.id, name='save_research_follow_up').order_by(
+        AgentStep.sequence.desc()).first()
+    assert json.loads(json.loads(step.arguments_json)['raw'])['quote'] == submitted
+
+
+@pytest.mark.parametrize('kind', ['uploaded', 'authority'])
+@pytest.mark.parametrize('original,document_quote', [
+    ('the court denied relief.', '[T]he court denied relief.'),
+    ('The court, after reviewing the record, denied relief.', 'The court … denied relief.'),
+], ids=['bracket', 'ellipsis'])
+def test_edited_quotation_mismatch_explains_evidence_recovery_without_another_read(
+        agent, monkeypatch, kind, original, document_quote):
+    from backend.util import research_follow_up
+
+    if kind == 'uploaded':
+        source = read_document(agent, monkeypatch, 'quotation.txt', original)
+    else:
+        monkeypatch.setitem(audit_with_results.__globals__, 'JULY_TEXT', original)
+        leads = audit_with_results(agent, monkeypatch)
+        source = read_authority(agent, monkeypatch, leads[JULY_URL])['passage_artifact_id']
+    saved_source = db.session.get(AgentArtifact, source).content_json
+    question_id = save_question(agent, monkeypatch, question='What does the source establish?',
+        consequence='Assess the quotation using its original context.', source_artifact_id=source)
+    before = research_follow_up.validate_question(agent, question_id)
+    reads_before = AgentStep.query.filter(AgentStep.run_id == agent.id,
+        AgentStep.name.in_(['read_sources', 'read_documents', 'read_authority'])).count()
+
+    rejected = answer(agent, monkeypatch, question_id, source, document_quote,
+        'The source records denial of relief; assess the edited quotation against its context.')
+
+    assert rejected['code'] == 'research_quote_mismatch'
+    assert rejected['issues'] == [{'path': ['quote'], 'code': 'not_in_original', 'received': document_quote}]
+    assert 'supporting excerpt could not be matched' in rejected['message']
+    assert "does not determine whether the document's quotation is accurate or supported" in rejected['message']
+    assert 'available original evidence' in rejected['next_action']
+    assert 'Read again only if the available evidence is insufficient' in rejected['next_action']
+    pending = research_follow_up.validate_question(agent, question_id)
+    assert pending['status'] == 'open' and pending['revision'] == before['revision']
+
+    corrected = answer(agent, monkeypatch, question_id, source, original,
+        'The source records denial of relief; the original context supports the assessment.')
+
+    assert not corrected.get('error'), corrected
+    assert corrected['question']['status'] == 'answered'
+    assert corrected['question']['evidence']['quote'] == original
+    assert db.session.get(AgentArtifact, source).content_json == saved_source
+    assert AgentStep.query.filter(AgentStep.run_id == agent.id,
+        AgentStep.name.in_(['read_sources', 'read_documents', 'read_authority'])).count() == reads_before
+
+
+@pytest.mark.parametrize('kind', ['uploaded', 'authority'])
+def test_brackets_and_ellipses_present_in_original_supporting_excerpt_are_accepted(agent, monkeypatch, kind):
+    original = 'The source records [sic] … and ... as printed.'
+    if kind == 'uploaded':
+        source = read_document(agent, monkeypatch, 'original-marks.txt', original)
+    else:
+        monkeypatch.setitem(audit_with_results.__globals__, 'JULY_TEXT', original)
+        leads = audit_with_results(agent, monkeypatch)
+        source = read_authority(agent, monkeypatch, leads[JULY_URL])['passage_artifact_id']
+    question_id = save_question(agent, monkeypatch, question='What wording appears in the original?',
+        consequence='Keep the original punctuation in the supporting record.', source_artifact_id=source)
+
+    result = answer(agent, monkeypatch, question_id, source, original, 'Preserve the original wording as printed.')
+
+    assert not result.get('error'), result
+    assert result['question']['evidence']['quote'] == original
+
+
+def test_quote_cannot_bridge_separate_returned_ranges(agent, monkeypatch):
+    content = 'Notice\nrequired.'
+    file_id = add_input(agent, monkeypatch, 'split-notice.txt', content.encode())
+    operation(agent, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+        'ranges': [{'file_id': file_id, 'start': 0, 'end': 6},
+                   {'file_id': file_id, 'start': 7, 'end': len(content)}]})
+    source = last_result(agent)['artifact_id']
+    question_id = save_question(agent, monkeypatch, question='Is notice required?',
+        consequence='Qualify the recommendation.', source_artifact_id=source)
+    result = answer(agent, monkeypatch, question_id, source, 'Notice required.', 'Notice is required.')
+    assert result['code'] == 'research_quote_mismatch'
+
+
+@pytest.mark.parametrize('crosses_page', [False, True])
+def test_whitespace_authority_quote_uses_original_page_extent(agent, monkeypatch, crosses_page):
+    prefix, original = 'Heading.\n', 'Notice\nwithin 30 days is required.'
+    text = prefix + original
+    leads = audit_with_results(agent, monkeypatch)
+    split = text.index('30')
+    blocks = ([{'start': 0, 'end': split, 'page': 1}, {'start': split, 'end': len(text), 'page': 2}]
+              if crosses_page else [{'start': 0, 'end': len(text), 'page': 7}])
+    monkeypatch.setattr(authority_sources, 'fetch_source', lambda source, **kwargs: {
+        'status': 'read', 'text': text, 'blocks': blocks, 'url': source['url']})
+    source = read_authority(agent, monkeypatch, leads[JULY_URL], start=len(prefix))['passage_artifact_id']
+    question_id = save_question(agent, monkeypatch, question='What notice is required?',
+        consequence='Preserve the source qualification.', source_artifact_id=source)
+    result = answer(agent, monkeypatch, question_id, source, 'Notice within 30 days is required.',
+                    'Notice within 30 days is required.')
+    assert not result.get('error'), result
+    evidence = result['question']['evidence']
+    assert evidence['quote'] == original
+    assert evidence['location'] == (f'characters {len(prefix)}–{len(text)}' if crosses_page else 'page 7')
+
+
+def test_exact_quote_in_later_range_precedes_whitespace_match(agent, monkeypatch):
+    first, second = 'Notice\nrequired.', 'Notice required.'
+    content = first + '\nOther text.\n' + second
+    last_start = content.rindex('Notice')
+    file_id = add_input(agent, monkeypatch, 'repeated-notice.txt', content.encode())
+    operation(agent, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
+        'ranges': [{'file_id': file_id, 'start': 0, 'end': len(first)},
+                   {'file_id': file_id, 'start': last_start, 'end': len(content)}]})
+    source = last_result(agent)['artifact_id']
+    question_id = save_question(agent, monkeypatch, question='What is required?',
+        consequence='State the requirement.', source_artifact_id=source)
+    result = answer(agent, monkeypatch, question_id, source, second, 'Notice is required.')
+    assert not result.get('error'), result
+    assert result['question']['evidence']['quote_start'] == last_start
 
 
 @pytest.fixture

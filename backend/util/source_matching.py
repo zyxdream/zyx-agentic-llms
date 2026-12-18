@@ -32,3 +32,31 @@ def find_source_phrase(body, query, start):
         return None
     return start + positions[match], start + positions[match + len(phrase) - 1] + 1
 
+
+def find_source_quote(body, quote, start=0, end=None, *, allow_whitespace=True):
+    """Find exact wording in one original interval, changing only whitespace.
+
+    Unlike navigation search, this never folds case, punctuation or hyphens.
+    Return original half-open offsets, not positions in the normalized text.
+    """
+    if not quote or not quote.strip():
+        return None
+    end = len(body) if end is None else end
+    exact = body.find(quote, start, end)
+    if exact != -1:
+        return exact, exact + len(quote)
+    if not allow_whitespace:
+        return None
+    phrase = ' '.join(quote.split())
+    characters, positions = [], []
+    for index, original in enumerate(body[start:end], start):
+        character = ' ' if original.isspace() else original
+        if character == ' ' and characters and characters[-1] == ' ':
+            continue
+        characters.append(character)
+        positions.append(index)
+    match = ''.join(characters).find(phrase)
+    if match == -1:
+        return None
+    return positions[match], positions[match + len(phrase) - 1] + 1
+

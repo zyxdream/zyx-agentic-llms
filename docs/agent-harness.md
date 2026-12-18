@@ -1224,6 +1224,15 @@ the highest matching document number and makes no additional request to find it.
 reply without a draft. A verified answer needs an exact quotation from an
 authorized original read. An unresolved question needs a recorded limitation.
 A later user clarification can narrow the assignment and remove a question.
+For research-outcome source quotations, literal matches take priority. A fallback
+accepts whitespace-only formatting differences within one returned original
+interval, retaining case, punctuation, words and numbers. It cannot bridge
+separate ranges. Saved evidence contains the original matched text and original
+quote offsets; submitted wording remains in the tool arguments. Source locations
+use that original interval, so a quote crossing page boundaries is not assigned
+to its first page alone. This does not relax user-clarification quotations or
+completion excerpts from the selected draft/reply.
+
 Legacy runs include saved findings and limitations in the reply, with a source
 location when available. The versioned concise-handoff behavior below instead
 checks their presence in the selected deliverable. A changed outcome makes an attached review stale,
