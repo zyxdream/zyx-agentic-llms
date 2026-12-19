@@ -626,4 +626,4 @@ def execute(ops, args):
             'requests': [request for request in response['requests'] if request['request_id'] in request_ids],
             'results': [item for item in response['results']
                         if any(attr['request_id'] in request_ids for attr in item['attributions'])]})
-    return response
+    return {key: value for key, value in response.items() if key != 'search_result_artifact_id'}

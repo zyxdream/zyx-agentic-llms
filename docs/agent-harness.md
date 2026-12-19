@@ -1486,9 +1486,20 @@ navigation artifacts are not factual record sources; current draft state belongs
 in `objective`/`scope_limits` and section/page locations belong in `item`.
 Rejected source references remain recoverable observations with the failing field
 path and grouped choices; they do not save partial plans or open follow-up
-questions. Legal source search accepts `research_id=null` to begin from an
-issue question. An optional saved-draft review receives the latest plan and original
-evidence and accounts for each material issue. Its reference is bound to that plan.
+questions.
+
+Material-bearing operations (`analyze_material`, `create_draft`, `revise_draft`)
+reject navigation-state artifacts (`source_search`, `search_response`, reading
+sessions/cursors/pages/observations/reviews) as materials or targets. Search
+responses do not expose the search-page artifact ID to the controller. Rejected
+calls return one aggregated error listing every invalid field path and ID,
+available uploaded sources/original reads, and valid selections already supplied;
+the controller removes invalid IDs from `material_ids`/`target_ids` and matching
+`material_uses`, reuses already supplied valid choices, or calls `read_sources`
+with original file ranges first. Legal source search accepts `research_id=null`
+to begin from an issue question. An optional saved-draft review receives the
+latest plan and original evidence and accounts for each material issue. Its
+reference is bound to that plan.
 Delivered work includes the verified follow-up findings and remaining limitations;
 presentation version 1 permits answered findings in Output and keeps unresolved
 limitations in the reply.

@@ -335,10 +335,17 @@ def test_search_navigation_cannot_be_supplied_as_source_material(agent, monkeypa
         return doc
     monkeypatch.setattr(agent_tools.Operations, 'document', source)
     operation(agent, monkeypatch, 'search_sources', arguments(request(queries=[], locations=[location('pdf_page', '1', uid)])))
-    token = last_result(agent)['continuation_id']
+    search_result = last_result(agent)
+    assert 'search_result_artifact_id' not in search_result
+    token = search_result['continuation_id']
     operation(agent, monkeypatch, 'analyze_material', {'instructions': 'Assess evidence.', 'material_ids': [token]})
-    assert last_result(agent)['error'] is True
-    assert 'navigation' in last_result(agent)['message']
+    result = last_result(agent)
+    assert result['error'] is True and result['code'] == 'navigation_artifact_not_material'
+    assert 'navigation' in result['message']
+    assert result['issues'][0]['path'] == ['material_ids', 0]
+    assert result['issues'][0]['kind'] in (search.STATE_KIND, search.PAGE_KIND)
+    assert any(item['file_id'] == uid for item in result['available_choices']['uploaded_sources'])
+    assert result['available_choices']['valid_selected_ids'] == {'target_ids': [], 'material_ids': []}
 
 
 def test_two_large_location_requests_share_displayed_text_without_losing_their_tails():

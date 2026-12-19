@@ -119,6 +119,85 @@ def source_material(agent, monkeypatch):
     return last_result(agent)['artifact_id']
 
 
+def navigation_artifact(agent, kind):
+    from uuid import uuid4
+
+    step = AgentStep.query.filter_by(run_id=agent.id, state='ready').order_by(
+        AgentStep.sequence.desc()).first()
+    uid = str(uuid4())
+    db.session.add(AgentArtifact(id=uid, run_id=agent.id, step_id=step.id, kind=kind,
+                                 content_json=json.dumps({'kind': kind, 'notice': 'Navigation state.'}),
+                                 created_at=service.now()))
+    db.session.commit()
+    return uid
+
+
+def test_revise_draft_reports_all_navigation_materials_and_recovers_with_valid_choice(agent, monkeypatch):
+    source = source_material(agent, monkeypatch)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(drafts, 'write_document', lambda **kw: drafts.MarkdownDraftResult(
+            title='Draft', markdown='Initial body.', update_court_format=False))
+        operation(agent, monkeypatch, 'create_draft', {
+            'instructions': 'Create.', 'material_ids': [], 'domain': 'general'})
+    navigation = [navigation_artifact(agent, 'search_response'),
+                  navigation_artifact(agent, 'reading_page')]
+    draft_count = AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count()
+    monkeypatch.setattr(drafts, 'write_document', lambda **kw: pytest.fail(
+        'Writer ran with navigation-state materials.'))
+    args = {
+        'target': 'working_draft', 'revision_mode': 'general_revision', 'instructions': 'Revise the draft.',
+        'material_ids': [navigation[0], source, navigation[1]],
+        'material_uses': [
+            {'artifact_id': navigation[0], 'purpose': 'Bad search state.'},
+            {'artifact_id': source, 'purpose': 'Original facts.'},
+            {'artifact_id': navigation[1], 'purpose': 'Bad reading page.'},
+        ],
+        'domain': 'general',
+    }
+    operation(agent, monkeypatch, 'revise_draft', args)
+    result = last_result(agent)
+    assert result['error'] and result['code'] == 'navigation_artifact_not_material'
+    assert result['has_error_details']
+    assert {tuple(item['path']) for item in result['issues']} == {
+        ('material_ids', 0), ('material_ids', 2)}
+    assert {item['kind'] for item in result['issues']} == {'search_response', 'reading_page'}
+    assert 'navigation state' in result['message']
+    assert 'material_uses' in result['next_action']
+    choices = result['available_choices']
+    assert choices['valid_selected_ids'] == {'material_ids': [source]}
+    assert any(item['file_id'] for item in choices['uploaded_sources'])
+    assert any(item['artifact_id'] == source and item['kind'] == 'source'
+               for item in choices['original_reads'])
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == draft_count
+
+    monkeypatch.setattr(drafts, 'write_document', lambda **kw: drafts.MarkdownDraftResult(
+        title='Draft', markdown='Revised body.', update_court_format=False))
+    operation(agent, monkeypatch, 'revise_draft', {
+        **args, 'material_ids': [source],
+        'material_uses': [{'artifact_id': source, 'purpose': 'Original facts.'}]})
+    saved = last_result(agent)
+    assert not saved.get('error'), saved
+    assert saved['kind'] == 'draft'
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == draft_count + 1
+
+
+def test_analyze_reports_navigation_target_and_material_errors_together(agent, monkeypatch):
+    source = source_material(agent, monkeypatch)
+    target_navigation = navigation_artifact(agent, 'search_response')
+    material_navigation = navigation_artifact(agent, 'reading_observation')
+    monkeypatch.setattr(base, 'chat_completion', lambda *a, **kw: pytest.fail(
+        'Analysis ran with navigation-state artifacts.'))
+    operation(agent, monkeypatch, 'analyze_material', {
+        'instructions': 'Assess the record.', 'target_ids': [target_navigation],
+        'material_ids': [material_navigation, source], 'material_uses': [], 'domain': 'general'})
+    result = last_result(agent)
+    assert result['error'] and result['code'] == 'navigation_artifact_not_material'
+    assert {tuple(item['path']) for item in result['issues']} == {
+        ('target_ids', 0), ('material_ids', 0)}
+    assert result['available_choices']['valid_selected_ids'] == {
+        'target_ids': [], 'material_ids': [source]}
+
+
 def recorded_issues(agent, app, monkeypatch):
     """Save a real plan and source-checked outcome without copying them into instructions."""
     from backend.util import gap_plan

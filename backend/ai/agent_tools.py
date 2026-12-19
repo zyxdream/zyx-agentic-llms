@@ -28,8 +28,15 @@ from backend.domains.legal.instructions import LEGAL_ANALYSIS_GUIDANCE, LEGAL_IS
 from backend.domains.legal import skills as _legal_skills  # noqa: F401  register legal-core
 from backend.util import prepared_retrieval as retrieval, source_context
 from backend.util import gap_plan
+from backend.util.tool_errors import ToolExecutionError
 from backend.util.web_search import normalize_allowed_domains
 from flask import current_app, has_app_context
+
+
+NAVIGATION_ARTIFACT_KINDS = frozenset({
+    'source_search', 'search_response', 'reading_session', 'reading_cursor',
+    'reading_page', 'reading_observation', 'reading_notes_review',
+})
 
 
 GENERAL_ANALYSIS_GUIDANCE = (
@@ -244,7 +251,9 @@ class MaterialRequest(Arguments):
         'review target; use analyze_material.target_ids for the subject under review. A research snapshot '
         'records citations and sources but does not embed passage text; include passage_artifact_id values for '
         'wording and context. working_draft and current_draft are allowed aliases. Do not supply uploaded '
-        'file_id or prepared_artifact_id values; read original ranges first.'))
+        'file_id or prepared_artifact_id values; read original ranges first. Do not supply navigation-state '
+        'artifact IDs (search state/pages, reading sessions/cursors/pages/observations/reviews); call read_sources '
+        'with original file ranges or use returned source/authority passage artifacts instead.'))
     material_uses: list[MaterialUse] = Field(description=(
         'Purpose of each selected material or target, using its exact artifact ID from material_ids or '
         'target_ids. Prefer one combined entry per reference. A material containing client notes and a '
@@ -286,7 +295,8 @@ class AnalyzeRequest(MaterialRequest):
     target_ids: list[str] = Field(description=(
         'Zero or more saved artifacts, draft aliases or candidate IDs that are the subject of the analysis '
         'or review. [] means assess the conversation and assignment only. Supporting evidence belongs in '
-        'material_ids, not here.'))
+        'material_ids, not here. Do not use navigation-state artifacts (search pages/state or reading '
+        'sessions/cursors/pages/observations/reviews) as targets.'))
 
 
 class CreateRequest(MaterialRequest):
@@ -507,10 +517,10 @@ TOOL_TYPES = {
     'save_gap_plan': (gap_plan.SaveGapPlan, 'Save an initial issue plan from the assignment and original material. Record explicit inputs and potential omissions that could change the result. Explicit input sources are assignment, uploaded filenames/file IDs, or original-read artifact IDs; do not use current_draft/working_draft or generated analyses/search artifacts, and put locations in item. An empty gap list needs an explanation of the reviewed scope. Link each material issue to its research follow-up and retain prior gap IDs when revising.'),
     'search_chat_history': (SearchChatHistory, 'Search completed earlier turns in this chat, excluding the most recent two already in context. Returns compact turn snippets, turn IDs and file references; use read_sources for exact file text.'),
     'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run. When an audit is active, citation_review returns the current review checklist, allowed statuses and evidence options.'),
-    'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Inspect document location_capabilities: extraction completeness does not establish a location index. Same question in multiple places: one request with multiple locations. restrict never broadens, including when unresolved; hint prioritizes suggested locations; none searches selected files. Search hits can suggest locations but do not confirm their identity. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Inspect outcome reasons and pending delivery; bounded results are not exhaustive review. Use read_sources for original context and downstream source materials.'),
+    'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Inspect document location_capabilities: extraction completeness does not establish a location index. Same question in multiple places: one request with multiple locations. restrict never broadens, including when unresolved; hint prioritizes suggested locations; none searches selected files. Search hits can suggest locations but do not confirm their identity. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Inspect outcome reasons and pending delivery; bounded results are not exhaustive review. Use read_sources for original context and downstream source materials. Search state/pages and continuation IDs are navigation state, not material_ids; pass original source/passage artifacts to material_ids.'),
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. allowed_domains restricts this call\'s candidate websites. An empty result within that restriction does not establish source absence. Use legal-research tools for citation review or support for legal propositions.'),
     'read_sources': (Read, 'Read exact original ranges or saved artifacts. Use for targeted inspection when the file, range, draft, analysis or saved result is already known. Does not create a reading session or claim document coverage. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers and is not a reporter page. Artifact text can be paged by character offsets; no silent truncation. Page evidence and reporter pinpoints belong to read_authority results, not inferred offsets.'),
-    'read_documents': (ReadDocuments, 'Read uploaded documents for a purpose. Use when coverage, progress, status, cursors, or whole/selective traversal matters. Creates a version-bound reading session. Both read_sources and read_documents contribute presented original ranges to the same evidence ledger. Start full or selective sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
+    'read_documents': (ReadDocuments, 'Read uploaded documents for a purpose. Use when coverage, progress, status, cursors, or whole/selective traversal matters. Creates a version-bound reading session. Both read_sources and read_documents contribute presented original ranges to the same evidence ledger. Start full or selective sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Reading sessions, cursors, pages, observations and reviews are navigation state, not material_ids; use read_sources original ranges and pass returned source artifacts to material_ids. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist task-wide working notes independently of conversation compaction. Entries may cite presented original ranges or saved artifacts without starting a read_documents session; use reading_id only to link an entry to a reading session for session coverage. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
     'save_research_follow_up': (SaveResearchFollowUp,
@@ -773,6 +783,46 @@ class Operations:
             return self.context['state']['draft']
         return self.artifact(uid, kind='draft')['draft']
 
+    def material_choices(self):
+        choices = gap_plan.source_choices(self.row)
+        return {'uploaded_sources': choices['uploaded_sources'],
+                'original_reads': choices['original_reads']}
+
+    def navigation_material_error(self, issues, valid_selected):
+        invalid = ', '.join(f"{item['received']} ({item['kind']})" for item in issues)
+        message = (
+            f'These artifacts are navigation state, not source materials: {invalid}. '
+            'Search state/pages, reading sessions/cursors/pages/observations/reviews are not valid '
+            'material_ids or targets. Use original source/authority passages, call read_sources with '
+            'original file ranges, or omit the invalid selection.')
+        next_action = (
+            'Remove the listed IDs from material_ids/target_ids and matching material_uses; '
+            'reuse valid_selected_ids already supplied, call read_sources with original file ranges '
+            'and use the returned source artifact, or send material_ids=[] when instructions alone suffice. '
+            'No draft or analysis was saved.')
+        error = ToolExecutionError('navigation_artifact_not_material', message,
+                                   issues=issues, next_action=next_action)
+        error.details['available_choices'] = {
+            **self.material_choices(),
+            'invalid_navigation_ids': [{'artifact_id': item['received'], 'kind': item['kind']}
+                                       for item in issues],
+            'valid_selected_ids': valid_selected,
+        }
+        return error
+
+    def _navigation_issues(self, selections):
+        issues = []
+        for field, ids in selections:
+            for index, uid in enumerate(ids):
+                resolved = working_draft.resolve(self.row, uid)
+                if resolved == 'current_draft':
+                    continue
+                artifact = AgentArtifact.query.filter_by(id=resolved, run_id=self.row.id).first()
+                if artifact is not None and artifact.kind in NAVIGATION_ARTIFACT_KINDS:
+                    issues.append({'path': [field, index], 'code': 'navigation_state_not_material',
+                                   'received': uid, 'kind': artifact.kind})
+        return issues
+
     def material(self, uid):
         uid = working_draft.resolve(self.row, uid)
         if uid == 'current_draft':
@@ -781,8 +831,23 @@ class Operations:
         # operation. The saved JSON/history is not rewritten, including older
         # source references that used artifact_id for a preparation version.
         value = self.artifact(uid)
-        if value.get('kind') in {'source_search', 'search_response', 'reading_session', 'reading_cursor', 'reading_page', 'reading_observation', 'reading_notes_review'}:
-            raise ValueError('These artifacts are navigation state, not source materials. Use read_sources with original file ranges first.')
+        kind = value.get('kind')
+        if kind in NAVIGATION_ARTIFACT_KINDS:
+            issue = {'path': ['material_ids'], 'code': 'navigation_state_not_material',
+                     'received': uid, 'kind': kind}
+            error = ToolExecutionError(
+                'navigation_artifact_not_material',
+                f'`{uid}` is saved navigation state ({kind}), not an original source or supporting material. '
+                'Use original source/authority passages, call read_sources with original file ranges, '
+                'or omit the invalid selection.',
+                issues=[issue],
+                next_action='Do not use navigation-state artifacts as material_ids or targets; use source/authority '
+                            'passages, call read_sources with original ranges first, or omit material_ids.')
+            error.details['available_choices'] = {
+                **self.material_choices(),
+                'invalid_navigation_ids': [{'artifact_id': uid, 'kind': kind}],
+            }
+            raise error
         return {**value, 'artifact_id': uid}
 
     def _research_root(self, uid, cache):
@@ -944,28 +1009,50 @@ class Operations:
         content supplied to this operation. Unspecified uses stay neutral.
         """
         purposes = {use.artifact_id: use.purpose for use in args.material_uses}
-        materials = []
-        for uid in args.material_ids:
-            item = self.material(uid)
+        materials, invalid = [], []
+        for index, uid in enumerate(args.material_ids):
+            try:
+                item = self.material(uid)
+            except ToolExecutionError as exc:
+                if exc.details.get('code') != 'navigation_artifact_not_material':
+                    raise
+                issue = dict(exc.details['issues'][0])
+                issue['path'] = ['material_ids', index]
+                invalid.append(issue)
+                continue
             item.pop('use_in_this_operation', None)
             purpose = purposes.get(uid) or purposes.get(item.get('artifact_id'))
             if purpose:
                 item['use_in_this_operation'] = purpose
             materials.append(item)
+        if invalid:
+            raise self.navigation_material_error(
+                invalid, {'material_ids': [item['artifact_id'] for item in materials]})
         resolved, resolution = self.resolve_material_set(materials)
         return resolved, self.material_uses(resolved), resolution
 
     def selected_targets(self, args):
         """Resolve review/analysis subjects separately from supporting materials."""
         purposes = {use.artifact_id: use.purpose for use in args.material_uses}
-        targets = []
-        for uid in dict.fromkeys(args.target_ids):
-            item = self.material(uid)
+        targets, invalid = [], []
+        for index, uid in enumerate(dict.fromkeys(args.target_ids)):
+            try:
+                item = self.material(uid)
+            except ToolExecutionError as exc:
+                if exc.details.get('code') != 'navigation_artifact_not_material':
+                    raise
+                issue = dict(exc.details['issues'][0])
+                issue['path'] = ['target_ids', index]
+                invalid.append(issue)
+                continue
             item.pop('use_in_this_operation', None)
             purpose = purposes.get(uid) or purposes.get(item.get('artifact_id'))
             if purpose:
                 item['use_in_this_operation'] = purpose
             targets.append(item)
+        if invalid:
+            raise self.navigation_material_error(
+                invalid, {'target_ids': [item['artifact_id'] for item in targets]})
         return targets, self.material_uses(targets), {
             'requested': list(args.target_ids),
             'supplied': [item['artifact_id'] for item in targets]}
@@ -1212,6 +1299,17 @@ class Operations:
         from backend.util import conversation_context
         if args.domain == 'legal' and not legal_enabled():
             raise ValueError('Legal analysis is disabled')
+        navigation = self._navigation_issues([
+            ('target_ids', args.target_ids), ('material_ids', args.material_ids)])
+        if navigation:
+            invalid = {tuple(item['path']) for item in navigation}
+            valid = {
+                'target_ids': [uid for index, uid in enumerate(args.target_ids)
+                               if ('target_ids', index) not in invalid],
+                'material_ids': [uid for index, uid in enumerate(args.material_ids)
+                                 if ('material_ids', index) not in invalid],
+            }
+            raise self.navigation_material_error(navigation, valid)
         if args.mode == 'saved_draft_review':
             from backend.util import draft_review
             return draft_review.analyze(self, args)
