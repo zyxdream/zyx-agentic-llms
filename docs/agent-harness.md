@@ -565,6 +565,34 @@ unresolved. Read the underlying source before relying on it. When the user
 limits review to supplied materials, keep searches, lookups and reads within
 those materials.
 
+Both `web_search` and `search_legal_sources(provider="web")` accept
+`allowed_domains`: up to 100 bare hostnames, with `[]` meaning unrestricted.
+New model calls include the field; historical saved calls that omit it use `[]`.
+Use ASCII/punycode hostnames; names are case-normalized and deduplicated. A
+hostname also includes its subdomains, with domain boundaries enforced. URL,
+path and wildcard inputs are rejected. Nonempty restrictions are invalid with
+CourtListener or CourtConnect.
+The explicit field reaches the existing provider filter; `site:` text alone does
+not create an application restriction, and searches are never silently widened.
+
+Only matching observed URLs and citations are offered as candidates for that
+call. The original generated synthesis remains unchanged and is not source text
+or evidence that a matching publisher source was found. Excluded observations
+remain in `excluded_sources` in the existing saved search record (the legal
+query record for authority research); the normal observation gives
+`excluded_source_count` and a limitation instead of repeating those URLs.
+An empty restricted result is a search miss, not proof of source absence.
+The saved query records `allowed_domains`; earlier query records are unchanged.
+
+When a material read is blocked, include its failed URL and access error in an
+alternate-copy search. If publisher search produces no usable copy, choose a
+useful different route, such as an archive or a credible direct-download
+candidate based on observed identifiers and URL patterns, within the user's
+source scope. Verify the returned document's identity before relying on it.
+The existing exact-URL legal-search path registers a candidate without a search
+model call; a URL outside an explicit restriction is rejected before network
+access. This change adds no search provider, model stage or mandatory review.
+
 For Delaware civil dockets, `search_legal_sources(provider="courtconnect")`
 takes a case number and offers case-report links. `read_authority` checks the
 report's case number and preserves the caption and each filing with its own

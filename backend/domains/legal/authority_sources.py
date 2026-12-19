@@ -25,6 +25,7 @@ import truststore
 import urllib3
 
 from backend.domains.legal import courtconnect
+from backend.util.web_search import normalize_allowed_domains, url_matches_domains
 
 
 API_BASE = 'https://www.courtlistener.com/api/rest/v4/'
@@ -362,11 +363,15 @@ def _case_result(row):
                if row.get('filepath_json_harvard') else {})}
 
 
-def search_sources(query, provider, *, model, reasoning_effort, check_execution=None, page=1):
+def search_sources(query, provider, *, model, reasoning_effort, check_execution=None, page=1,
+                   allowed_domains=None):
     """Find candidates through direct CourtListener HTTP search or existing LLM-backed web search.
 
     Return discovery metadata and summaries, distinct from source text actually read.
     """
+    domains = normalize_allowed_domains(allowed_domains)
+    if domains and provider != 'web':
+        raise ValueError('allowed_domains applies only to provider=web; use [] for other providers.')
     if provider not in {'courtlistener', 'web', 'courtconnect'}:
         _check(check_execution)
         return {'results': [], 'error': 'Choose courtlistener, web, or courtconnect.'}
@@ -410,15 +415,18 @@ def search_sources(query, provider, *, model, reasoning_effort, check_execution=
     locator = query.strip()
     if locator.startswith(('https://', 'http://')) and not any(char.isspace() for char in locator):
         _check(check_execution)
+        if not url_matches_domains(locator, domains):
+            raise ValueError('The exact URL is outside allowed_domains; choose a matching URL '
+                             'or change the search scope explicitly.')
         try:
             url = _public_url(locator)
         except SourceUnavailable as exc:
             return {'results': [], 'error': str(exc)}
         return {'results': [{'type': 'web', 'provider': 'web', 'title': url, 'url': url}],
-                'error': None, 'retrieved_at': _now()}
+                'error': None, 'retrieved_at': _now(), 'allowed_domains': domains}
     from backend.util.web_search import search
     return search(query, model=model, reasoning_effort=reasoning_effort,
-        check_execution=check_execution,
+        check_execution=check_execution, allowed_domains=domains,
         sys_prompt='Search for primary legal authority and official records: court opinions, orders, '
             'dockets, statutes, regulations, rules and official government/agency publications. '
             'Prefer official sites and primary-text sources. Blogs, law-firm alerts, news summaries, '

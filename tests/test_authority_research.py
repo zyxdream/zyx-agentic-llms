@@ -646,6 +646,49 @@ def test_search_preserves_findings_and_readable_citation_outside_source_preview(
     assert passage['passage_artifact_id']
 
 
+def test_legal_search_records_explicit_scope_and_excluded_sources_without_mutating_history(ops, monkeypatch):
+    initial = research.lookup(ops, lookup_args('Research document ABC-123.'))
+    original = db.session.get(AgentArtifact, initial['research_id']).content_json
+    excluded = web_result('https://mirror.example/abc-123.pdf')
+    matching = web_result('https://archive.publisher.example/abc-123.pdf')
+    seen = []
+
+    def search(query, provider, **kwargs):
+        seen.append((query, provider, kwargs['allowed_domains']))
+        return {'results': [matching], 'error': None, 'generated_summary': 'Unchanged synthesis.',
+                'citations': [{'url': matching['url']}, {'url': excluded['url']}],
+                'excluded_sources': [excluded], 'excluded_source_count': 1,
+                'limitations': ['One source outside allowed_domains was excluded.']}
+
+    monkeypatch.setattr(sources, 'search_sources', search)
+    result = research.search(ops, SimpleNamespace(research_id=initial['research_id'],
+        authority_ids=[], query='document ABC-123', provider='web', allowed_domains=['Publisher.Example']))
+    assert seen == [('document ABC-123', 'web', ['publisher.example'])]
+    assert result['source_count'] == 1 and result['allowed_domains'] == ['publisher.example']
+    assert result['excluded_source_count'] == 1 and 'excluded_sources' not in result
+    assert len(result['citations']) == 1 and result['citations'][0]['url'] == matching['url']
+    assert result['citations'][0]['source_id'] == result['sources'][0]['source_id']
+    db.session.commit()
+    db.session.expire_all()
+    saved = record(result['research_id'])
+    query = saved['queries'][-1]
+    assert query['allowed_domains'] == ['publisher.example']
+    assert query['excluded_sources'] == [excluded] and query['excluded_source_count'] == 1
+    assert query['generated_summary'] == result['generated_summary'] == 'Unchanged synthesis.'
+    assert all(item['url'] != excluded['url'] for item in saved['sources'])
+    assert db.session.get(AgentArtifact, initial['research_id']).content_json == original
+
+
+@pytest.mark.parametrize('provider', ['courtlistener', 'courtconnect'])
+def test_incompatible_domain_scope_does_not_search_or_save(ops, monkeypatch, provider):
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: pytest.fail('No provider call expected'))
+    before = AgentArtifact.query.filter_by(run_id=ops.row.id).count()
+    with pytest.raises(ValueError, match='only to provider=web'):
+        research.search(ops, SimpleNamespace(research_id=None, authority_ids=[],
+            query='document', provider=provider, allowed_domains=['publisher.example']))
+    assert AgentArtifact.query.filter_by(run_id=ops.row.id).count() == before
+
+
 @pytest.mark.parametrize('provider', ['web', 'courtlistener'])
 @pytest.mark.parametrize('error', [None, 'Search provider unavailable.'])
 def test_search_without_summary_metadata_preserves_provider_outcome(ops, monkeypatch, provider, error):

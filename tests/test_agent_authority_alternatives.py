@@ -15,6 +15,68 @@ from tests.test_authority_research import add_web_source, ops, record
 from tests.test_document_preparation import app
 
 
+def test_blocked_copy_restricted_miss_and_direct_original_use_existing_calls(agent, monkeypatch):
+    mirror = 'https://mirror.example/abc-123.pdf'
+    official = 'https://archive.publisher.example/abc-123.pdf'
+    body = 'Example Agency. Document ABC-123. Effective January 2, 2025. Original text.'
+    search_calls, fetches = [], []
+    # Exercise the real adapters and source bookkeeping with network/model boundaries mocked.
+    monkeypatch.setattr(sources, '_public_url', lambda url: url)
+
+    def search(query, **kwargs):
+        search_calls.append((query, kwargs.get('allowed_domains')))
+        assert mirror in query and '403' in query and 'ABC-123' in query
+        return 'Only the previously blocked mirror was located.', {
+            'sources': [{'url': mirror, 'title': 'Mirror copy'}]}
+
+    def fetch(source, **kwargs):
+        fetches.append(source['url'])
+        if source['url'] == mirror:
+            return {'status': 'unavailable', 'url': mirror, 'http_status': 403,
+                    'error_code': 'source_blocked', 'error': 'The source returned HTTP 403.'}
+        assert source['url'] == official
+        return {'status': 'read', 'url': official, 'text': body,
+                'title': 'Example Agency Document ABC-123', 'sha256': 'original-source-hash'}
+
+    monkeypatch.setattr(base, 'web_search_completion', search)
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    operation(agent, monkeypatch, 'search_legal_sources', {
+        'research_id': None, 'authority_ids': [], 'provider': 'web', 'query': mirror})
+    first = last_result(agent)
+    operation(agent, monkeypatch, 'read_authority', arguments(research_id=first['research_id'],
+        source_id=first['sources'][0]['source_id'], query=None))
+    failure = last_result(agent)
+    assert failure['http_status'] == 403 and failure['next_action'] == 'search_for_official_source'
+    assert failure['retryable'] is False
+
+    operation(agent, monkeypatch, 'search_legal_sources', {
+        'research_id': failure['research_id'], 'authority_ids': [], 'provider': 'web',
+        'query': f'Find original publisher Document ABC-123; {mirror} returned HTTP 403.',
+        'allowed_domains': ['publisher.example']})
+    missed = last_result(agent)
+    assert missed['error'] is False and missed['source_count'] == 0 and missed['sources'] == []
+    assert missed['allowed_domains'] == ['publisher.example'] and missed['excluded_source_count'] == 1
+    assert missed['next_action'] == 'refine_query_or_disclose_gap'
+    assert record(missed['research_id'])['queries'][-1]['excluded_sources'][0]['url'] == mirror
+
+    operation(agent, monkeypatch, 'search_legal_sources', {
+        'research_id': missed['research_id'], 'authority_ids': [], 'provider': 'web',
+        'query': official, 'allowed_domains': ['publisher.example']})
+    direct = last_result(agent)
+    operation(agent, monkeypatch, 'read_authority', arguments(research_id=direct['research_id'],
+        source_id=direct['sources'][0]['source_id'], query=None))
+    original = last_result(agent)
+    assert original['read_status'] == 'passage_returned' and original['text'] == body
+    assert len(search_calls) == 1 and search_calls[0][1] == ['publisher.example']
+    assert fetches == [mirror, official]
+    db.session.expire_all()
+    assert record(original['passage_artifact_id'])['text'] == body
+    saved = record(original['research_id'])
+    assert next(s for s in saved['sources'] if s['url'] == mirror)['read_errors'][0]['http_status'] == 403
+    assert saved['queries'][-1]['allowed_domains'] == ['publisher.example']
+    assert not AgentArtifact.query.filter_by(run_id=agent.id, kind='draft_review').count()
+
+
 def arguments(**updates):
     return {'research_id': 'saved-research', 'source_id': 'saved-source',
             'opinion_id': None, 'query': 'Original phrase', 'alternative_queries': [],

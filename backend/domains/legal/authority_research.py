@@ -1416,6 +1416,10 @@ def search(ops, args):
     the agent can choose sources without repeating the search.
     """
     from backend.domains.legal import authority_sources
+    from backend.util.web_search import normalize_allowed_domains
+    domains = normalize_allowed_domains(getattr(args, 'allowed_domains', []))
+    if domains and args.provider != 'web':
+        raise ValueError('allowed_domains applies only to provider=web; use [] for other providers.')
     parent = args.research_id
     if parent is None:
         if args.authority_ids:
@@ -1433,7 +1437,8 @@ def search(ops, args):
     research = ops.model_setting('research')  # Legal/web source synthesis.
     page = getattr(args, 'page', 1) or 1
     result = authority_sources.search_sources(args.query, args.provider, model=research['model'],
-        reasoning_effort=research['effort'], check_execution=lambda: _check(ops), page=page)
+        reasoning_effort=research['effort'], check_execution=lambda: _check(ops), page=page,
+        allowed_domains=domains)
     found = []
     for value in result.get('results') or []:
         authorities = selected
@@ -1470,9 +1475,12 @@ def search(ops, args):
             linked_citations.append({**citation, 'source_id': source['id']})
     findings = {'generated_summary': result.get('generated_summary') or '',
         'summary_is_source_text': False,
+        'allowed_domains': domains,
         'citations': linked_citations,
         'retrieved_at': result.get('retrieved_at'),
         'limitations': copy.deepcopy(result.get('limitations') or [])}
+    if domains:
+        findings['excluded_source_count'] = result.get('excluded_source_count', 0)
     search_meta = {}
     if args.provider == 'courtlistener':
         search_meta = {'page': result.get('page', page),
@@ -1495,7 +1503,8 @@ def search(ops, args):
     record['queries'].append({'provider': args.provider, 'query': args.query,
         'authority_ids': args.authority_ids, 'source_ids': [item['id'] for item in found],
         'error': result.get('error'), **copy.deepcopy(search_meta), **copy.deepcopy(hints),
-        **copy.deepcopy(findings)})
+        **copy.deepcopy(findings),
+        **({'excluded_sources': copy.deepcopy(result.get('excluded_sources') or [])} if domains else {})})
     uid = _persist(ops, record, parent)
     previews = [_source_reference(value) for value in found[:5]]
     return _observation(uid, record, include_authorities=True, include_recovery=True,

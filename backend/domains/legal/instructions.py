@@ -125,9 +125,10 @@ LEGAL_AUTHORITY_RESEARCH_CONTROLLER = (
     'pass passage_artifact_id values to analysis or drafting. Do not treat a single-opinion '
     'miss as case-wide, and do not assume the lead opinion. Attribute user-document claims '
     'without endorsing them. Prefer primary/official sources; secondary commentary is a lead, '
-    'not authority, and its status must be disclosed. If a blocked source still matters, consider '
-    'a distinct official or authorized copy for the same authority. Treat an access denial as a '
-    'result for that source. Report unresolved gaps and the records needed to resolve them. '
+    'not authority, and its status must be disclosed. For an alternative legal source, check the '
+    'returned case caption, court, docket and date as available before applying its contents. '
+    'A matching filename or identifier is a navigation lead, not proof of case identity or legal '
+    'support. Report unresolved gaps and the records needed to resolve them. '
     'Link supplied CourtListener URLs and observed official URLs. Explain coverage and unresolved '
     'findings. Publication adds no authority lookup.'
 )

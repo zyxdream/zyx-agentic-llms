@@ -40,16 +40,81 @@ def no_documents(agent):
     return agent
 
 
-def test_web_search_schema_needs_only_a_nonempty_query():
+def test_web_search_schema_requires_explicit_scope_but_saved_calls_remain_compatible():
     tool = next(item for item in agent_tools.definitions() if item['name'] == 'web_search')
     assert tool['strict'] and tool['parameters']['additionalProperties'] is False
-    assert tool['parameters']['required'] == ['query']
-    assert set(tool['parameters']['properties']) == {'query'}
+    assert tool['parameters']['required'] == ['query', 'allowed_domains']
+    assert set(tool['parameters']['properties']) == {'query', 'allowed_domains'}
+    assert 'default' not in tool['parameters']['properties']['allowed_domains']
+    assert agent_tools.arguments('web_search', {'query': QUERY}).allowed_domains == []
     assert agent_tools.arguments('web_search', {'query': QUERY}).query == QUERY
     for arguments in ({}, {'query': ''}, {'query': '  \n '}, {'query': None}, {'query': 123},
                       {'query': QUERY, 'research_id': 'not-needed'}):
         with pytest.raises(ValueError):
             agent_tools.arguments('web_search', arguments)
+
+
+@pytest.mark.parametrize('name', ['web_search', 'search_legal_sources'])
+def test_search_scopes_normalize_and_keep_historical_arguments_unchanged(name):
+    raw = {'query': QUERY}
+    if name == 'search_legal_sources':
+        raw.update(research_id=None, authority_ids=[], provider='web')
+    original = dict(raw)
+    assert agent_tools.arguments(name, raw).allowed_domains == []
+    assert raw == original
+    parsed = agent_tools.arguments(name, {**raw, 'allowed_domains': [
+        'Court.Example', 'court.example', 'docs.court.example', 'XN--BCHER-KVA.EXAMPLE']})
+    assert parsed.allowed_domains == ['court.example', 'docs.court.example', 'xn--bcher-kva.example']
+    schema = next(item['parameters'] for item in agent_tools.definitions() if item['name'] == name)
+    assert set(schema['required']) == set(schema['properties'])
+    assert schema['properties']['allowed_domains']['maxItems'] == 100
+
+
+@pytest.mark.parametrize('domains', [None, 'court.example', [1], [''], ['https://court.example'],
+    ['court.example/path'], ['*.court.example'], ['court.example:443'], ['court..example'],
+    ['court.example?query'], ['user@court.example'], ['bücher.example'], ['x' * 64 + '.example'],
+    [f'publisher{i}.example' for i in range(101)]])
+@pytest.mark.parametrize('name', ['web_search', 'search_legal_sources'])
+def test_search_scopes_reject_invalid_hostnames(name, domains):
+    raw = {'query': QUERY, 'allowed_domains': domains}
+    if name == 'search_legal_sources':
+        raw.update(research_id=None, authority_ids=[], provider='web')
+    with pytest.raises(ValueError):
+        agent_tools.arguments(name, raw)
+
+
+@pytest.mark.parametrize('provider', ['courtlistener', 'courtconnect'])
+def test_legal_domain_restriction_rejects_incompatible_provider(provider):
+    with pytest.raises(ValueError, match='only to provider=web'):
+        agent_tools.arguments('search_legal_sources', {'query': QUERY, 'research_id': None,
+            'authority_ids': [], 'provider': provider, 'allowed_domains': ['court.example']})
+
+
+def test_restricted_general_search_scope_and_excluded_observations_survive_reload(no_documents, monkeypatch):
+    seen = []
+    excluded = {'url': 'https://mirror.example/copy', 'title': 'Mirror copy'}
+
+    def search(query, **kwargs):
+        seen.append(kwargs['allowed_domains'])
+        return SUMMARY, {'sources': [{'url': URL, 'title': 'Court notice'}, excluded],
+                         'annotations': [{'url': URL}, {'url': excluded['url']}]}
+
+    monkeypatch.setattr(base, 'web_search_completion', search)
+    operation(no_documents, monkeypatch, 'web_search', {
+        'query': QUERY, 'allowed_domains': ['COURT.EXAMPLE']})
+    observation = last_result(no_documents)
+    assert seen == [['court.example']]
+    assert observation['allowed_domains'] == ['court.example']
+    assert [item['url'] for item in observation['results']] == [URL]
+    assert observation['excluded_source_count'] == 1 and 'excluded_sources' not in observation
+    assert observation['generated_summary'] == SUMMARY and observation['summary_is_source_text'] is False
+    assert observation['limitations']
+    db.session.expire_all()
+    saved = json.loads(db.session.get(AgentArtifact, observation['artifact_id']).content_json)
+    assert saved['allowed_domains'] == ['court.example']
+    assert saved['excluded_sources'][0]['url'] == excluded['url']
+    assert saved['excluded_source_count'] == 1 and saved['results'] == observation['results']
+    assert excluded['url'] not in saved['text']
 
 
 def test_standalone_search_saves_without_documents_or_legal_research(no_documents, app, monkeypatch):

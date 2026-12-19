@@ -28,6 +28,7 @@ from backend.domains.legal.instructions import LEGAL_ANALYSIS_GUIDANCE, LEGAL_IS
 from backend.domains.legal import skills as _legal_skills  # noqa: F401  register legal-core
 from backend.util import prepared_retrieval as retrieval, source_context
 from backend.util import gap_plan
+from backend.util.web_search import normalize_allowed_domains
 from flask import current_app, has_app_context
 
 
@@ -108,7 +109,13 @@ class Search(Arguments):
 
 class WebSearch(Arguments):
     query: str = Field(min_length=1, pattern=r'\S', description='Search the public web for the user\'s question. Include the requested date range and identifying details when relevant. No uploaded file or legal-research record is required.')
+    allowed_domains: list[str] = Field(max_length=100, description='Bare ASCII/punycode hostnames restricting this search call and its candidate websites, including subdomains; [] is unrestricted. This is not an authority judgment. An empty result within the restriction does not establish source absence.')
     follow_up_id: str | None = Field(description='Existing material research question to link to this search, or null.')
+
+    @field_validator('allowed_domains')
+    @classmethod
+    def valid_domains(cls, value):
+        return normalize_allowed_domains(value)
 
 
 class SourceRange(Arguments):
@@ -440,8 +447,20 @@ class SearchLegalSources(Arguments):
     research_id: str | None = Field(description='Saved authority_research snapshot to extend, or null to start research from this issue question. Use [] authority_ids when starting. Search previews remain leads.')
     authority_ids: list[str] = Field(description='Stable authority IDs from the research record. Supply one ID when seeking another copy of a specific authority. Use [] for broader research. A web result associates with a single target when its metadata identifies one case or the search targets one ID.')
     query: str = Field(min_length=1, description='Search terms for a legal authority or public legal issue, one Delaware case number for courtconnect, or an exact public URL for web.')
+    allowed_domains: list[str] = Field(max_length=100, description='Bare ASCII/punycode hostnames restricting this call\'s candidate websites, including subdomains, for provider=web only; [] is unrestricted. This is not an authority judgment. An empty result within the restriction does not establish source absence.')
     provider: Literal['courtlistener', 'web', 'courtconnect'] = Field(description='Choose CourtListener for case-law search, web for public sources, or courtconnect for Delaware public docket reports. For courtconnect, query must be one case number. Read the report and check its caption before using any entries. Search results are leads until read and classified.')
     page: int = Field(ge=1, description='1-based CourtListener result page. Use next_page from the previous result when has_more is true. Ignored for web search.')
+
+    @field_validator('allowed_domains')
+    @classmethod
+    def valid_domains(cls, value):
+        return normalize_allowed_domains(value)
+
+    @model_validator(mode='after')
+    def valid_domain_provider(self):
+        if self.allowed_domains and self.provider != 'web':
+            raise ValueError('allowed_domains applies only to provider=web; use [] for other providers.')
+        return self
 
 
 class ReadAuthority(Arguments):
@@ -475,7 +494,7 @@ TOOL_TYPES = {
     'search_chat_history': (SearchChatHistory, 'Search completed earlier turns in this chat, excluding the most recent two already in context. Returns compact turn snippets, turn IDs and file references; use read_sources for exact file text.'),
     'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run. When an audit is active, citation_review returns the current review checklist, allowed statuses and evidence options.'),
     'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Inspect document location_capabilities: extraction completeness does not establish a location index. Same question in multiple places: one request with multiple locations. restrict never broadens, including when unresolved; hint prioritizes suggested locations; none searches selected files. Search hits can suggest locations but do not confirm their identity. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Inspect outcome reasons and pending delivery; bounded results are not exhaustive review. Use read_sources for original context and downstream source materials.'),
-    'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. Use legal-research tools for citation review or support for legal propositions.'),
+    'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. allowed_domains restricts this call\'s candidate websites. An empty result within that restriction does not establish source absence. Use legal-research tools for citation review or support for legal propositions.'),
     'read_sources': (Read, 'Read exact original ranges or saved artifacts. Use for targeted inspection when the file, range, draft, analysis or saved result is already known. Does not create a reading session or claim document coverage. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers and is not a reporter page. Artifact text can be paged by character offsets; no silent truncation. Page evidence and reporter pinpoints belong to read_authority results, not inferred offsets.'),
     'read_documents': (ReadDocuments, 'Read uploaded documents for a purpose. Use when coverage, progress, status, cursors, or whole/selective traversal matters. Creates a version-bound reading session. Both read_sources and read_documents contribute presented original ranges to the same evidence ledger. Start full or selective sessions, continue stable per-document cursors, or inspect status. Full starts return a first source batch; selective starts allow targeted read_sources. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
@@ -500,7 +519,7 @@ TOOL_TYPES = {
     'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Optionally use saved_draft_review for structured evidence-based assessment of the current saved draft. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
     'lookup_courtlistener_citations': (LookupCourtListenerCitations, 'Discover authorities in explicitly selected text and look up case citations in CourtListener only. This tool does not search the web or other legal databases. Choose overview for reference variants and recorded examples, or audit for every occurrence in that scope. Returns saved candidates, original-source context, attributed quotations with independent location/completeness outcomes, conflicts and unresolved references. Quotation wording is verified only against the selected document; compare it with retrieved primary authorities separately. Discovery identifies sources and does not read opinions or verify support. Generated summaries and citation lists are leads. A CourtListener miss leaves the authority unresolved. Decide whether to use search_legal_sources for additional primary sources within scope.'),
-    'search_legal_sources': (SearchLegalSources, 'Find legal source candidates using CourtListener, public web search, or Delaware CourtConnect. Adds leads to the selected research snapshot. Supply the relevant authority IDs for a targeted search or an exact public URL in web mode. CourtListener results are paged; continue with next_page if more results are needed. For a Delaware docket, use courtconnect with its case number and check the caption when reading the report. Read primary text before relying on a result.'),
+    'search_legal_sources': (SearchLegalSources, 'Find legal source candidates using CourtListener, public web search, or Delaware CourtConnect. Adds leads to the selected research snapshot. Supply the relevant authority IDs for a targeted search or an exact public URL in web mode. allowed_domains restricts this call\'s candidate websites. An empty result within that restriction does not establish source absence. CourtListener results are paged; continue with next_page if more results are needed. For a Delaware docket, use courtconnect with its case number and check the caption when reading the report. Read primary text before relying on a result.'),
     'read_authority': (ReadAuthority, 'Read a selected authority passage; pinpoints are separate. Prefer primary/official sources. A blog, law-firm commentary page, news summary or other secondary page is not authority for a legal proposition; treat it as a lead and disclose its status. On source unavailable, inspect retryable, retry_suppressed, next_action, authority_attempts and alternative_source_ids. Do not retry a terminal 404/403/blocked/extraction failure; use a returned alternative or search for a corrected official source. A source_tls_error is terminal for the current attempt sequence. If certificate verification failed, do not retry the unchanged URL or cycle through different paths on the same host to repair it. Use an available alternative source, or disclose the source-access limitation. A different host remains independently selectable. A retrieval failure is not authority invalidity. Returns one passage: passage_artifact_id for material_ids, source_artifact_id for cache, research_id for continuation. read_status distinguishes passage delivery, phrase miss, end, opinion selection and unavailable text. Invalid opinion selection returns choices, not source unavailability. text_origin reports retrieved/saved_text/unavailable, not auxiliary metadata requests. Tries query then alternatives. Results identify the selected opinion\'s role and the case\'s opinion list; a phrase miss covers only the selected opinion, and a dissent or concurrence hit is not a majority holding. opinion_search.complete=false or failed/unsearched opinion IDs mean a miss is not a case-wide absence finding. search_remaining_opinions=true requires a non-null query; use false with query=null and when reading source text or a chunk. With search_remaining_opinions=true, a selected-opinion miss triggers one bounded pass over the other opinions in supplied order; failed, timed-out or unsearched opinions are disclosed and are not treated as no-match. original_query_found reports the unchanged query; matched_query identifies success. match_found=True can mean an alternative matched, not verified wording/support; null when no search occurred, including query=null. match_start/match_end locate original text, end exclusive; null without a match. continuation.next_occurrence gives the next phrase search and continuation.next_chunk the next read. reading_progress counts unique returned characters of this saved text, not understanding or legal review; overlap is informational and rereading remains allowed.'),
     'list_draft_versions': (NoArguments, 'List confirmed Output versions for this document, including explicit manual saves and final agent publications. Intermediate candidates are not rollback versions. Returns metadata and exact version_id values, without changing the working draft.'),
     'restore_draft': (RestoreDraft, 'Only for an explicit user rollback request: copy a confirmed version into a new working candidate. Never edit the old version. Publish the restored working_draft with complete_task when ready; Output remains unchanged until then. Identical content is a no-op.'),
@@ -634,6 +653,8 @@ def arguments(name, value):
         value = {**value, 'page': 1}
     if name in {'search_legal_sources', 'web_search'} and isinstance(value, dict) and 'follow_up_id' not in value:
         value = {**value, 'follow_up_id': None}
+    if name in {'search_legal_sources', 'web_search'} and isinstance(value, dict) and 'allowed_domains' not in value:
+        value = {**value, 'allowed_domains': []}
     if name == 'search_sources' and isinstance(value, dict) and isinstance(value.get('requests'), list):
         value = {**value, 'requests': [({'follow_up_id': None, **req} if isinstance(req, dict) else req)
                                        for req in value['requests']]}
@@ -1005,7 +1026,7 @@ class Operations:
 
         search_policy = self.model_setting('search')  # Search role: synthesis only.
         result = search(args.query, model=search_policy['model'], reasoning_effort=search_policy['effort'],
-                        check_execution=check_execution)
+                        check_execution=check_execution, allowed_domains=args.allowed_domains)
         lines = [f'Web search: {args.query}', 'Generated search synthesis (not full-page source text):',
                  result.get('generated_summary') or 'No search summary was returned.']
         if result.get('retrieved_at'):
@@ -1019,11 +1040,12 @@ class Operations:
         lines.extend(result.get('limitations') or [])
         value = {'kind': 'web_search', 'generated_summary': '', 'retrieved_at': None,
                  'summary_is_source_text': False,
-                 **result, 'text': '\n'.join(lines)}
+                 **result, 'allowed_domains': args.allowed_domains, 'text': '\n'.join(lines)}
         uid = self.save('web_search', value)
         message = result.get('error') or '; '.join(result.get('limitations') or []) or (
             'Web search summary and source links saved.' if result.get('results') else 'No source URLs were returned.')
-        observation = {**value, 'artifact_id': uid, 'error': bool(result.get('error')), 'message': message}
+        observation = {**{key: item for key, item in value.items() if key != 'excluded_sources'},
+                       'artifact_id': uid, 'error': bool(result.get('error')), 'message': message}
         if args.follow_up_id:
             research_follow_up.link_search(self, args.follow_up_id, observation)
         return observation
