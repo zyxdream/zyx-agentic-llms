@@ -214,12 +214,12 @@ class SaveResearchFollowUp(Arguments):
     opinion_id: int | None = Field(description='Exact available opinion ID when a particular opinion is required. Otherwise null.')
     outcome: Literal['answered', 'unresolved', 'not_needed'] | None
     finding: str | None = Field(description='Resolved finding and its effect on the answer, or the specific remaining gap and what it limits.')
-    evidence_artifact_id: str | None = Field(description='Saved original source passage for a finding supported by the read.')
+    evidence_artifact_id: str | None = Field(description='Saved original source passage supporting the finding or gap. For an open question, any successful original-read passage with an exact quote can support answered or insufficient_evidence; it need not match earlier leads or be attached first. For a correction of an answered finding, attach/reopen it or supply replacement_reason with the passage.')
     quote: str | None = Field(description='Supporting excerpt copied from the selected original evidence. Source whitespace may differ, but wording, punctuation and capitalization must match. Copy user clarifications verbatim. Supply the document quotation under review separately in analysis instructions.')
-    replacement_reason: str | None = Field(description='Explain how a replacement answers the question, how a new original passage changes a finding, or why the earlier interpretation of the same saved original passage needs correction.')
-    attempt_step_id: str | None = Field(description='Saved matching failed read or empty search step for an unresolved question.')
+    replacement_reason: str | None = Field(description='Explain how a different passage answers or corrects an already answered finding (including a reopened or identity-bound docket question). Not required to resolve a fresh open question with a newly read supporting passage.')
+    attempt_step_id: str | None = Field(description='Saved matching terminal failed read or completed empty linked search step for an unresolved question. For no_search_results, the linked search must have no results or leads, failed=false and has_more=false.')
     reason: Literal['read_failed', 'unsupported_source', 'scope_changed', 'insufficient_evidence',
-                    'no_search_results', 'outside_scope'] | None
+                    'no_search_results', 'outside_scope'] | None = Field(description='Verifiable unresolved reason. insufficient_evidence uses a supporting original-read passage and quote. no_search_results applies only to a completed linked search with no results, leads or continuation. read_failed requires a terminal read failure. unsupported_source applies to a saved web lead without a reader. outside_scope or scope_changed requires the applicable user restriction/clarification quote.')
     clarification_step_id: str | None = Field(description='Saved user clarification step supporting a narrowed assignment or source scope.')
 
 
@@ -515,20 +515,19 @@ TOOL_TYPES = {
     'save_reading_notes': (SaveReadingNotes, 'Persist task-wide working notes independently of conversation compaction. Entries may cite presented original ranges or saved artifacts without starting a read_documents session; use reading_id only to link an entry to a reading session for session coverage. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
     'save_research_follow_up': (SaveResearchFollowUp,
         'Track a question that could change a specific conclusion or edit. Plan-created questions are already '
-        'registered: reuse their question_id values. open needs question and consequence; attach needs '
-        'question_id and source_artifact_id plus its observed source_id and opinion_id when applicable. '
-        'Resolve answered with question_id, finding, evidence_artifact_id and a quote of the wording from a successful '
-        'original read. Only whitespace formatting may differ; the application retains the original matched text. '
-        'For a replacement, attach it first and supply replacement_reason. For an accepted '
-        'material correction to an answered finding, reuse its question_id. Attach the same successful '
-        'original-read artifact with replacement_reason explaining the interpretation correction, then '
-        'resolve with the corrected finding and an exact supporting quotation. This saves new revisions; '
-        'it does not edit historical records. A newly read original passage may also support a correction. '
-        'No redundant reread or new question is needed. Resolve unresolved '
-        'with finding and a verifiable reason: attempt_step_id for terminal read failure or empty linked '
-        'search; evidence_artifact_id and quote for insufficient evidence; unsupported_source only for a '
-        'saved web lead without a reader. not_needed requires the actual later clarification_step_id and '
-        'its narrowing quote. Other unused fields are null. Working notes do not close these questions.'),
+        'registered: reuse their question_id values. open needs question and consequence; attach nominates a lead '
+        'or reopens an answered finding; resolve saves the outcome. An open question can be resolved answered or '
+        'unresolved with insufficient_evidence using any successful original-read evidence_artifact_id and an exact '
+        'supporting quote; it need not match earlier leads and does not need attach or replacement_reason first. '
+        'Only whitespace formatting may differ; the application retains the original matched text. For an accepted '
+        'correction or reinterpretation of an already answered finding, attach the successful original-read '
+        'artifact with replacement_reason (or supply replacement_reason with the different passage), then resolve '
+        'with the corrected finding and exact quote. This saves new revisions and preserves historical records. '
+        'Do not attach a correction without explaining it. Resolve unresolved with finding and a verifiable reason: '
+        'attempt_step_id for a terminal read failure or a completed linked search with no results, leads or '
+        'has_more; evidence_artifact_id and quote for insufficient_evidence; unsupported_source only for a saved '
+        'web lead without a reader; not_needed requires the actual later clarification_step_id and its narrowing '
+        'quote. Other unused fields are null. Working notes do not close these questions.'),
     'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
     'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Optionally use saved_draft_review for structured evidence-based assessment of the current saved draft. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
     'python_run': (PythonRun, 'Write and execute Python to inspect selected document text or spreadsheet structure and analyze full selected data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),

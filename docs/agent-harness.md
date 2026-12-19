@@ -1368,10 +1368,22 @@ use that original interval, so a quote crossing page boundaries is not assigned
 to its first page alone. This does not relax user-clarification quotations or
 completion excerpts from the selected draft/reply.
 
-When a replacement passage lacks both its required association and explanation,
-one rejection lists both field issues and the existing attach-then-resolve
-actions. Existing error codes and question-specific identity rules remain; a
-rejected save does not attach a source or update the question automatically.
+For an open question, `answered` or `insufficient_evidence` may supply any
+successful original-read passage with an exact supporting quote, whether or not
+it matches the question's earlier leads or choices; the save records that passage
+without requiring `attach` or `replacement_reason`. When correcting or
+reinterpreting an already answered finding, or in an identity-bound docket
+follow-up, an unmatched passage still requires attachment and an explanation.
+A rejected replacement lists both field issues and the existing attach-then-resolve
+actions; it does not attach a source or update the question automatically.
+Existing error codes and question-specific identity rules remain.
+
+For `no_search_results`, only a completed linked search with no results, no leads
+and `has_more=false` qualifies. Otherwise the rejection identifies why (not
+linked, failed, returned results/leads or still has more pages) and returns the
+recorded linked search attempts plus the available alternatives, without blocking
+an honest unresolved outcome supported by original evidence. Exact quote matching
+and source identity validation are unchanged.
 
 Legacy runs include saved findings and limitations in the reply, with a source
 location when available. The versioned concise-handoff behavior below instead

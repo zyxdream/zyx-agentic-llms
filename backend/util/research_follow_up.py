@@ -17,6 +17,7 @@ from backend.util.source_matching import find_source_quote
 
 KIND = 'research_follow_up'
 READ_TOOLS = {'read_sources', 'read_documents', 'read_authority'}
+SEARCH_TOOLS = {'search_sources', 'search_legal_sources', 'web_search'}
 _DIRECTIVE_START = r'(?:^\s*|[.;!?\n]\s*)(?:(?:yes|no),?\s+)?(?:please\s+)?'
 _EXCLUDE = (r'(?:skip|ignore|exclude|omit|leave out|set aside|(?:do not|don[’\']t)\s+'
             r'(?:check|review|consider|cover|include|address|discuss|research|use))')
@@ -434,6 +435,14 @@ def _validate_evidence(ops, item, args):
             raise ValueError('Use an original passage that verifies the same court, docket and document.')
         matches_lead = _same_lead(candidate_lead, evidence)
     if not matches_lead:
+        # A fresh open question has no prior answer to replace: any successful
+        # original read with an exact quote can support its outcome. Preserve
+        # the stricter replacement flow for corrections of answered findings
+        # (`reopened_by`) and identity-bound docket follow-ups (`group_key`).
+        if item.get('group_key') is None and not item.get('reopened_by'):
+            if getattr(args, 'replacement_reason', None) and args.replacement_reason.strip():
+                evidence['replacement_reason'] = args.replacement_reason
+            return evidence
         missing_reason = not getattr(args, 'replacement_reason', None) or not args.replacement_reason.strip()
         missing_attachment = item['group_key'] is None and not any(
             _same_lead(lead, evidence) for lead in item['choices'])
@@ -472,6 +481,25 @@ def _quoted_directive(pattern, original, quote):
                  if quoted.start() <= directive.start('directive') < directive.end('directive') <= quoted.end()), None)
 
 
+def _linked_search_attempts(row, item):
+    """Describe saved linked search attempts without treating them as evidence."""
+    if not item:
+        return []
+    attempts = []
+    for saved in item.get('searches') or []:
+        step = db.session.get(AgentStep, saved.get('step_id'))
+        tool = step.name if step is not None else None
+        failed, has_results = bool(saved.get('failed')), bool(saved.get('has_results'))
+        has_more = bool(saved.get('has_more'))
+        eligible = (step is not None and step.run_id == row.id and step.state == 'ready'
+                    and tool in SEARCH_TOOLS and not failed and not has_results and not has_more
+                    and not item.get('leads') and not item.get('choices'))
+        attempts.append({'attempt_step_id': saved.get('step_id'), 'tool': tool,
+                         'has_results': has_results, 'has_more': has_more, 'failed': failed,
+                         'eligible_for_no_search_results': eligible})
+    return attempts
+
+
 def _failure(ops, item, args):
     step = db.session.get(AgentStep, args.attempt_step_id) if args.attempt_step_id else None
     if (step is None or step.run_id != ops.row.id or step.state != 'ready'
@@ -481,10 +509,29 @@ def _failure(ops, item, args):
     attempted_lead = None
     if args.reason == 'no_search_results':
         linked = next((attempt for attempt in item['searches'] if attempt['step_id'] == step.id), None)
-        if (not linked or step.name not in ('search_sources', 'search_legal_sources', 'web_search')
+        if (not linked or step.name not in SEARCH_TOOLS
                 or linked['failed'] or linked['has_results'] or linked['has_more']
                 or item['leads'] or item['choices']):
-            raise ValueError('The linked search did not establish an empty result for this question.')
+            if not linked:
+                detail = 'The selected step is not linked as a search for this question.'
+            elif step.name not in SEARCH_TOOLS:
+                detail = f'{step.name} is not a search step; use its recorded result with a supporting passage or another reason.'
+            elif linked['failed']:
+                detail = 'The linked search failed; use read_failed or another verifiable gap reason instead.'
+            elif linked['has_more']:
+                detail = 'The linked search has more results to retrieve; continue it before recording an empty result.'
+            elif linked['has_results']:
+                detail = 'The linked search returned results or leads; record a supported finding or use insufficient_evidence instead.'
+            else:
+                detail = 'This question already has leads or choices; use a supporting passage or another verifiable reason instead of no_search_results.'
+            raise ToolExecutionError(
+                'research_no_search_results_invalid',
+                detail + ' Only a completed linked search with no results, no leads and has_more=false supports no_search_results.',
+                issues=[{'path': ['attempt_step_id'], 'code': 'no_search_results_not_established',
+                         'received': getattr(args, 'attempt_step_id', None)}],
+                next_action='Continue a search with has_more, use an original supporting passage with answered/insufficient_evidence, '
+                            'or choose read_failed/unsupported_source/outside_scope where applicable; otherwise disclose the gap '
+                            'without claiming an empty search.')
     else:
         if step.name != 'read_authority' or result.get('read_status') != 'source_unavailable':
             raise ValueError('An invalid opinion choice, phrase miss or validation error is not an unavailable source.')
@@ -685,4 +732,5 @@ def recovery_choices(row, question_id):
         if _returned_original(step, artifact.id, field):
             passages.append({'evidence_artifact_id': artifact.id, 'kind': artifact.kind})
     return {'question': question, 'original_reads': passages,
-            'clarifications': clarification_choices(row)}
+            'clarifications': clarification_choices(row),
+            'linked_searches': _linked_search_attempts(row, question)}

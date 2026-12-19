@@ -299,7 +299,7 @@ def test_exact_quote_in_later_range_precedes_whitespace_match(agent, monkeypatch
     assert result['question']['evidence']['quote_start'] == last_start
 
 
-def test_replacement_reports_missing_attachment_and_reason_together(agent, monkeypatch):
+def test_open_question_accepts_new_original_evidence_without_replacement_flow(agent, monkeypatch):
     from backend.util import research_follow_up
 
     first = read_document(agent, monkeypatch, 'initial.txt', 'The test was scheduled.')
@@ -308,15 +308,70 @@ def test_replacement_reports_missing_attachment_and_reason_together(agent, monke
         consequence='Decide whether readiness is established.', source_artifact_id=first)
     before = research_follow_up.validate_question(agent, question_id)
     result = answer(agent, monkeypatch, question_id, replacement, 'The test was completed.', 'The test completed.')
-    assert result['code'] == 'research_replacement_reason_required'
-    assert {(tuple(issue['path']), issue['code']) for issue in result['issues']} == {
-        (('replacement_reason',), 'required_for_replacement'),
-        (('evidence_artifact_id',), 'replacement_not_attached')}
-    assert 'action=attach' in result['next_action'] and 'replacement_reason' in result['next_action']
-    assert replacement in [item['evidence_artifact_id'] for item in result['available_choices']['original_reads']]
-    assert research_follow_up.validate_question(agent, question_id) == before
+    assert not result.get('error'), result
+    assert result['question']['status'] == 'answered'
+    assert result['question']['revision'] == before['revision'] + 1
+    assert result['question']['evidence']['artifact_id'] == replacement
+    assert result['question']['evidence']['quote'] == 'The test was completed.'
+    assert len(AgentArtifact.query.filter_by(run_id=agent.id, kind=research_follow_up.KIND).all()) == 2
+
+
+def test_open_question_accepts_new_original_evidence_for_insufficient_evidence(agent, monkeypatch):
+    from backend.util import research_follow_up
+
+    first = read_document(agent, monkeypatch, 'initial.txt', 'The test was scheduled.')
+    support = read_document(agent, monkeypatch, 'completed.txt', 'The test was completed.')
+    question_id = save_question(agent, monkeypatch, question='What is the test status?',
+        consequence='Decide whether readiness is established.', source_artifact_id=first)
+    result = operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved',
+        'reason': 'insufficient_evidence', 'finding': 'The available record does not establish readiness.',
+        'evidence_artifact_id': support, 'quote': 'The test was completed.'})
+    assert result == {'continued': True}
+    saved = last_result(agent)
+    assert not saved.get('error'), saved
+    assert saved['question']['status'] == 'unresolved'
+    assert saved['question']['reason'] == 'insufficient_evidence'
+    assert saved['question']['evidence']['artifact_id'] == support
+    assert saved['question']['evidence']['quote'] == 'The test was completed.'
+    assert research_follow_up.validate_question(agent, question_id)['status'] == 'unresolved'
+
+
+def test_answered_correction_still_requires_attachment_and_explanation(agent, monkeypatch):
+    from backend.util import research_follow_up
+
+    first = read_document(agent, monkeypatch, 'initial.txt', 'The test was scheduled.')
+    question_id = save_question(agent, monkeypatch, question='What is the test status?',
+        consequence='Decide whether readiness is established.', source_artifact_id=first)
+    assert not answer(agent, monkeypatch, question_id, first, 'The test was scheduled.',
+                      'The test was scheduled.').get('error')
+    replacement = read_document(agent, monkeypatch, 'completed.txt', 'The test was completed.')
+    other = read_document(agent, monkeypatch, 'other.txt', 'Other text.')
+    before = research_follow_up.validate_question(agent, question_id)
     operation(agent, monkeypatch, 'save_research_follow_up', {
         'action': 'attach', 'question_id': question_id, 'source_artifact_id': replacement})
+    rejected = last_result(agent)
+    assert rejected['error'] and 'explain how it changes or corrects' in rejected['message']
+    assert research_follow_up.validate_question(agent, question_id) == before
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'attach', 'question_id': question_id, 'source_artifact_id': replacement,
+        'replacement_reason': 'The completed record supersedes the schedule.'})
+    reopened = last_result(agent)
+    assert not reopened.get('error'), reopened
+    assert reopened['question']['status'] == 'open'
+    assert reopened['question']['reopened_by']['source_artifact_id'] == replacement
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'answered',
+        'finding': 'The test completed with the new record.', 'evidence_artifact_id': other,
+        'quote': 'Other text.'})
+    unassociated = last_result(agent)
+    assert unassociated['code'] == 'research_replacement_reason_required'
+    assert {(tuple(issue['path']), issue['code']) for issue in unassociated['issues']} == {
+        (('replacement_reason',), 'required_for_replacement'),
+        (('evidence_artifact_id',), 'replacement_not_attached')}
+    assert 'action=attach' in unassociated['next_action'] and 'replacement_reason' in unassociated['next_action']
+    assert other in [item['evidence_artifact_id'] for item in unassociated['available_choices']['original_reads']]
+    assert research_follow_up.validate_question(agent, question_id)['status'] == 'open'
     operation(agent, monkeypatch, 'save_research_follow_up', {
         'action': 'resolve', 'question_id': question_id, 'outcome': 'answered',
         'finding': 'The test completed.', 'evidence_artifact_id': replacement,
@@ -436,7 +491,11 @@ def test_no_results_disposition_requires_linked_successful_web_search(agent, mon
     assert operation(agent, monkeypatch, 'save_research_follow_up', {
         **resolution, 'attempt_step_id': last_result(agent)['research_observation_id'],
     }) == {'continued': True}
-    assert last_result(agent)['error']
+    error = last_result(agent)
+    assert error['error'] and error['code'] == 'research_no_search_results_invalid'
+    assert error['issues'][0]['path'] == ['attempt_step_id']
+    assert 'not linked' in error['message']
+    assert error['available_choices']['linked_searches'] == []
 
     assert operation(agent, monkeypatch, 'web_search', {**search, 'follow_up_id': question_id}) == {'continued': True}
     observation = last_result(agent)
@@ -445,8 +504,43 @@ def test_no_results_disposition_requires_linked_successful_web_search(agent, mon
         **resolution, 'attempt_step_id': observation['research_observation_id'],
     }) == {'continued': True}
     assert not last_result(agent).get('error')
+
     assert publish(agent, monkeypatch) == {'completed': True}
     assert resolution['finding'] in state(agent)['chat_history'][0][1]
+
+
+def test_no_results_rejects_linked_search_with_results_and_accepts_supported_gap(agent, monkeypatch):
+    monkeypatch.setattr(base, 'web_search_completion', lambda *args, **kwargs: (
+        'The search found a possible incident report.',
+        {'sources': [{'url': 'https://example.test/incident-report'}]}))
+    question_id = save_question(agent, monkeypatch, question='Did the incident report confirm recovery?',
+                                consequence='Determine whether recovery was confirmed.')
+    assert operation(agent, monkeypatch, 'web_search', {
+        'query': 'Find the original incident report.', 'follow_up_id': question_id}) == {'continued': True}
+    search = last_result(agent)
+    assert search['error'] is False and search['results']
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved',
+        'reason': 'no_search_results', 'finding': 'The search did not locate the incident report.',
+        'attempt_step_id': search['research_observation_id']})
+    error = last_result(agent)
+    assert error['error'] and error['code'] == 'research_no_search_results_invalid'
+    assert error['issues'][0]['code'] == 'no_search_results_not_established'
+    assert 'returned results or leads' in error['message']
+    linked = error['available_choices']['linked_searches']
+    assert linked == [{'attempt_step_id': search['research_observation_id'], 'tool': 'web_search',
+                       'has_results': True, 'has_more': False, 'failed': False,
+                       'eligible_for_no_search_results': False}]
+    evidence = read_document(agent, monkeypatch, 'report-notes.txt', 'The report says recovery is unconfirmed.')
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'unresolved',
+        'reason': 'insufficient_evidence', 'finding': 'The original report does not confirm recovery.',
+        'evidence_artifact_id': evidence, 'quote': 'The report says recovery is unconfirmed.'}) == {'continued': True}
+    saved = last_result(agent)
+    assert not saved.get('error'), saved
+    assert saved['question']['status'] == 'unresolved'
+    assert saved['question']['reason'] == 'insufficient_evidence'
+    assert saved['question']['evidence']['artifact_id'] == evidence
 
 
 def test_linked_upload_search_cannot_report_no_results_until_continuation_finishes(agent, monkeypatch):
@@ -475,7 +569,11 @@ def test_linked_upload_search_cannot_report_no_results_until_continuation_finish
     assert operation(agent, monkeypatch, 'save_research_follow_up', {
         **resolution, 'attempt_step_id': page['research_observation_id'],
     }) == {'continued': True}
-    assert last_result(agent)['error']
+    error = last_result(agent)
+    assert error['error'] and error['code'] == 'research_no_search_results_invalid'
+    assert 'more results' in error['message']
+    assert error['available_choices']['linked_searches'][0]['has_more'] is True
+    assert error['available_choices']['linked_searches'][0]['eligible_for_no_search_results'] is False
 
     for _ in range(16):
         if not page['has_more']:

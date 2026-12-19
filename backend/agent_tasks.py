@@ -626,7 +626,10 @@ def initialize(row):
             'recommendation. Open a question before a targeted search or when a saved search, read, or analysis '
             'reveals a material lead. Link later targeted searches with follow_up_id. Check the exact original '
             'passage and save what the result changes, or record the observed reason and effect of a genuine '
-            'gap. Handle open questions from saved research before complete_task. Apply the outcomes to the deliverable. '
+            'gap. An open question can use any successful original-read passage with an exact quote directly; '
+            'changing or correcting an already answered finding uses attach with replacement_reason. Use '
+            'no_search_results only for a completed linked search with no results, leads or more pages. '
+            'Handle open questions from saved research before complete_task. Apply the outcomes to the deliverable. '
             'Workspace renders saved findings and limitations with their source locations in the final reply.\n'
         )
     from backend.util import completion_presentation
