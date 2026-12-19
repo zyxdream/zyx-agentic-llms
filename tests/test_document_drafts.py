@@ -212,3 +212,72 @@ def test_cancelled_document_writer_cannot_save_a_candidate(agent, monkeypatch):
     assert agent.status == 'cancelled'
     assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == 0
     assert state(agent)['draft']['title'] == 'Original'
+
+
+@pytest.mark.parametrize('mode', ['create', 'patch', 'rewrite'])
+@pytest.mark.parametrize('domain', ['general', 'legal'])
+def test_finding_preservation_guidance_reaches_existing_writer_calls(monkeypatch, mode, domain):
+    source = 'Approval requires either a completed validation report or a signed exception; neither is supplied.'
+    finding = 'Obtain either a completed validation report or a signed exception before proceeding; approval is unverified.'
+    old = '# Assessment\n\nCheck applicable requirements.\n\nUnrelated wording stays unchanged.'
+    expected = old.replace('Check applicable requirements.', finding)
+    captured = []
+    materials = [{'artifact_id': 'supplied-original', 'kind': 'source', 'text': source},
+                 {'artifact_id': 'saved-analysis', 'kind': 'analysis', 'text': finding}]
+    def provider(prompt, schema, **options):
+        captured.append((json.loads(prompt), schema, options))
+        if mode == 'create':
+            return schema(title='Assessment', markdown=expected, update_court_format=False)
+        return schema(mode=mode, title=None, markdown=expected if mode == 'rewrite' else None,
+                      replacements=[{'old_text': 'Check applicable requirements.', 'new_text': finding}] if mode == 'patch' else [],
+                      update_court_format=False)
+    monkeypatch.setattr(base, 'chat_completion_parse', provider)
+    result = documents.write_document(assignment='Prepare an actionable assessment within the authorized scope.',
+        instructions='Apply the supported finding in the assessment.', conversation={}, materials=materials,
+        target=None if mode == 'create' else {'title': 'Assessment', 'markdown': old}, answers=[],
+        model='writer-test', reasoning_effort='medium', domain=domain)
+    assert result.markdown == expected and result.markdown.count(finding) == 1
+    assert result.context_conflicts == []
+    payload, schema, options = captured[0]
+    assert payload['materials'] == materials
+    assert 'alternatives for satisfying a requirement' in options['sys_prompt']
+    assert 'Do not apply findings mechanically' in options['sys_prompt']
+    assert 'left unapplied because the editing scope prevents applying them' in options['sys_prompt']
+    assert 'findings irrelevant to the current assignment' in options['sys_prompt']
+    assert ('Place procedural-proof and other counsel-action details' in options['sys_prompt']) == (domain == 'legal')
+    description = schema.model_json_schema()['properties']['context_conflicts']['description']
+    assert 'left unapplied because of editing scope' in description
+    assert set(documents.ContextConflict.model_fields) == {'reference', 'explanation'}
+    assert 'already supplied analysis or source artifact ID' in documents.ContextConflict.model_fields['reference'].description
+    from backend.ai.agent_tools import GENERAL_ANALYSIS_GUIDANCE
+    assert 'Use context_conflicts for consequential disagreements' not in GENERAL_ANALYSIS_GUIDANCE
+
+
+@pytest.mark.parametrize('scenario', ['formatting_only', 'unsupported_saved_finding'])
+def test_writer_scope_and_original_evidence_remain_authoritative(monkeypatch, scenario):
+    source = 'Deployment requires a completed validation report; none has been supplied.'
+    unsupported = 'No validation report is needed.'
+    old = '# assessment\n\nCheck the record.\n\nUnrelated wording stays unchanged.'
+    supported = 'A completed validation report remains necessary; deployment is not cleared.'
+    assignment = 'Correct only the heading capitalization.' if scenario == 'formatting_only' else 'Assess deployment readiness.'
+    expected = old.replace('# assessment', '# Assessment') if scenario == 'formatting_only' else old.replace('Check the record.', supported)
+    feedback = [] if scenario == 'formatting_only' else [{
+        'reference': 'saved-analysis', 'explanation': 'The supplied original requires a validation report; '
+        'the generated finding waives it without support. Preserve the source-supported limitation.'}]
+    def provider(prompt, schema, **options):
+        payload = json.loads(prompt)
+        assert payload['assignment'] == assignment
+        assert source in json.dumps(payload['materials']) and unsupported in json.dumps(payload['materials'])
+        assert 'Do not apply findings mechanically when original evidence or the current assignment does not support them' in options['sys_prompt']
+        return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+                      replacements=[{'old_text': '# assessment' if scenario == 'formatting_only' else 'Check the record.',
+                                     'new_text': '# Assessment' if scenario == 'formatting_only' else supported}],
+                      context_conflicts=feedback)
+    monkeypatch.setattr(base, 'chat_completion_parse', provider)
+    result = documents.write_document(assignment=assignment, instructions='Follow the requested scope and original evidence.',
+        conversation={}, materials=[{'artifact_id': 'original', 'kind': 'source', 'text': source},
+                                   {'artifact_id': 'saved-analysis', 'kind': 'analysis', 'text': unsupported}],
+        target={'title': 'Assessment', 'markdown': old}, answers=[], model='writer-test', reasoning_effort='medium', domain='general')
+    assert result.markdown == expected and unsupported not in result.markdown
+    assert [v.model_dump() for v in result.context_conflicts] == feedback
+    assert all(v['explanation'] not in result.markdown for v in feedback)

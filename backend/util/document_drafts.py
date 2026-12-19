@@ -12,10 +12,10 @@ from backend.domains.legal.instructions import COURT_ATTRIBUTION_GUIDANCE, LEGAL
 
 
 class ContextConflict(BaseModel):
-    """Writer feedback for the controller; never part of the authored document."""
+    """Disagreement or scope-limited omission feedback, outside the authored document."""
     model_config = ConfigDict(extra='forbid', strict=True)
-    reference: str = Field(min_length=1, description='Question ID or plan artifact ID from the supplied saved issue context.')
-    explanation: str = Field(min_length=1, description='Consequential disagreement, supporting source location or missing evidence, and its effect on this work. Different wording alone is not a conflict.')
+    reference: str = Field(min_length=1, description='Prefer an existing question ID or plan artifact ID; otherwise use an already supplied analysis or source artifact ID. Do not create a research question merely to report an omission.')
+    explanation: str = Field(min_length=1, description='Consequential disagreement or relevant source-supported finding left unapplied because editing scope prevents applying it. Identify its support and what remains missing from the deliverable. Different wording or an irrelevant finding alone is not a conflict.')
 
 
 class MarkdownDraftResult(BaseModel):
@@ -23,7 +23,7 @@ class MarkdownDraftResult(BaseModel):
     title: str
     markdown: str = Field(min_length=1)
     update_court_format: bool = Field(description='True only when the user requests a change to court or page layout for the existing document.')
-    context_conflicts: list[ContextConflict] = Field(default_factory=list, description='Consequential disagreements with saved issue context for the controller; [] when none. Keep process explanations outside the document.')
+    context_conflicts: list[ContextConflict] = Field(default_factory=list, description='Consequential disagreements or relevant source-supported findings left unapplied because of editing scope, for the controller; [] when none. Keep feedback outside the document.')
 
 
 class TextReplacement(BaseModel):
@@ -40,7 +40,7 @@ class MarkdownRevisionResult(BaseModel):
     markdown: str | None = Field(description='Null for patches. A rewrite supplies the complete resulting Markdown.')
     replacements: list[TextReplacement] = Field(description='Exact text replacements for patch mode; [] for rewrite mode or an unchanged body.')
     update_court_format: bool = Field(description='True only for an explicit request to change court or page layout.')
-    context_conflicts: list[ContextConflict] = Field(default_factory=list, description='Consequential disagreements with saved issue context, including when the body is unchanged; [] when none.')
+    context_conflicts: list[ContextConflict] = Field(default_factory=list, description='Consequential disagreements or relevant source-supported findings left unapplied because of editing scope, including when the body is unchanged; [] when none. Keep feedback outside the document.')
 
     @model_validator(mode='after')
     def consistent_mode(self):
@@ -172,11 +172,18 @@ BASE_DRAFT_INSTRUCTIONS = (
     'For generated file deliverables, refer only to their supplied display filenames. '
     'The application supplies download controls separately; never invent sandbox:/, local filesystem, '
     'or download links in the document. '
-    'Apply supported findings relevant to this operation and make their effect visible in the conclusion, '
-    'recommendation or requested revision. Preserve material qualifications and editing restrictions. When '
+    'Apply source-supported findings material to the requested work within the authorized editing scope. '
+    'Preserve relevant conditions, alternatives for satisfying a requirement, missing evidence and their practical '
+    'consequence. A citation or generic instruction to verify compliance is insufficient when the assignment '
+    'requires an actionable assessment. Place necessary detail once in the appropriate requested section and '
+    'preserve unrelated wording. Do not apply findings mechanically when original evidence or the current '
+    'assignment does not support them. When '
     'original support is missing or conflicts with a recorded finding, state the appropriate limitation instead '
-    'of treating the recorded status as proof. Report consequential disagreements in context_conflicts; keep '
-    'operational explanations outside the authored document. '
+    'of treating the recorded status as proof. Use context_conflicts for consequential disagreements and for '
+    'relevant, source-supported findings left unapplied because the editing scope prevents applying them. '
+    'Identify the finding, its support and what remains missing from the deliverable. Complete the permitted '
+    'edits without silently expanding scope. Do not report ordinary wording differences or findings irrelevant '
+    'to the current assignment. Keep this feedback outside the authored document. '
     + ISSUE_CONTEXT_GUIDANCE + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE + TABULAR_STATE_GUIDANCE
 )
 
@@ -203,6 +210,10 @@ LEGAL_DRAFT_INSTRUCTIONS = (
     'Set update_court_format only for an explicit user request to change an existing court or page layout. '
     'Explain how an unmet or unproved consequential legal condition limits the proposed advice or requested '
     'relief, within the requested revision and the conventions of the document. '
+    'Place procedural-proof and other counsel-action details in a requested counsel-facing assessment or '
+    'checklist when appropriate. Preserve filing conventions and editing restrictions. Do not create an '
+    'unrequested checklist or appendix; report a consequential scope conflict through context_conflicts '
+    'when necessary detail cannot be placed within the permitted work. '
     + LEGAL_SOURCE_GUIDANCE + COURT_ATTRIBUTION_GUIDANCE
 )
 

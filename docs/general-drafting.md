@@ -33,11 +33,33 @@ An unchanged write returns these references without saving another candidate.
 This generated context is fallible working material. The assignment and actual
 user clarifications determine the task; original passages support conclusions.
 Analysis may identify an additional consequential question or disagree with an
-earlier interpretation. Writing returns consequential disagreements separately in
+earlier interpretation. Writing returns consequential disagreements and relevant,
+source-supported findings left unapplied because of editing scope separately in
 `context_conflicts` (`reference`, `explanation`), including unchanged writes. They
 are saved as operation metadata and returned to the controller, not inserted as
 process commentary into the document. Older writer results without this field
-mean an empty list. Different wording alone does not require a conflict entry.
+mean an empty list. Prefer an existing question or plan reference; when none
+exists, reference an already supplied analysis or source artifact. No research
+question is created merely to report an omission. Different wording or a finding
+irrelevant to the current assignment does not require a conflict entry.
+
+For supported findings material to the requested work, the controller specifies
+the concrete change and its appropriate location, preserving conditions,
+acceptable alternatives and practical consequences. A citation or generic
+instruction to check compliance does not replace an actionable finding. The
+writer places necessary detail once within the permitted scope and preserves
+unrelated wording. For legal work, procedural-proof and other counsel-action
+details belong in a requested assessment or checklist when appropriate, while
+filing conventions remain intact. Neither the writer nor the controller creates
+an unrequested checklist or appendix to bypass editing restrictions.
+
+Existing inspection of changed passages checks that the intended material
+findings and necessary actions survived. If the finding remains correct but the
+draft omits it, correct the deliverable without reopening or rewriting the
+finding. Use a focused correction and do not repeat an equivalent unsuccessful
+edit without reassessing its cause. Normal exact-target recovery after a failed
+text replacement remains available, as do later supported corrections. There is
+no numerical repair limit, automatic retry or required new inspection call.
 
 Conflict feedback does not automatically change a question, retry a call or block
 publication. The controller assesses it against the original evidence already
