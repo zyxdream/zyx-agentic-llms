@@ -95,6 +95,89 @@ def read_args(research_id, source_id, *, opinion_id=None, query=None, start=0):
     return SimpleNamespace(research_id=research_id, source_id=source_id, opinion_id=opinion_id, query=query, start=start)
 
 
+def test_recap_lookup_read_cache_and_history_use_existing_artifacts(ops, monkeypatch):
+    from backend.domains.legal import federal_dockets
+    from tests.test_federal_dockets import case, entry, document, target
+    docket = federal_dockets._case(case())
+    source = federal_dockets.normalize_document(docket, entry(), document())
+    raw = {'results': [source], 'outcome': 'entry_found', 'selected_docket': docket,
+           'docket_target': target(), 'entries': [entry()],
+           'archive_responses': [{'path': 'docket-entries/', 'payload': {'results': [entry()]}}]}
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: raw)
+    args = SimpleNamespace(research_id=None, authority_ids=[], query='Retrieve the order.',
+                           provider='recap', docket_target=target())
+    found = research.search(ops, args)
+    ref = found['sources'][0]
+    original = copy.deepcopy(record(found['research_id']))
+    assert ref['docket_document']['document_id'] == 91
+    assert 'archive_responses' not in found
+    assert original['queries'][0]['archive_responses'] == raw['archive_responses']
+    assert 'text' not in original['sources'][0] and not original['sources'][0]['passage_artifact_ids']
+    fetches = []
+    def fetch(selected, **kwargs):
+        fetches.append(selected['id'])
+        return {'status': 'read', 'text': 'Original order text.', 'url': selected['url'],
+                'content_type': 'application/pdf', 'opinion_id': None,
+                'blocks': [{'start': 0, 'end': 20, 'page': 2, 'location': 'PDF page 2'}]}
+    monkeypatch.setattr(sources, 'fetch_source', fetch)
+    first = research.read(ops, read_args(ref['research_id'], ref['source_id']))
+    again = research.read(ops, read_args(first['research_id'], ref['source_id']))
+    assert first['text'] == again['text'] == 'Original order text.'
+    assert again['text_origin'] == 'saved_text' and len(fetches) == 1
+    assert record(first['passage_artifact_id'])['docket_document'] == ref['docket_document']
+    pointer = {'artifact_id': first['source_artifact_id'], 'opinion_id': None}
+    assert research._cached_body(ops, pointer, original['sources'][0], None)['text'] == 'Original order text.'
+    for field, wrong in [('collection', 'scotus'), ('document_id', 92), ('docket_id', 421), ('docket_entry_id', 82)]:
+        changed = copy.deepcopy(original['sources'][0])
+        changed['docket_document'][field] = wrong
+        assert research._cached_body(ops, pointer, changed, None) is None
+    assert record(found['research_id']) == original
+    with pytest.raises(ValueError, match='opinion_id=null'):
+        research.read(ops, read_args(again['research_id'], ref['source_id'], opinion_id=91))
+    assert len(fetches) == 1
+
+
+def test_recap_metadata_only_read_is_saved_and_not_retried_as_original_text(ops, monkeypatch):
+    from backend.domains.legal import federal_dockets
+    from tests.test_federal_dockets import case, entry, document, target
+    value = federal_dockets.normalize_document(federal_dockets._case(case()), entry(), document(is_available=False))
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {
+        'results': [value], 'outcome': 'metadata_only'})
+    found = research.search(ops, SimpleNamespace(research_id=None, authority_ids=[], query='Retrieve the order.',
+                                               provider='recap', docket_target=target()))
+    calls = []
+    def request(*args, **kwargs):
+        calls.append(args)
+        return document(is_available=False, plain_text=''), 'metadata-digest'
+    monkeypatch.setattr(sources, '_api_json', request)
+    monkeypatch.setattr(sources, 'fetch_source', REAL_FETCH_SOURCE)
+    first = research.read(ops, read_args(found['research_id'], found['sources'][0]['id']))
+    again = research.read(ops, read_args(first['research_id'], found['sources'][0]['id']))
+    assert first['read_status'] == again['read_status'] == 'source_unavailable'
+    assert first['error_code'] == 'archive_metadata_only' and again['retry_suppressed']
+    assert not again['retryable'] and len(calls) == 1
+    assert not AgentArtifact.query.filter_by(run_id=ops.row.id, kind=research.SOURCE_KIND).count()
+
+
+def test_recap_source_identity_survives_uid_enrichment_without_id_collision(ops):
+    from backend.domains.legal import federal_dockets
+    from tests.test_federal_dockets import case, entry, document
+    value = federal_dockets.normalize_document(federal_dockets._case(case()), entry(), document())
+    saved = research._new_record('Retrieve the order.')
+    first = copy.deepcopy(research._source(ops, saved, value, []))
+    newer = copy.deepcopy(value)
+    newer['docket_document']['uid'] = 'pacer_91'
+    merged = research._source(ops, saved, newer, [])
+    assert first['id'] == merged['id'] and len(saved['sources']) == 1
+    assert merged['docket_document']['uid'] == 'pacer_91'
+    assert first['docket_document']['uid'] is None
+    assert research._docket_cache_matches({'docket_document': first['docket_document']}, merged)
+    other = copy.deepcopy(value)
+    other['docket_document']['collection'] = 'scotus'
+    assert research._source_identity(other) != research._source_identity(value)
+    assert research._source_identity(value) != research._source_identity({'cluster_id': 91})
+
+
 def test_search_citation_and_link_references_carry_their_own_snapshot(ops, monkeypatch):
     initial = research.lookup(ops, lookup_args('Research a public rule.'))
     url = 'https://official.example/rule'

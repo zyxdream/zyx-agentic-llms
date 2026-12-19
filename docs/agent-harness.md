@@ -600,6 +600,50 @@ description. Read the caption before relying on a report. Docket descriptions
 identify filings and document requests. The underlying filings are required to
 verify their contents.
 
+### Targeted federal archive retrieval
+
+`search_legal_sources(provider="recap")` uses the existing CourtListener account
+to locate archived federal PACER docket entries. Supply `docket_target` with
+`court_id`, `docket_number`, nullable `docket_id`, `entry_number`,
+`attachment_number` and `cursor`. `query` describes the objective; the structured
+target controls lookup and does not search filing contents. Other providers use
+`docket_target=null`; historical calls receive null through argument compatibility.
+`allowed_domains` remains web-only and recap uses `page=1` with its returned
+cursor, not opinion-search page numbers.
+
+The lookup checks the court and case number, returning case choices when the
+match is ambiguous. A specified entry returns its date, description and document
+choices; null `entry_number` lists one page of at most 20 entries, newest first.
+Null `attachment_number` returns choices rather than selecting the first filing.
+Copy `next_docket_target` for continuation; its opaque `cursor` supports provider
+cursors and numbered pages used for date sorting. No later page is fetched automatically.
+Full provider responses and hashes stay in the immutable research query record.
+Bounded observations identify omitted choices and shortened descriptions.
+
+Outcomes distinguish `entry_found`, `selection_required`, `metadata_only`,
+`not_found_in_archive`, `unsupported_source` and `retrieval_failed`. Empty archive
+coverage is not proof that a filing does not exist. HTTP errors retain their
+status and available `Retry-After`; fallback remains a controller decision within
+the user's source scope. This route never purchases or refreshes PACER records.
+
+Use `read_authority` with a returned `source_id` and `opinion_id=null` for the
+selected filing. Docket sources have type `courtlistener_docket_document`,
+separate from opinion clusters. PDF downloads reuse existing limits, cancellation,
+certificate verification and extraction. Provider-extracted text is usable when
+no archived PDF is available, with no inferred PDF pages or extraction-completeness
+claim. Docket metadata cannot become a successful original-document passage.
+Existing passage artifacts, question linkage, material handoff, cache authorization
+and optional saved-draft review continue unchanged.
+
+Source references retain `docket_document`, including the source collection,
+document and entry identity, full `uid`/`docket_entry_uid` when present, docket,
+entry/attachment numbers and available PACER metadata. PACER-only fields are
+optional; numeric IDs are namespaced by collection. Supreme Court and unknown
+collection identifiers remain saved as unsupported metadata and are not offered
+to the PACER reader. Their reader is deferred; the announced December 23, 2026
+search change is not treated as verified active on December 18 and adds no
+date-triggered activation. State-court retrieval remains on separate existing paths.
+
 `lookup_courtlistener_citations` is CourtListener-only by design and says so in
 its name and description. Saved steps created under its former name
 `lookup_authorities` remain executable and readable through a compatibility

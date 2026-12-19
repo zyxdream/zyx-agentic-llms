@@ -50,7 +50,7 @@ EXTRACTION_CHARACTERS = 20_000
 CONTEXT_CHARACTERS = 1_500
 CHUNK_PLAN_VERSION = 5
 CASE_IDENTIFICATION_FIELDS = ('cluster_id', 'case_name', 'citations', 'court', 'date', 'docket_number',
-                              'case_header', 'case_header_source')
+                              'case_header', 'case_header_source', 'docket_document')
 
 
 def _justia_docket_document(url):
@@ -74,9 +74,9 @@ def _justia_docket_document(url):
 def _source_reference(source):
     """Case identity and observed conflicts, separate from cached bodies/passages."""
     fields = ('id', 'provider', 'url', 'viewer_url', 'title', 'snippet', 'snippet_is_source_text', 'opinions',
-              'authority_ids', 'observations', *CASE_IDENTIFICATION_FIELDS)
+              'authority_ids', 'observations', 'is_available', 'reader_supported', *CASE_IDENTIFICATION_FIELDS)
     result = {key: copy.deepcopy(source[key]) for key in fields if key in source}
-    docket_document = _justia_docket_document(source.get('url'))
+    docket_document = source.get('docket_document') or _justia_docket_document(source.get('url'))
     if docket_document is not None:
         result['docket_document'] = docket_document
     if source.get('type') == 'courtlistener':
@@ -97,6 +97,10 @@ def _canonical_source_url(url):
 
 
 def _source_identity(source):
+    if source.get('type') == 'courtlistener_docket_document':
+        reference = source.get('docket_document') or {}
+        collection, identifier = reference.get('collection'), reference.get('document_id')
+        return f'courtlistener-document:{collection}:{identifier}' if collection and identifier else None
     if source.get('cluster_id'):
         return 'courtlistener:' + str(source['cluster_id'])
     identity = str(source.get('identity_key') or '')
@@ -124,6 +128,8 @@ def _failure_details(value):
 
 
 def _attempt_key(source, opinion, error=None):
+    if source.get('type') == 'courtlistener_docket_document':
+        return ('courtlistener_docket_document', _source_identity(source))
     if source.get('cluster_id'):
         selected = error.get('opinion_id') if error is not None else opinion
         return ('courtlistener', str(source['cluster_id']), selected)
@@ -1106,13 +1112,18 @@ def _source(ops, record, incoming, authority_ids):
         if not found.get('cluster_id'):
             found['identity_key'] = key
         # Preserve conflicts in observations instead of overwriting old facts.
-        fields = ('provider', 'url', 'title', *CASE_IDENTIFICATION_FIELDS, 'publication_metadata')
+        fields = ('provider', 'url', 'title', *CASE_IDENTIFICATION_FIELDS, 'publication_metadata',
+                  'is_available', 'reader_supported')
         observation = {key: copy.deepcopy(value[key]) for key in fields if value.get(key) is not None}
         if observation and observation not in found.setdefault('observations', []):
             found['observations'].append(observation)
         for field in fields:
             if field not in {'case_header', 'case_header_source'} and not found.get(field) and value.get(field):
                 found[field] = copy.deepcopy(value[field])
+        if found.get('type') == 'courtlistener_docket_document':
+            for field, item in (value.get('docket_document') or {}).items():
+                if found['docket_document'].get(field) is None and item is not None:
+                    found['docket_document'][field] = copy.deepcopy(item)
         if found.get('title') == found.get('url') and value.get('title') not in (None, '', value.get('url')):
             found['title'] = value['title']
         if not found.get('snippet') and value.get('snippet'):
@@ -1436,9 +1447,11 @@ def search(ops, args):
     _check(ops)
     research = ops.model_setting('research')  # Legal/web source synthesis.
     page = getattr(args, 'page', 1) or 1
+    docket_target = getattr(args, 'docket_target', None)
+    archive_args = {'docket_target': docket_target} if docket_target is not None else {}
     result = authority_sources.search_sources(args.query, args.provider, model=research['model'],
         reasoning_effort=research['effort'], check_execution=lambda: _check(ops), page=page,
-        allowed_domains=domains)
+        allowed_domains=domains, **archive_args)
     found = []
     for value in result.get('results') or []:
         authorities = selected
@@ -1487,8 +1500,31 @@ def search(ops, args):
             'provider_count': result.get('provider_count'),
             'has_more': bool(result.get('has_more')),
             'next_page': result.get('next_page')}
+    elif args.provider == 'recap':
+        search_meta = {key: copy.deepcopy(result[key]) for key in (
+            'outcome', 'message', 'docket_target', 'next_docket_target', 'selected_docket',
+            'has_more', 'http_status', 'retry_after', 'retryable', 'error_code') if key in result}
+        # Full provider responses stay in the saved snapshot, not controller previews.
+        search_meta.update(docket_candidates=copy.deepcopy(result.get('docket_candidates', [])[:5]),
+                           entries=copy.deepcopy(result.get('entries', [])[:20]),
+                           unsupported_sources=copy.deepcopy(result.get('unsupported_sources', [])[:5]))
+        for name, limit in (('docket_candidates', 5), ('entries', 20), ('unsupported_sources', 5)):
+            search_meta[name + '_count'] = len(result.get(name) or [])
+            search_meta[name + '_truncated'] = len(result.get(name) or []) > limit
+        for item in search_meta['entries']:
+            description = item.get('description')
+            if isinstance(description, str) and len(description) > 1000:
+                item.update(description=description[:1000], description_truncated=True)
     hints = {}
-    if args.provider == 'courtlistener' and result.get('has_more'):
+    if args.provider == 'recap':
+        outcome = result.get('outcome')
+        hints = {'next_action': ('select_docket_or_continue' if outcome == 'selection_required' else
+                                'inspect_archive_failure' if outcome == 'retrieval_failed' else
+                                'read_selected_document' if found else
+                                'search_web_or_disclose_gap')}
+        if result.get('has_more'):
+            hints['continuation_available'] = True
+    elif args.provider == 'courtlistener' and result.get('has_more'):
         hints = {'next_action': 'continue_courtlistener_page',
             'next_page': result.get('next_page'),
             'reason': 'More CourtListener results are available; this page is not exhaustive.'}
@@ -1504,6 +1540,8 @@ def search(ops, args):
         'authority_ids': args.authority_ids, 'source_ids': [item['id'] for item in found],
         'error': result.get('error'), **copy.deepcopy(search_meta), **copy.deepcopy(hints),
         **copy.deepcopy(findings),
+        **({'archive_responses': copy.deepcopy(result.get('archive_responses') or [])}
+           if args.provider == 'recap' else {}),
         **({'excluded_sources': copy.deepcopy(result.get('excluded_sources') or [])} if domains else {})})
     uid = _persist(ops, record, parent)
     previews = [_source_reference(value) for value in found[:5]]
@@ -1545,6 +1583,14 @@ def _cache_opinion(source, opinion):
     return None
 
 
+def _docket_cache_matches(value, source):
+    if source.get('type') != 'courtlistener_docket_document':
+        return True
+    saved, expected = value.get('docket_document') or {}, source.get('docket_document') or {}
+    return all(saved.get(key) == expected.get(key) and expected.get(key) is not None
+               for key in ('collection', 'document_id', 'docket_id', 'docket_entry_id'))
+
+
 def _cached_body(ops, cache, source, opinion):
     """Return a usable cached body, or None when the pointer no longer matches."""
     from backend.domains.legal.authority_sources import reject_blocked_source
@@ -1558,7 +1604,7 @@ def _cached_body(ops, cache, source, opinion):
         selected = _cache_opinion(source, opinion)
     if source.get('type') == 'courtlistener' and selected is None:
         return None
-    if source.get('type') == 'web' and opinion is not None:
+    if source.get('type') in {'web', 'courtlistener_docket_document'} and opinion is not None:
         return None
     try:
         value = resolve_artifact(ops, cache['artifact_id'], SOURCE_KIND)
@@ -1568,7 +1614,8 @@ def _cached_body(ops, cache, source, opinion):
             or (value.get('source_id') and value.get('source_id') != source['id'])
             or value.get('opinion_id') != selected
             or (source.get('type') == 'courtlistener'
-                and value.get('cluster_id') != source.get('cluster_id'))):
+                and value.get('cluster_id') != source.get('cluster_id'))
+            or not _docket_cache_matches(value, source)):
         return None
     value = reject_blocked_source(value)
     if value.get('error_code') == 'source_blocked':
@@ -1593,8 +1640,8 @@ def _cache_from_other_snapshot(ops, source, opinion):
     selected = _cache_opinion(source, opinion)
     if source.get('type') == 'courtlistener' and selected is None:
         return None
-    if source.get('type') not in {'courtlistener', 'web'} or (
-            source.get('type') == 'web' and opinion is not None):
+    if source.get('type') not in {'courtlistener', 'web', 'courtlistener_docket_document'} or (
+            source.get('type') in {'web', 'courtlistener_docket_document'} and opinion is not None):
         return None
     records = (AgentArtifact.query.join(service.Workflow, AgentArtifact.run_id == service.Workflow.id)
         .filter(service.Workflow.user_id == ops.row.user_id,
@@ -1627,7 +1674,8 @@ def _cache_from_other_snapshot(ops, source, opinion):
             continue
         if (value.get('role') != 'source_cache' or value.get('source_id') != source['id']
                 or value.get('opinion_id') != selected
-                or (source.get('type') == 'courtlistener' and value.get('cluster_id') != source.get('cluster_id'))):
+                or (source.get('type') == 'courtlistener' and value.get('cluster_id') != source.get('cluster_id'))
+                or not _docket_cache_matches(value, source)):
             continue
         value = reject_blocked_source(value)
         if value.get('status') == 'read' and isinstance(value.get('text'), str) and value['text'].strip():
@@ -1756,6 +1804,8 @@ def read(ops, args):
     source = next((value for value in record['sources'] if value['id'] == args.source_id), None)
     if source is None:
         raise ValueError('Source ID must come from this research record.')
+    if source.get('type') == 'courtlistener_docket_document' and args.opinion_id is not None:
+        raise ValueError('Docket filings use opinion_id=null; select the returned source_id.')
     requested_source = source
     # Continue the richest descendant of the requested snapshot. The requested
     # snapshot still defines membership, so this never mixes in a source from

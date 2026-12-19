@@ -364,7 +364,7 @@ def _case_result(row):
 
 
 def search_sources(query, provider, *, model, reasoning_effort, check_execution=None, page=1,
-                   allowed_domains=None):
+                   allowed_domains=None, docket_target=None):
     """Find candidates through direct CourtListener HTTP search or existing LLM-backed web search.
 
     Return discovery metadata and summaries, distinct from source text actually read.
@@ -372,12 +372,17 @@ def search_sources(query, provider, *, model, reasoning_effort, check_execution=
     domains = normalize_allowed_domains(allowed_domains)
     if domains and provider != 'web':
         raise ValueError('allowed_domains applies only to provider=web; use [] for other providers.')
-    if provider not in {'courtlistener', 'web', 'courtconnect'}:
+    if (provider == 'recap') != (docket_target is not None):
+        raise ValueError('Supply docket_target for provider=recap; use null for other providers.')
+    if provider not in {'courtlistener', 'web', 'courtconnect', 'recap'}:
         _check(check_execution)
-        return {'results': [], 'error': 'Choose courtlistener, web, or courtconnect.'}
+        return {'results': [], 'error': 'Choose courtlistener, web, courtconnect, or recap.'}
     if not isinstance(query, str) or not query.strip():
         _check(check_execution)
         return {'results': [], 'error': 'Supply a research query.'}
+    if provider == 'recap':
+        from backend.domains.legal.federal_dockets import lookup
+        return lookup(docket_target, check_execution=check_execution)
     if provider == 'courtconnect':
         _check(check_execution)
         try:
@@ -822,6 +827,8 @@ def resolve_page_metadata(fetched, source, *, allow_request=False, check_executi
 
 
 def page_location_note(fetched, base_note, *, requested=False):
+    if fetched.get('docket_document') and fetched.get('content_type') == 'text/plain':
+        return base_note + ' CourtListener extracted document text was returned; PDF pagination and extraction completeness were not verified.'
     resolution = fetched.get('pagination_resolution') or {}
     if resolution.get('status') == 'temporary_failure':
         return base_note + ' Publication metadata could not be retrieved; readable content remains available.'
@@ -840,6 +847,11 @@ def fetch_source(source, opinion_id=None, *, check_execution=None):
     """
     _check(check_execution)
     try:
+        if source.get('type') == 'courtlistener_docket_document':
+            if opinion_id is not None:
+                raise ValueError('Docket filings use opinion_id=null; select the returned source_id.')
+            from backend.domains.legal.federal_dockets import fetch_document
+            return fetch_document(source, check_execution=check_execution)
         if source.get('type') == 'courtlistener':
             return _fetch_case(source, opinion_id, check_execution)
         if source.get('type') != 'web':

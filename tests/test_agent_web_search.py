@@ -83,11 +83,33 @@ def test_search_scopes_reject_invalid_hostnames(name, domains):
         agent_tools.arguments(name, raw)
 
 
-@pytest.mark.parametrize('provider', ['courtlistener', 'courtconnect'])
+@pytest.mark.parametrize('provider', ['courtlistener', 'courtconnect', 'recap'])
 def test_legal_domain_restriction_rejects_incompatible_provider(provider):
     with pytest.raises(ValueError, match='only to provider=web'):
         agent_tools.arguments('search_legal_sources', {'query': QUERY, 'research_id': None,
             'authority_ids': [], 'provider': provider, 'allowed_domains': ['court.example']})
+
+
+def test_recap_schema_and_historical_search_compatibility():
+    from tests.test_federal_dockets import target
+    raw = {'query': 'Retrieve the specified order.', 'research_id': None,
+           'authority_ids': [], 'provider': 'courtlistener'}
+    original = dict(raw)
+    assert agent_tools.arguments('search_legal_sources', raw).docket_target is None
+    assert raw == original
+    parsed = agent_tools.arguments('search_legal_sources', {**raw, 'provider': 'recap', 'docket_target': target()})
+    assert parsed.docket_target.court_id == 'dcd'
+    schema = next(d['parameters'] for d in agent_tools.definitions() if d['name'] == 'search_legal_sources')
+    assert set(schema['required']) == set(schema['properties'])
+    nested = schema['$defs']['DocketTarget']
+    assert nested['additionalProperties'] is False
+    assert set(nested['required']) == set(nested['properties'])
+    for changes in ({'provider': 'recap'}, {'docket_target': target()},
+                    {'provider': 'recap', 'docket_target': target(), 'page': 2},
+                    {'provider': 'recap', 'docket_target': target(court_id='../recap-fetch')},
+                    {'provider': 'recap', 'docket_target': target(docket_id=True)}):
+        with pytest.raises(ValueError):
+            agent_tools.arguments('search_legal_sources', {**raw, **changes})
 
 
 def test_restricted_general_search_scope_and_excluded_observations_survive_reload(no_documents, monkeypatch):
