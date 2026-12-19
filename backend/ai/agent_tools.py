@@ -356,8 +356,10 @@ class Complete(Arguments):
         'authority passage. Reading an opinion alone is not an assessment. The application adds a coverage table '
         'to your final response; do not duplicate it.'))
     response: str = Field(min_length=1, description=(
-        'Final user-facing answer. Start with the requested result, not a greeting, plan or '
-        'restatement of the question. For a multi-part answer, organize by the question\'s parts '
+        'Final user-facing answer. Serve the user\'s actual purpose. Lead with the requested result or most '
+        'consequential finding; make the takeaway explicit through synthesis, implications and evidence. '
+        'Match depth to the request and the complexity of the evidence, not a word target. '
+        'Omit greetings, plans and restatements of the question. For a multi-part answer, organize by the question\'s parts '
         'with short Markdown headings, one-idea bullets or a compact table for genuine '
         'side-by-side comparisons; for a simple answer use short plain paragraphs. State facts '
         'with their source locations, and label inferences, assumptions and unverified points as '
@@ -549,7 +551,7 @@ TOOL_TYPES = {
     'create_draft': (CreateRequest, 'Create the first Markdown candidate from instructions/materials; editor unchanged. After a candidate exists, revise working_draft. Supports headings, lists, tables and fenced code.'),
     'revise_draft': (ReviseRequest, 'Revise working_draft continuously; earlier candidates cannot be edit bases. Initial editor/upload can start the first revision. Use general_revision for Workspace targets. Both modes use the shared prepared-text engine for first upload edits; originals stay unchanged. Focused edits use validated replacements; broad changes may rewrite. Invalid replacements save nothing: reread and retry. Unchanged results save no candidate; successful candidates leave the editor unchanged.'),
     'request_user_input': (Question, 'Pause only for ambiguity that would materially change the plan or result. Ask one concise question with concrete options; do not ask for routine permission.'),
-    'complete_task': (Complete, 'Publish the final response, optional candidate and explicitly selected generated files once the requested assignment is complete. Assess the actual result against the user request before completing; inspect the saved working draft when needed. When an audit exists, account for every citation review item through citation_review_results; every assessed finding must include at least one supporting evidence_id or the completion is rejected. Use output_file_ids for working application download cards, not sandbox or filesystem links. Disclose unresolved issues. The response field is the user-facing deliverable: lead with the result, attribute material facts to source locations, and state each limitation once instead of repeating appended coverage diagnostics.'),
+    'complete_task': (Complete, 'Publish the final response, optional candidate and explicitly selected generated files once the requested assignment is complete. Assess the actual result against the user request before completing; inspect the saved working draft when needed. When an audit exists, account for every citation review item through citation_review_results; every assessed finding must include at least one supporting evidence_id or the completion is rejected. Use output_file_ids for working application download cards, not sandbox or filesystem links. Disclose unresolved issues. The response field is the user-facing deliverable: serve the user\'s actual purpose, lead with the result or most consequential finding, make the takeaway explicit, attribute material facts to source locations, and state each limitation once instead of repeating appended coverage diagnostics.'),
 }
 
 
@@ -610,7 +612,7 @@ def definitions(row=None, *, legal=None):
                         'The application adds a coverage table to your final response; do not duplicate it.',
                         'The application exposes the citation audit separately in saved details; do not repeat its table.'))
                 parameters['properties']['response']['description'] += (
-                    ' When publishing a saved Output, use a brief handoff, normally under 200 words, naming the '
+                    ' When publishing a saved Output, give a handoff that is brief but complete enough to orient the reader, naming the '
                     'result, key changes, material unresolved gaps and next action. Keep the full requested work '
                     'in Output. Answer-only requests still receive their complete answer in response.')
             else:

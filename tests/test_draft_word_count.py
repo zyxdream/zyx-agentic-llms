@@ -161,7 +161,7 @@ def test_count_reaches_next_controller_without_another_counting_operation(agent,
     def controller(request):
         outputs=[json.loads(item['output']) for item in request['input'] if item.get('type')=='function_call_output']
         assert outputs[-1]['artifact_id']==uid and outputs[-1]['draft_word_count']==4
-        assert 'Use draft_word_count for draft-length checks' in request['input'][0]['content']
+        assert 'Use draft_word_count for user-requested draft-length checks' in request['input'][0]['content']
         return call('complete_task',{'response':'Draft ready.','candidate_id':'working_draft'})
     monkeypatch.setattr(base,'responses_completion',controller)
     tick(agent);tick(agent)

@@ -157,6 +157,21 @@ TABULAR_STATE_GUIDANCE = (
 )
 
 
+INTENT_AND_INSIGHT_GUIDANCE = (
+    'Serve the reader\'s actual purpose, not only the literal request: use the assignment, clarifications and '
+    'context to identify the decision, question or use the work must support, and ask if that purpose is '
+    'materially unclear. Organize around it within the requested form and scope. Lead with the answer or most '
+    'consequential finding, then the evidence and reasoning that make it credible. Make the "so what" explicit: '
+    'state the implications, tradeoffs, tensions and limits that change how the reader should understand or act. '
+    'Prefer synthesis over enumeration: explain how the findings fit together and what follows. Use descriptive '
+    'headings, topic sentences and selective emphasis so the reader can follow the argument and find what '
+    'matters. Add depth where it earns its place; omit repetition, background and qualifications that do not '
+    'affect the result. Avoid conversational performance and balanced-sounding coverage that leaves the '
+    'conclusion implicit. Insight must follow from the evidence, not confident phrasing. Match depth to the '
+    'request and the complexity of the evidence, not a word target. '
+)
+
+
 BASE_DRAFT_INSTRUCTIONS = (
     'Include its visible title or heading in the Markdown when appropriate; the separate title is document metadata. '
     'Use headings, paragraphs, lists, tables, quotations and fenced code as the document requires. '
@@ -185,6 +200,7 @@ BASE_DRAFT_INSTRUCTIONS = (
     'edits without silently expanding scope. Do not report ordinary wording differences or findings irrelevant '
     'to the current assignment. Keep this feedback outside the authored document. '
     + ISSUE_CONTEXT_GUIDANCE + MATERIAL_USE_GUIDANCE + GENERAL_SOURCE_GUIDANCE + TABULAR_STATE_GUIDANCE
+    + INTENT_AND_INSIGHT_GUIDANCE
 )
 
 CONCISE_WRITING_GUIDANCE = (

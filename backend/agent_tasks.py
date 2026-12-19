@@ -19,7 +19,9 @@ from backend.util import workspace_service as service
 from backend.util import working_draft
 from backend.util import skill_state
 from backend.util.document_preparation import PreparationError
-from backend.util.document_drafts import CONDITION_STRENGTH_GUIDANCE, GENERAL_SOURCE_GUIDANCE
+from backend.util.document_drafts import (
+    CONDITION_STRENGTH_GUIDANCE, GENERAL_SOURCE_GUIDANCE, INTENT_AND_INSIGHT_GUIDANCE,
+)
 from backend.util.gap_plan import GENERAL_GUIDANCE
 from backend.util.task_analytics import task_llm_usage_scope, LLM_USAGE_CHAT
 from backend.ai import agent_tools
@@ -164,7 +166,7 @@ SYSTEM = (
     + GENERAL_SOURCE_GUIDANCE
     + "Before publishing, compare findings with the supplied source context and reread when needed.\n"
     "\n"
-    "Use draft_word_count for draft-length checks: full-draft visible words. Recheck after edits; hidden URLs never justify shortening within range.\n"
+    "Use draft_word_count for user-requested draft-length checks: full-draft visible words. Recheck after edits; hidden URLs never justify shortening within range.\n"
     "\n"
     "Workspace revision tools default to focused text replacements and retain a full-rewrite option for broad transformations. "
     "A failed replacement leaves the working draft unchanged: reread the exact current text and retry with enough context. Do not turn "
@@ -283,8 +285,9 @@ SKILL_PROCEDURE_GUIDANCE = (
 SYSTEM += SKILL_PROCEDURE_GUIDANCE
 
 FINAL_RESPONSE_GUIDANCE = (
-    "\nFinal response. Write the response field as the deliverable, not a progress log. Start "
-    "immediately with the answer; omit greetings, filler, restatement of the request, apologies, "
+    "\nFinal response. " + INTENT_AND_INSIGHT_GUIDANCE +
+    "Write the response field as the deliverable, not a progress log. "
+    "Omit greetings, filler, restatement of the request, apologies, "
     "process narration and generic wrap-up. For multi-part answers, use short Markdown headings "
     "and one-idea bullets with brief bold lead-ins where they aid scanning, and tables only for "
     "genuine side-by-side comparison; otherwise keep short paragraphs. Distinguish what the "
@@ -300,7 +303,7 @@ CONCISE_HANDOFF_GUIDANCE = (
     '\nDeliver the full requested analysis, audit table or revision in Output when the user requested a saved document. '
     'With a selected Output, make response a concise actionable handoff: lead with the supported result, identify '
     'what was saved and the important findings or changes, then state consequential unresolved gaps and the next '
-    'necessary action. Use a few short paragraphs or bullets, normally under 200 words, with no minimum length '
+    'necessary action. Keep the handoff brief but complete enough to orient the reader, without a word target '
     'or automatic truncation. Preserve necessary qualifications and explicit requests for a detailed chat answer. '
     'Preserve the selected Output\'s material conditions and qualifications in the handoff; do not introduce an unsupported '
     'exception or alternative recommendation. '

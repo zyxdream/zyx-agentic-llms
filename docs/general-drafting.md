@@ -20,6 +20,14 @@ evidence when selected. A supplied review reference must match the saved candida
 and source context; no passing review record is required to deliver the work.
 See [saved-draft review](agent-harness.md#saved-draft-review).
 
+Shared response and draft guidance follows the user's actual purpose within the
+requested form and scope, leads with the answer or most consequential finding,
+and synthesizes evidence into explicit takeaways, implications and tradeoffs.
+Descriptive headings, topic sentences and selective emphasis make the reasoning
+easy to follow. Depth follows the request and evidence complexity, with no word
+target or automatic truncation. This applies to general and legal work, including
+creation and revision, independently of the handoff presentation setting.
+
 ## Consequential issues and disagreement
 
 Ordinary analysis and writing receive a compact, read-only projection of the
@@ -395,7 +403,7 @@ the existing adapter renders them into the document body.
 This is Workspace's convention, not a guarantee of identical Microsoft Word or
 court-specific counts. Counts are derived response metadata outside the saved
 body. Document text, serialized read offsets, stored artifacts and historical
-versions are not rewritten. The controller uses the supplied count for ordinary
+versions are not rewritten. The controller uses the supplied count for user-requested
 length checks rather than counting raw Markdown URL fragments. No automatic edit,
 publication condition, extra model call, new tool or migration is introduced.
 

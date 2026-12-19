@@ -100,21 +100,29 @@ def test_legal_analysis_appends_skill_fragment_after_domain_addendum(
 
 
 @pytest.mark.parametrize('domain', ['general', 'legal'])
+@pytest.mark.parametrize('revision', [False, True])
+@pytest.mark.parametrize('presentation_version', [None, 1])
 def test_write_document_appends_drafting_fragment_after_domain_guidance(
-        monkeypatch, domain):
+        monkeypatch, domain, revision, presentation_version):
     captured = {}
 
     def provider(prompt, schema, **options):
         captured['sys_prompt'] = options['sys_prompt']
-        return document_drafts.MarkdownDraftResult(
+        if schema is document_drafts.MarkdownRevisionResult:
+            return schema(mode='patch', title=None, markdown=None,
+                          replacements=[], update_court_format=False)
+        return schema(
             title='Doc', markdown='Body', update_court_format=False)
 
     monkeypatch.setattr(base, 'chat_completion_parse', provider)
     document_drafts.write_document(
-        assignment='A', instructions='I', conversation={}, materials=[], target=None,
+        assignment='A', instructions='I', conversation={}, materials=[],
+        target={'title': 'Doc', 'markdown': 'Body'} if revision else None,
         answers=[], model='model', reasoning_effort='low', domain=domain,
-        skill_fragments='\nDRAFTING-ONLY-MARKER')
+        skill_fragments='\nDRAFTING-ONLY-MARKER', presentation_version=presentation_version)
     prompt = captured['sys_prompt']
+    assert prompt.count(document_drafts.INTENT_AND_INSIGHT_GUIDANCE) == 1
+    assert (document_drafts.CONCISE_WRITING_GUIDANCE in prompt) == (presentation_version == 1)
     assert prompt.index(document_drafts.BASE_DRAFT_INSTRUCTIONS) < \
         prompt.index('DRAFTING-ONLY-MARKER')
     if domain == 'legal':

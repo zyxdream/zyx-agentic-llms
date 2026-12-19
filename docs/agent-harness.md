@@ -1315,9 +1315,15 @@ they exclude hidden/encrypted reasoning, credentials and raw HTTP envelopes.
 Interrupted calls may have unavailable output: the application does not reconstruct
 responses it never saved.
 
-The final response is user-facing prose, not a progress log. The controller is
-instructed to open with the result, organize multi-part answers with short Markdown
-headings, one-idea bullets or compact comparison tables, attribute material facts to
+The final response is user-facing prose, not a progress log. Shared guidance for
+responses and all authored drafts serves the user's actual purpose within the
+requested form and scope. It leads with the answer or most consequential finding,
+synthesizes how findings fit together, and makes implications, tradeoffs and limits
+explicit. Descriptive headings, topic sentences and selective emphasis make the
+argument easy to follow. Insight must follow from evidence; depth follows the
+request and evidence complexity, not a word target. The controller is also
+instructed to organize multi-part answers with short Markdown headings, one-idea
+bullets or compact comparison tables, attribute material facts to
 source locations, and word each claim at the strength its evidence supports without
 stacking hedges. Necessary warnings stay, stated once where they affect a conclusion
 or in a closing note, without internal extraction detail. The published turn
@@ -1405,10 +1411,11 @@ alter existing runs, queued requests or published replies.
 
 The controller gives a short, actionable reply when Output contains the full
 requested document: the supported result, what was saved, important changes,
-consequential gaps and the next necessary action. The normal target is under
-200 words, with no minimum or truncation. Answer-only requests receive the full
-answer in chat. Writer guidance asks for neutral, fact-led, proportionate work,
-with an assessment's conclusion first and audit tables stated once. Legal filing
+consequential gaps and the next necessary action. The handoff is brief but complete
+enough to orient the reader, without a word target or automatic truncation.
+Answer-only requests receive the full answer in chat. Writer guidance asks for
+neutral, fact-led, proportionate work, with an assessment's conclusion first and
+audit tables stated once. Legal filing
 conventions and restrictions on unrelated edits take precedence over that order.
 This modifies the existing controller and writer prompts; no style-review call
 or new research panel is added.
