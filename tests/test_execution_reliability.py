@@ -164,6 +164,92 @@ def test_follow_up_error_has_choices_and_can_be_corrected(source_draft, monkeypa
     assert not last_result(source_draft).get('error') and not research_follow_up.pending(source_draft)
 
 
+@pytest.mark.parametrize('name', ['revise_draft', 'analyze_material'])
+def test_provider_deadline_is_not_invalid_input_and_keeps_completed_work(source_draft, monkeypatch, name):
+    from backend.util import document_drafts
+    from tests.test_agent_controller import state
+
+    before = state(source_draft)
+    artifacts = {item.id: item.content_json for item in AgentArtifact.query.filter_by(run_id=source_draft.id)}
+    calls = []
+
+    def timeout(*args, **kwargs):
+        calls.append(1)
+        raise base.ProviderDeadlineExceeded('The operation cannot fit another attempt in its 600s budget.',
+            operation='chat_completion_parse' if name == 'revise_draft' else 'chat_completion',
+            elapsed=364.0, attempts=2, diagnostics={
+                'request_id': 'request-deadline', 'headers': {'Authorization': 'PRIVATE_HEADER'},
+                'provider_attempts': [{'response_id': 'response-partial', 'output_text': 'PARTIAL_VISIBLE_OUTPUT',
+                                       'output_availability': 'partial', 'request': 'PRIVATE_REQUEST'}]})
+
+    monkeypatch.setattr(document_drafts, 'write_document', timeout)
+    monkeypatch.setattr(base, 'chat_completion', timeout)
+    args = {'instructions': 'Use the existing evidence.', 'material_ids': [], 'domain': 'general'}
+    if name == 'analyze_material':
+        args['target_ids'] = ['working_draft']
+    else:
+        args.update(target='working_draft', revision_mode='general_revision')
+    assert operation(source_draft, monkeypatch, name, args) == {'continued': True}
+    result = last_result(source_draft)
+    assert result['code'] == 'provider_deadline_exceeded' and result['retryable'], result
+    assert result['issues'] == [] and 'time budget' in result['message']
+    assert 'retry is not automatic' in result['next_action']
+    receipt, = result['diagnostics']['attempts']
+    assert receipt['stage'] == 'provider_execution' and receipt['exception_type'] == 'ProviderDeadlineExceeded'
+    assert receipt['elapsed_seconds'] == 364.0 and receipt['provider_attempt_count'] == 2
+    assert receipt['provider']['request_id'] == 'request-deadline'
+    assert receipt['provider']['provider_attempts'][0]['output_text'] == 'PARTIAL_VISIBLE_OUTPUT'
+    assert 'PRIVATE_HEADER' not in json.dumps(result) and 'PRIVATE_REQUEST' not in json.dumps(result)
+    replay = json.dumps([group.items for group in agent_context._groups(source_draft, -1)])
+    assert 'provider_deadline_exceeded' in replay and 'PARTIAL_VISIBLE_OUTPUT' not in replay
+    assert len(calls) == 1 and source_draft.status == 'running' and state(source_draft) == before
+    assert {item.id: item.content_json for item in AgentArtifact.query.filter_by(run_id=source_draft.id)} == artifacts
+    assert complete(source_draft, monkeypatch, None,
+        message='Saved the existing report; the additional check did not complete.') == {'completed': True}
+    assert state(source_draft)['draft']['markdown'] == REPORT
+
+
+def test_nonprovider_value_error_remains_a_validation_failure(source_draft, monkeypatch):
+    from backend.util import document_drafts
+
+    def invalid(**kwargs):
+        raise ValueError('The requested change is invalid.')
+
+    monkeypatch.setattr(document_drafts, 'write_document', invalid)
+    operation(source_draft, monkeypatch, 'revise_draft', {
+        'instructions': 'Draft.', 'material_ids': [], 'domain': 'general',
+        'target': 'working_draft', 'revision_mode': 'general_revision'})
+    result = last_result(source_draft)
+    assert result['code'] == 'tool_validation_failed'
+    assert result['diagnostics']['attempts'][0]['stage'] == 'tool_validation'
+
+
+def test_optional_reviewer_deadlines_do_not_reset_retry_allowance(source_draft, monkeypatch):
+    def timeout(count, prompt, schema, value):
+        raise base.ProviderDeadlineExceeded('Reviewer operation exhausted its budget.',
+            operation='chat_completion_parse', elapsed=300.0, attempts=1,
+            diagnostics={'request_id': f'review-request-{count}'})
+
+    calls = install_reviewer(monkeypatch, timeout)
+    receipts = []
+    for expected_retryable in (True, False):
+        operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
+        result = last_result(source_draft)
+        assert result['code'] == 'provider_deadline_exceeded'
+        assert result['retryable'] is expected_retryable
+        receipt, = result['diagnostics']['attempts']
+        assert receipt['stage'] == 'provider_execution' and receipt['review_invoked']
+        assert receipt['provider_attempt_count'] == 1
+        assert 'validation_message' not in receipt
+        receipts.append(receipt)
+    assert receipts[0]['review_state_key'] == receipts[1]['review_state_key']
+    operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
+    assert last_result(source_draft)['code'] == 'review_retry_limit' and len(calls) == 2
+    assert AgentArtifact.query.filter_by(run_id=source_draft.id, kind='draft_review').count() == 0
+    assert complete(source_draft, monkeypatch, None,
+        message='Saved the report; the optional review timed out.') == {'completed': True}
+
+
 def test_legacy_tool_replay_bytes_are_unchanged_without_diagnostics():
     from backend.util.tool_errors import controller_output
     legacy = '{"z": 1, "a": [2, 3]}'

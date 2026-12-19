@@ -76,3 +76,30 @@ Report: `artifacts/substantive-coverage-20261218/REPORT.md`. Frozen directories:
 `artifacts/substantive-coverage-baseline-20261218-121322/` and
 `artifacts/substantive-coverage-after-20261218-130935/`. The report identifies the
 final read-only evidence exports and separates measured facts from assessments.
+
+## GPT 6.1 L1 rerun after Group 2
+
+One user-authorized L1 request completed through the signed-in browser on
+18 December 2026. The prompt and two input files were unchanged; evaluator
+expectations stayed outside the agent's context. Actual controller, analysis and
+writer settings were `gpt-6.1-sol`, medium effort; other configured utility roles
+remained `gpt-6-luna`. No product comparison or judge ran.
+
+The run completed in 607.218 seconds with 58 controller decisions, a 136-word
+chat handoff and 930-word Output. It published once without formal saved-draft
+review. The full first candidate was followed by one focused edit. Core
+citizenship findings reached the final work, and the state recommendation stayed
+conditional on agreement, timing and filing checks.
+
+Group 2's combined replacement feedback was exercised: one rejection identified
+both missing prerequisites, followed by successful attach and resolve calls with
+no intervening research. The three successful quotations already matched
+literally; whitespace fallback was not triggered. No provider deadline or
+accepted writer-to-registry finding correction occurred. Those paths retain
+offline verification rather than new live confirmation. Nine source-access
+failures remain a research-efficiency concern.
+
+Frozen run and detailed evidence:
+`artifacts/substantive-coverage-gpt61-feedback-20261218-145532/REPORT.md`.
+There is no matched GPT 6.1 before-change run; the earlier SubQ results cannot
+establish a causal improvement for this rerun.

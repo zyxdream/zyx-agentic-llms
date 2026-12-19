@@ -1254,6 +1254,15 @@ Retry preserve that diagnostic history. Fatal owned execution failures retain
 safe error metadata before stopping; a cancelled or replaced worker cannot write
 late diagnostics.
 
+Provider-operation budgets return `provider_deadline_exceeded` with diagnostic
+stage `provider_execution`, rather than an input-validation error. Existing step
+receipts retain the operation, actual elapsed seconds, provider attempt count and
+available safe provider metadata. Configured budget and elapsed time are distinct.
+The controller may choose a retry, a permitted scope reduction or delivery with
+an honest limitation; there is no automatic retry or model fallback. Optional
+review keeps its existing attempt allowance. Request headers are not copied into
+the provider diagnostics.
+
 Controller replay and compaction omit the private diagnostic bodies. They see
 only the actionable error observation. A controller-selected corrective review
 loads the prior rejected result from SQL. At most two unusable reviewer
@@ -1358,6 +1367,11 @@ quote offsets; submitted wording remains in the tool arguments. Source locations
 use that original interval, so a quote crossing page boundaries is not assigned
 to its first page alone. This does not relax user-clarification quotations or
 completion excerpts from the selected draft/reply.
+
+When a replacement passage lacks both its required association and explanation,
+one rejection lists both field issues and the existing attach-then-resolve
+actions. Existing error codes and question-specific identity rules remain; a
+rejected save does not attach a source or update the question automatically.
 
 Legacy runs include saved findings and limitations in the reply, with a source
 location when available. The versioned concise-handoff behavior below instead

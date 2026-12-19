@@ -434,10 +434,24 @@ def _validate_evidence(ops, item, args):
             raise ValueError('Use an original passage that verifies the same court, docket and document.')
         matches_lead = _same_lead(candidate_lead, evidence)
     if not matches_lead:
-        if not getattr(args, 'replacement_reason', None) or not args.replacement_reason.strip():
-            raise ToolExecutionError('research_replacement_reason_required', 'Use a matching original passage, or explain why the verified replacement answers the question.', issues=[{'path': ['replacement_reason'], 'code': 'required_for_replacement'}], next_action='Attach the replacement source if needed; supply replacement_reason when resolving.')
-        if item['group_key'] is None and not any(_same_lead(lead, evidence) for lead in item['choices']):
-            raise ToolExecutionError('research_replacement_not_attached', 'Attach the replacement source to this question before using it.', issues=[{'path': ['evidence_artifact_id'], 'code': 'replacement_not_attached', 'received': args.evidence_artifact_id}], next_action='Use action=attach with this question_id and the replacement source, then resolve with replacement_reason.')
+        missing_reason = not getattr(args, 'replacement_reason', None) or not args.replacement_reason.strip()
+        missing_attachment = item['group_key'] is None and not any(
+            _same_lead(lead, evidence) for lead in item['choices'])
+        issues = []
+        if missing_reason:
+            issues.append({'path': ['replacement_reason'], 'code': 'required_for_replacement'})
+        if missing_attachment:
+            issues.append({'path': ['evidence_artifact_id'], 'code': 'replacement_not_attached',
+                           'received': args.evidence_artifact_id})
+        if issues:
+            code = 'research_replacement_reason_required' if missing_reason else 'research_replacement_not_attached'
+            message = ('The replacement source is not attached and its explanation is missing.' if missing_reason and missing_attachment
+                       else 'Explain why the verified replacement answers this question.' if missing_reason
+                       else 'Attach the replacement source to this question before using it.')
+            action = ('Use action=attach with this question_id and the saved original passage, then resolve with '
+                      'replacement_reason explaining why it answers the question and a quotation of its wording.'
+                      if missing_attachment else 'Supply replacement_reason explaining why this passage answers the question, then resolve.')
+            raise ToolExecutionError(code, message, issues=issues, next_action=action)
         evidence['replacement_reason'] = args.replacement_reason
     return evidence
 

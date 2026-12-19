@@ -1,6 +1,8 @@
 """Small error receipts kept in existing SQL steps, separate from model context."""
 import copy
 import json
+import uuid
+from datetime import datetime, timezone
 
 
 class ToolExecutionError(ValueError):
@@ -11,6 +13,37 @@ class ToolExecutionError(ValueError):
             self.details['next_action'] = next_action
         if diagnostics:
             self.details['diagnostics'] = diagnostics
+
+
+def provider_deadline_result(error):
+    """Describe an exhausted provider operation, without changing its retry budget."""
+    safe_keys = {'operation', 'model', 'attempt', 'started_at', 'finished_at', 'elapsed_seconds',
+                 'attempt_seconds', 'request_id', 'response_id', 'response_status',
+                 'response_incomplete_details', 'response_refusal', 'provider_error_code',
+                 'http_status', 'exception_type', 'failure_class', 'issues', 'usage',
+                 'output_text', 'output_availability'}
+
+    def safe_provider(value):
+        if not isinstance(value, dict):
+            return {}
+        result = {key: copy.deepcopy(item) for key, item in value.items() if key in safe_keys}
+        if isinstance(value.get('provider_attempts'), list):
+            result['provider_attempts'] = [safe_provider(item) for item in value['provider_attempts']]
+        return result
+
+    operation = error.operation or 'Provider operation'
+    code = 'provider_deadline_exceeded'
+    return {'error': True, 'code': code, 'issues': [], 'retryable': True,
+            'message': f'{operation} exhausted its provider time budget; no result was accepted.',
+            'next_action': 'Preserve completed work. Choose whether to retry this operation, reduce the requested '
+                           'scope if permitted, or finish with an honest limitation. Valid input does not need '
+                           'correction merely because the provider timed out; retry is not automatic.',
+            'diagnostics': {'attempts': [{
+                'attempt_id': str(uuid.uuid4()), 'stage': 'provider_execution', 'code': code,
+                'exception_type': type(error).__name__, 'message': str(error),
+                'operation': error.operation, 'elapsed_seconds': error.elapsed,
+                'provider_attempt_count': error.attempts, 'provider': safe_provider(error.diagnostics),
+                'finished_at': datetime.now(timezone.utc).isoformat()}]}}
 
 
 def controller_result(value):

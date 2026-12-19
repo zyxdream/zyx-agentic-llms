@@ -299,6 +299,32 @@ def test_exact_quote_in_later_range_precedes_whitespace_match(agent, monkeypatch
     assert result['question']['evidence']['quote_start'] == last_start
 
 
+def test_replacement_reports_missing_attachment_and_reason_together(agent, monkeypatch):
+    from backend.util import research_follow_up
+
+    first = read_document(agent, monkeypatch, 'initial.txt', 'The test was scheduled.')
+    replacement = read_document(agent, monkeypatch, 'completed.txt', 'The test was completed.')
+    question_id = save_question(agent, monkeypatch, question='What is the test status?',
+        consequence='Decide whether readiness is established.', source_artifact_id=first)
+    before = research_follow_up.validate_question(agent, question_id)
+    result = answer(agent, monkeypatch, question_id, replacement, 'The test was completed.', 'The test completed.')
+    assert result['code'] == 'research_replacement_reason_required'
+    assert {(tuple(issue['path']), issue['code']) for issue in result['issues']} == {
+        (('replacement_reason',), 'required_for_replacement'),
+        (('evidence_artifact_id',), 'replacement_not_attached')}
+    assert 'action=attach' in result['next_action'] and 'replacement_reason' in result['next_action']
+    assert replacement in [item['evidence_artifact_id'] for item in result['available_choices']['original_reads']]
+    assert research_follow_up.validate_question(agent, question_id) == before
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'attach', 'question_id': question_id, 'source_artifact_id': replacement})
+    operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question_id, 'outcome': 'answered',
+        'finding': 'The test completed.', 'evidence_artifact_id': replacement,
+        'quote': 'The test was completed.', 'replacement_reason': 'The completed record supersedes the schedule.'})
+    assert not last_result(agent).get('error'), last_result(agent)
+    assert research_follow_up.validate_question(agent, question_id)['status'] == 'answered'
+
+
 @pytest.fixture
 def incident_draft_with_review(app, request):
     app.config['WORKSPACE_SAVED_DRAFT_REVIEW'] = True

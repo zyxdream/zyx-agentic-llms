@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from backend.models import AgentArtifact, AgentStep
-from backend.util.tool_errors import ToolExecutionError
+from backend.util.tool_errors import ToolExecutionError, provider_deadline_result
 from backend.util import draft_review_evidence, research_follow_up, working_draft
 from backend.util import workspace_service as service
 from backend.util.agent_context import clarifications
@@ -440,14 +440,27 @@ def analyze(ops, args):
         terminal = isinstance(exc, ContextBudgetExceeded) or last_provider.get('http_status') in (400, 401, 403, 404, 422) or last_provider.get('response_refusal')
         receipt['issues'] = issues
         receipt['retryable'] = not attempts and not terminal
-        if not issues:
+        deadline = provider_deadline_result(exc) if isinstance(exc, ProviderDeadlineExceeded) else None
+        if not issues and not deadline:
             receipt['validation_message'] = str(exc)
-        code = 'review_context_budget' if isinstance(exc, ContextBudgetExceeded) else details.get('code', 'review_unusable')
+        code = ('provider_deadline_exceeded' if deadline else 'review_context_budget'
+                if isinstance(exc, ContextBudgetExceeded) else details.get('code', 'review_unusable'))
+        next_action = ('Retry saved_draft_review once; previous error feedback will be included.' if receipt['retryable']
+                       else 'Use focused ordinary analysis or finish with necessary limitations; do not repeat this review.')
+        if deadline:
+            diagnostic = deadline['diagnostics']['attempts'][0]
+            receipt.update({key: diagnostic[key] for key in (
+                'stage', 'operation', 'elapsed_seconds', 'provider_attempt_count')})
+            receipt['provider'] = {**diagnostic['provider'], **provider}
+            receipt['message'] = str(exc)
+            next_action = ('The optional reviewer exhausted its provider budget. Preserve the draft and completed work. '
+                           'Retry saved_draft_review once if useful, or finish with necessary limitations; retry is not automatic.'
+                           if receipt['retryable'] else 'The optional reviewer exhausted its provider budget. Preserve completed '
+                           'work and finish with necessary limitations; no further review retry is available for this work.')
         receipt['code'] = code
         return {'error': True, 'code': code,
-            'message': str(exc), 'issues': issues, 'retryable': receipt['retryable'],
-            'next_action': ('Retry saved_draft_review once; previous error feedback will be included.' if receipt['retryable']
-                            else 'Use focused ordinary analysis or finish with necessary limitations; do not repeat this review.'),
+            'message': deadline['message'] if deadline else str(exc), 'issues': issues, 'retryable': receipt['retryable'],
+            'next_action': next_action,
             'candidate_id': head, 'diagnostic_step_id': ops.step.id,
             'diagnostics': {'attempts': [receipt]}}
     receipt.update(stage='accepted', provider=provider, finished_at=service.now().isoformat())

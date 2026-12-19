@@ -75,6 +75,27 @@ def finish(row, monkeypatch, response='Finished'):
     assert result == {'completed': True}, result
 
 
+def test_generator_provider_deadline_is_recoverable_without_publication(comparison, monkeypatch):
+    generator, _ = start(comparison)
+    calls = []
+
+    def timeout(**kwargs):
+        calls.append(1)
+        raise base.ProviderDeadlineExceeded('Writer budget exhausted.', operation='chat_completion_parse',
+                                            elapsed=300.0, attempts=1)
+
+    monkeypatch.setattr(document_drafts, 'write_document', timeout)
+    assert operation(generator, monkeypatch, 'create_draft', {
+        'instructions': 'Write the requested summary.', 'domain': 'general', 'material_ids': []}) == {'continued': True}
+    step = tasks.steps(generator).filter_by(kind='tool').order_by(None).order_by(AgentStep.sequence.desc()).first()
+    result = json.loads(step.result_json)
+    assert result['code'] == 'provider_deadline_exceeded' and result['retryable']
+    assert result['diagnostics']['attempts'][0]['stage'] == 'provider_execution'
+    assert len(calls) == 1 and generator.status == 'running'
+    assert AgentArtifact.query.filter_by(run_id=generator.id, kind='draft').count() == 0
+    assert ConversationTurn.query.filter_by(run_id=generator.id).count() == 0
+
+
 def test_atomic_admission_replay_and_single_model_exclusion(comparison):
     c = comparison
     assert 'backend.workspace.comparisons' in c.client.application.config['CELERY']['include']

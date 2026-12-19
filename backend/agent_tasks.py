@@ -264,7 +264,9 @@ PLANNING_AND_CLARIFICATION_GUIDANCE += GENERAL_GUIDANCE + (
     'summarize the work. Plan-created questions are already registered: reuse their returned question_id '
     'values for attachment and resolution. Notes do not close tracked questions.\n'
     'After a tool error inspect its code, issues, retryable value and next_action. Correct the specified '
-    'input or choose an available alternative. Do not repeat an unchanged failed action. An optional review '
+    'input or choose an available alternative. Do not repeat unchanged invalid input. For a provider deadline, '
+    'follow the returned retry advice and preserve completed work; valid input does not need alteration merely '
+    'because the provider timed out. A retry is a controller choice, not an automatic action. An optional review '
     'failure does not by itself prevent completing the assignment. Preserve consequential limitations and '
     'never report a failed check as completed.\n'
 )
@@ -1015,6 +1017,7 @@ def advance(self, workflow_id):
                         return {'withheld': True} if row.status == 'failed' else {'completed': True}
                     result = agent_tools.Operations(row, step, self).execute(step.name, args)
                 except (ValidationError, ValueError) as exc:
+                    from backend.ai.base import ProviderDeadlineExceeded
                     # Material-bearing tools mark a reducible budget failure so the
                     # controller can choose fewer materials. Other budget failures
                     # (editor check, lookup discovery, publication) remain fatal.
@@ -1023,7 +1026,10 @@ def advance(self, workflow_id):
                             and not getattr(exc, 'tool_recoverable', False)):
                         raise
                     result = {'error': True, 'message': str(exc)}
-                    if hasattr(exc, 'details'):
+                    if isinstance(exc, ProviderDeadlineExceeded):
+                        from backend.util.tool_errors import provider_deadline_result
+                        result = provider_deadline_result(exc)
+                    elif hasattr(exc, 'details'):
                         result.update(exc.details)
                     elif isinstance(exc, ValidationError):
                         result['issues'] = [{'path': list(e['loc']), 'code': e['type'], 'message': e['msg']}

@@ -363,6 +363,48 @@ saved model settings. The earlier SubQ selection was incorrect for the user's
 intended evaluation; retain those observations as historical evidence, not as a
 GPT 6.1 performance baseline. No additional paid request was made for this fix.
 
+### Group 2: recoverable quotation, replacement and provider feedback
+
+Implemented separately from Group 1's accepted-correction instructions:
+
+- `backend/util/source_matching.py` adds whitespace-only quotation matching with
+  original offsets. `backend/util/research_follow_up.py` tries literal matches
+  first, retains the original matched quotation and never joins separate returned
+  ranges. Wording, case, punctuation, numbers and source identity stay strict.
+- Replacement-evidence validation now returns both missing association and
+  explanation issues together, retaining existing error codes and explicit
+  attach-then-resolve operations. Failed saves do not change findings.
+- `backend/util/tool_errors.py`, `backend/agent_tasks.py` and
+  `backend/util/draft_review.py` classify exhausted provider operations as
+  `provider_deadline_exceeded`, with `provider_execution` diagnostics, safe
+  metadata, actual elapsed seconds and attempt count. Existing work and optional
+  review attempt allowances are preserved. Retries remain controller choices;
+  no automatic retry, model fallback or increased provider budget was added.
+
+Controller/tool descriptions distinguish invalid input from a provider deadline
+and explain whitespace-only source-quote tolerance. Completion excerpts and user
+clarification quotations retain their existing validation. Saved-draft review is
+still optional; no research/review stage, publication gate or migration was added.
+
+Offline verification used the repository interpreter and guard:
+
+```sh
+TIKTOKEN_CACHE_DIR="$PWD/instance/cache/tiktoken" ZYX_E2E=1 .venv/bin/python -m pytest -q -p tests.offline_guard tests/test_source_quote_matching.py tests/test_research_follow_up.py tests/test_execution_reliability.py tests/test_research_follow_up_docket.py tests/test_streaming_transport.py tests/test_comparison_generators.py
+```
+
+Result: **151 passed in 106.62 seconds**. Tests cover canonical source offsets,
+page extent, strict non-whitespace differences, read-range boundaries, combined
+replacement feedback, normal/generator provider errors, retained private
+diagnostics, ordinary validation errors and unchanged optional-review limits.
+
+The seven Group 1 controller-loop regressions also passed in 12.58 seconds using
+the same prefix with `tests/test_drafting_materials.py -k
+'accepted_correction_reaches or document_changes_do_not'`. Compilation and
+`git diff --check` passed. An initial focused test attempted a second create on an
+existing candidate and correctly hit the edit-target guard; it was corrected to
+exercise revision failure instead. No validation rule was relaxed to fix that
+test. No live provider calls, product comparison or frontend changes were made.
+
 ### Deferred: useful follow-up questions from existing research records
 
 User-requested future item, 18 December 2026; no implementation is authorized by
