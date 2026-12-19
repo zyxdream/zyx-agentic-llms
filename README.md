@@ -11,6 +11,24 @@ own Flask API, React frontend, Redis, Celery workers, SQLite database and Docker
 execution runtime. Production deployment and a second model provider are separate
 work.
 
+## Latest comparison — December 19, 2026
+
+A four-turn legal research and drafting exercise used an incomplete case file
+and public sources. **Eight separate GPT 6.1 Sol (medium) judge calls** compared
+saved Workspace and ChatGPT deliverables: two per turn, with candidate order
+reversed and only context available through that turn.
+
+| Turn | Task | Original: Workspace first | Swapped: ChatGPT first | Agree? |
+| --- | --- | --- | --- | --- |
+| U1 | Research and assess a draft motion; save findings and revised argument and relief. | Workspace | Workspace | Yes |
+| U2 | Retrieve missing authorities, weigh supporting and limiting precedents, and revise selectively. | Tie | Workspace | **No** |
+| U3 | Check court records after a simulated update; distinguish assumptions from evidence and update the draft. | Workspace | Workspace | Yes |
+| U4 | Recheck sources; finalize the argument, relief, verification table and counsel handoff. | Workspace | Workspace | Yes |
+
+Preferences agreed for **3 of 4 turns**. U2 shows judge inconsistency; these two
+calls cannot distinguish an order effect from ordinary model variability. These
+are judge preferences from one exercise.
+
 ## What it does
 
 | Capability | Behavior |
