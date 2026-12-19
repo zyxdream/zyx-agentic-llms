@@ -772,7 +772,7 @@ def test_incompatible_domain_scope_does_not_search_or_save(ops, monkeypatch, pro
     assert AgentArtifact.query.filter_by(run_id=ops.row.id).count() == before
 
 
-@pytest.mark.parametrize('provider', ['web', 'courtlistener'])
+@pytest.mark.parametrize('provider', ['web', 'courtlistener', 'courtconnect'])
 @pytest.mark.parametrize('error', [None, 'Search provider unavailable.'])
 def test_search_without_summary_metadata_preserves_provider_outcome(ops, monkeypatch, provider, error):
     initial = research.lookup(ops, lookup_args('Research a question.'))
@@ -787,6 +787,27 @@ def test_search_without_summary_metadata_preserves_provider_outcome(ops, monkeyp
         assert result[key] == saved[key] == value
     assert result['error'] is bool(error)
     assert result['search_error'] == saved['error'] == error
+    if error:
+        assert result['message'] == error
+        assert 'Full research coverage' not in result['message']
+    else:
+        assert result['message'].startswith('Full research coverage')
+        assert 'Full research coverage' in result['message']
+
+
+def test_courtconnect_invalid_case_number_returns_actionable_error_not_informational_message(ops, monkeypatch):
+    initial = research.lookup(ops, lookup_args('Research a case.'))
+    error = 'Supply one Delaware CourtConnect case number, such as N10C-02-044.'
+    monkeypatch.setattr(sources, 'search_sources', lambda *a, **kw: {'results': [], 'error': error})
+    result = research.search(ops, SimpleNamespace(
+        research_id=initial['research_id'], authority_ids=[], query='2578-VCP',
+        provider='courtconnect'))
+    assert result['error'] is True
+    assert result['search_error'] == result['message'] == error
+    assert 'CourtConnect case number' in result['message']
+    assert 'Full research coverage' not in result['message']
+    saved = record(result['research_id'])['queries'][-1]
+    assert saved['error'] == result['search_error']
 
 
 @pytest.mark.parametrize('error', [None, 'CourtListener unavailable.'])

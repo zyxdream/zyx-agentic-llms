@@ -559,6 +559,13 @@ def _extraction_summary(record):
 def _observation(uid, record, *, include_authorities=False, include_recovery=False,
                  include_extraction=False, **extra):
     """Return operation-scoped findings with full record metadata behind research_id."""
+    normal_message = ('Full research coverage, extraction and authority metadata remain '
+                      'under research_id; use list_documents or read_sources when needed.')
+    message = normal_message
+    if extra.get('error') and 'message' not in extra:
+        detail = str(extra.get('search_error') or '').strip()
+        message = detail or ('The legal research operation failed; inspect the error details, '
+                             'correct the request, or choose another source.')
     result = {
         'research_id': uid, 'artifact_id': uid, 'kind': RESEARCH_KIND,
         'discovery_mode': record.get('discovery_mode'),
@@ -566,8 +573,7 @@ def _observation(uid, record, *, include_authorities=False, include_recovery=Fal
         'source_count': len(record['sources']),
         'coverage_summary': _coverage_summary(record),
         'extraction_summary': _extraction_summary(record),
-        'message': ('Full research coverage, extraction and authority metadata remain '
-                    'under research_id; use list_documents or read_sources when needed.'),
+        'message': message,
     }
     if include_authorities:
         result['authorities'] = _authority_index(record)
@@ -1545,9 +1551,11 @@ def search(ops, args):
         **({'excluded_sources': copy.deepcopy(result.get('excluded_sources') or [])} if domains else {})})
     uid = _persist(ops, record, parent)
     previews = [_source_reference(value) for value in found[:5]]
+    error = result.get('error')
     return _observation(uid, record, include_authorities=True, include_recovery=True,
-        **{**findings, **search_meta, **hints}, sources=previews, source_count=len(found),
-        sources_truncated=len(found) > 5, search_error=result.get('error'), error=bool(result.get('error')))
+        **{**findings, **search_meta, **hints, **({'message': str(error)} if error else {})},
+        sources=previews, source_count=len(found),
+        sources_truncated=len(found) > 5, search_error=error, error=bool(error))
 
 
 def _passage_locations(blocks, lo, hi):

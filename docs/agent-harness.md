@@ -600,6 +600,11 @@ description. Read the caption before relying on a report. Docket descriptions
 identify filings and document requests. The underlying filings are required to
 verify their contents.
 
+A provider failure from `search_legal_sources` returns `error=true` with an
+actionable `message` and matching `search_error`; correct the query/provider or
+disclose the gap. A normal empty result stays `error=false` and keeps the
+informational `message`; it does not count as a tool error.
+
 ### Targeted federal archive retrieval
 
 `search_legal_sources(provider="recap")` uses the existing CourtListener account
