@@ -423,3 +423,28 @@ def test_native_table_cell_references_survive_reading(agent, monkeypatch):
     assert len({b['table_id'] for b in cells}) == 1
     assert all(b['start'] < b['end'] for b in cells)
     assert 'Qualified correction' in result['text']
+
+
+def test_full_reading_visits_tail_condition_omitted_from_compact_navigation(agent, monkeypatch):
+    from backend.models import DocumentPreparation, DocumentPreparedArtifact
+    monkeypatch.setitem(current_app.config, 'DOCUMENT_READING_INPUT_TOKENS', 650)
+    tail = 'Final condition: signed acceptance is required before any cutover.'
+    source = '\n\n'.join([f'Background item {n}: ordinary operational history.' for n in range(90)] + [tail])
+    uid = add_input(agent, monkeypatch, 'full-record.txt', source.encode())
+    doc = DocumentPreparation.query.filter_by(id=uid).one()
+    metadata = json.loads(db.session.get(DocumentPreparedArtifact, doc.artifact_id).result_json)
+    assert metadata['summary_exhaustive'] is False
+    assert tail not in metadata['detailed_digest']
+    page = execute(agent, monkeypatch, 'read_documents', start(uid))
+    texts, spans = [], []
+    while True:
+        assert not page.get('error'), page
+        texts.append(page['text']); spans.append(page['displayed_range'])
+        if not page['has_more']:
+            break
+        page = execute(agent, monkeypatch, 'read_documents', follow(page['reading_id'], page['continuation_id']))
+        assert len(texts) < 50
+    original = UploadedFiles.query.filter_by(unique_id=uid).one().content
+    assert spans[0]['start'] == 0 and spans[-1]['end'] == len(original)
+    assert all(a['end'] == b['start'] for a, b in zip(spans, spans[1:]))
+    assert tail in '\n'.join(texts)

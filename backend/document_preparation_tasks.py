@@ -54,11 +54,27 @@ def _failed(document_id, generation, token, stage, exc):
     reason = ('account_unavailable' if isinstance(exc, AccountUnavailable)
               else 'source_missing' if isinstance(exc, FileNotFoundError)
               else 'source_corrupt' if isinstance(exc, SourceCorrupt) else f'{stage}_failed')
-    DocumentPreparation.query.filter_by(id=document_id, generation=generation, lease_token=token).update({
+    message = f'Document {stage} failed. Retry this document.'
+    if stage == 'summarizing':
+        from backend.util.preparation_summary import InputTooLarge, RecordTooLarge, InvalidNavigationOutput
+        if isinstance(exc, InputTooLarge):
+            detail = 'Source content or metadata could not fit the preparation input budget.'
+        elif isinstance(exc, RecordTooLarge):
+            detail = 'Navigation output exceeded its budget after compact recovery.'
+        elif isinstance(exc, InvalidNavigationOutput) or type(exc).__name__ == 'ValidationError':
+            detail = 'Navigation output did not satisfy its response schema after compact recovery.'
+        else:
+            detail = 'Navigation preparation did not return a usable result.'
+        message = detail + ' Completed work is retained; Retry resumes unfinished preparation.'
+    changed = DocumentPreparation.query.filter_by(id=document_id, generation=generation, lease_token=token).update({
         'status': 'failed', 'lease_token': None, 'lease_until': None, 'dispatch_pending': False,
         'updated_at': now(), 'error_code': reason,
         'error_message': str(exc) if isinstance(exc, AccountUnavailable)
-                         else f'Document {stage} failed. Retry this document.'}, synchronize_session=False)
+                         else message}, synchronize_session=False)
+    if changed:
+        DocumentSummarySegment.query.filter_by(document_id=document_id, generation=generation,
+            lease_token=token, state='running').update({'state': 'failed', 'lease_token': None,
+                                                      'lease_until': None}, synchronize_session=False)
     db.session.commit()
     from flask import current_app
     current_app.logger.error('Document %s failed at %s', document_id, stage,
@@ -101,6 +117,12 @@ def prepare_document(self, document_id, generation):
                     saved.kind, saved.state = result['_work'], 'running'
                     saved.lease_token, saved.lease_until = token, doc.lease_until
                     saved.attempts = (saved.attempts or 0) + 1
+                elif '_outcome' in result:
+                    saved.kind, saved.state = result['_kind'], result['_outcome']
+                    saved.result_json = json.dumps({key: value for key, value in result.items()
+                                                    if not key.startswith('_')})
+                    saved.search_text = None
+                    saved.lease_token = saved.lease_until = None
                 else:
                     saved.kind, saved.state = result.get('_kind', 'section'), 'ready'
                     saved.result_json = json.dumps(result, ensure_ascii=False)

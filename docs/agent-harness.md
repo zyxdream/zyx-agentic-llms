@@ -732,6 +732,60 @@ The controller may continue, change queries or deliberately reread; overlap
 never suppresses a requested passage. Historical artifacts remain unchanged;
 missing fields and old `match_found=true` with a null query do not prove a match.
 
+### Compact document preparation
+
+New non-spreadsheet preparations use `summary_format_revision=4`,
+`summary_basis="compact_section_navigation"` and `summary_exhaustive=false`.
+Parsing retains the original extracted text and source locations; indexing still
+searches that text independently of navigation summaries. The preparation-only
+section builder prefers recorded headings and blocks, keeps fitting tables
+together, and uses Unicode-safe bounded splitting for oversized units. Shared
+original-reading windows are unchanged. Available native headings and their
+locations remain in `section_outline.source_headings`; PDF headings are not
+inferred when the parser did not identify them.
+
+Preparation makes one compact section call per fitted source range and one
+document-overview call when the section records fit its input budget. There is
+no separate model-generated orientation pass. Array and string limits bound
+the preparation response schemas, not historical records or original evidence.
+Exceptionally large navigation collections retain bounded reductions without
+discarding their independently searchable section records. Descriptions are
+selective hints; they cannot establish source absence or replace reading.
+
+Input-budget overflow, including reserved correction framing, subdivides before
+provider dispatch. Oversized,
+schema-invalid or incomplete output gets at most one checkpointed compact
+correction with the same source; it does not recursively split the document.
+Normal continuation still executes at most one provider operation per worker
+invocation. Preparation disables nested invalid-output retries while preserving
+the provider adapter's existing transport recovery. Terminal provider failures
+stop preparation without silently replacing it with a headings-only summary.
+
+Existing `DocumentSummarySegment` rows with `kind="attempt"` retain sanitized
+outcomes, failure categories, ranges, elapsed seconds, model settings and
+available provider usage. They contain no source text, provider output or
+validation input values and do not enter section search or controller prompts.
+These receipts survive manual Retry; disposable `budget_retry` markers do not.
+Failed or replaced work is not left marked running. Completed sections, parsing
+and indexing remain reusable, with existing ownership and generation fencing.
+
+Coverage counts original ranges supplied to preparation, not facts extracted or
+agent comprehension. Its `usage.calls` counts accepted model results;
+`attempted_calls` includes compact corrections on that accepted preparation path,
+and `provider_attempts` counts observed provider receipts, including transport
+attempts when available. All retained attempt rows are needed to measure costs
+across a failed run and later manual Retry. `elapsed_seconds` measures an attempt;
+document timestamps measure total preparation latency, including queue waits.
+
+The normal preparation role remains `gpt-6-luna`; live validation uses
+`gpt-6.1-sol` when authorized. No new provider, OCR route, concurrent worker
+pattern, agent stage or mandatory saved-draft review is introduced. The existing
+preparation-version identifier remains accepted, so historical ready artifacts
+are not regenerated. Activate format changes only when no preparation is active;
+do not restart a running preparation to pick up new code.
+Summary checkpoint reuse requires matching source, format and model settings;
+changing them does not authorize reuse of an older summary as a new-format result.
+
 ### Scoped source retrieval
 
 `search_sources` accepts `action`, `file_ids`, `requests`, and `continuation_id`.

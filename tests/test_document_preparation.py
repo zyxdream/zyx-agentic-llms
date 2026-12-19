@@ -21,7 +21,7 @@ from backend.util.attachment_parser import manifest_from_blocks
 def prepared_provider(prompt, schema=summaries.PreparedSummary, **kwargs):
     if schema is summaries.Orientation:
         return {'title': 'Contract', 'headings': [], 'definitions': []}
-    if schema is summaries.SectionRecord:
+    if issubclass(schema, summaries.SectionRecord):
         return {'heading': 'Contract', 'summary': 'A contract concerning the middle event.', 'facts': [],
                 'definitions': [], 'parties': [], 'dates': [], 'topics': ['contract'], 'uncertainties': []}
     return {'headline': 'Contract concerning the middle event', 'document_kind': 'contract',
@@ -129,7 +129,7 @@ def test_failed_summary_reuses_parse_index_and_segment_checkpoints(app, monkeypa
     doc = db.session.get(DocumentPreparation, entry['document_id'])
     assert doc.status == 'failed'
     assert doc.indexed_at and doc.parsed_at
-    assert DocumentSummarySegment.query.filter_by(state='ready').count() == 1
+    assert DocumentSummarySegment.query.filter_by(kind='section', state='ready').count() == 1
     monkeypatch.setattr(tasks, 'parse_attachment', lambda *a, **kw: pytest.fail('parse checkpoint was repeated'))
     retried = prep.retry_document(doc)
     assert run(entry)['reason'] == 'already_claimed_or_stale'
@@ -244,7 +244,7 @@ def test_luna_route_budget_and_full_middle_coverage(app, monkeypatch):
     calls = []
     def provider(prompt, schema, **kwargs):
         calls.append((prompt, kwargs))
-        assert summaries.input_tokens(prompt, schema) <= (summaries.REDUCTION_INPUT_LIMIT if schema is summaries.PreparedSummary else summaries.INPUT_LIMIT)
+        assert summaries.input_tokens(prompt, schema) <= (summaries.REDUCTION_INPUT_LIMIT if issubclass(schema, summaries.PreparedSummary) else summaries.INPUT_LIMIT)
         return schema(**prepared_provider(prompt, schema))
     monkeypatch.setattr(summaries, '_call', _real_summary_call)
     monkeypatch.setattr(summaries, 'chat_completion_parse', provider)
@@ -422,7 +422,7 @@ def test_long_unicode_summary_preserves_exact_text_coverage(app, monkeypatch):
     source = '漢字節合約😺 clause ' * 12
     seen = []
     def collect(prompt, schema, **kwargs):
-        if schema is summaries.SectionRecord:
+        if issubclass(schema, summaries.SectionRecord):
             payload = json.loads(prompt.rsplit('\n', 1)[-1])
             seen.append(payload['range'])
         return prepared_provider(prompt, schema)

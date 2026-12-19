@@ -385,3 +385,32 @@ def test_outcomes_distinguish_missing_index_value_and_evidence():
     broad = pages({'a': doc}, arguments(request(queries=['absent'])))[0]
     assert broad['requests'][0]['location_outcomes'][0]['reason'] == 'no_matching_evidence'
     assert not broad['results']
+
+
+@pytest.mark.parametrize('topic,rule,exception', [
+    ('notice period', 'The ordinary notice period is thirty days.',
+     'The notice period for temporary permits is sixty days, overriding Section 1.'),
+    ('maintenance window', 'The ordinary maintenance window permits two hours.',
+     'The maintenance window for a shared cluster is thirty minutes, overriding Section 1.'),
+])
+def test_original_search_and_read_recover_distant_exception_missing_from_navigation(agent, monkeypatch, topic, rule, exception):
+    from backend.database import db
+    from backend.models import DocumentSummarySegment
+    from tests.test_agent_spreadsheets import add_input
+    source = '\n\n'.join([f'Section 1. {rule}', *[
+        f'Section {n}. ' + 'Unrelated administrative background. ' * 50 for n in range(2, 8)],
+        f'Section 8. {exception}'])
+    uid = add_input(agent, monkeypatch, 'operating-requirements.txt', source.encode())
+    assert all(topic not in row.search_text for row in DocumentSummarySegment.query.filter_by(document_id=uid, kind='section'))
+    operation(agent, monkeypatch, 'search_sources', arguments(request('rule-and-exceptions', queries=[topic]), files=[uid]))
+    found = last_result(agent)
+    assert not found.get('error'), found
+    evidence = '\n'.join(result['excerpt'] for result in found['results'])
+    assert rule in evidence and exception in evidence
+    ranges = [span for match in found['matches'] for span in match['ranges']]
+    operation(agent, monkeypatch, 'read_sources', {'artifact_id': None,
+        'ranges': [{'file_id': uid, **span} for span in ranges], 'start': 0, 'end': None})
+    read = last_result(agent)
+    assert not read.get('error'), read
+    assert rule in read['text'] and exception in read['text']
+    assert all(ref['file_id'] == uid for ref in read['references'])

@@ -409,39 +409,43 @@ def test_retrying_extraction_publishes_a_new_immutable_coverage_artifact(app, mo
     assert 'accepted_coverage_gaps' not in selected_snapshot(retried)
 
 
-def test_reduction_budget_retry_is_checkpointed_across_deliveries(app, monkeypatch):
+def test_overview_compact_retry_is_checkpointed_across_deliveries(app, monkeypatch):
     calls = []
     def provider(prompt, schema, **kwargs):
         calls.append((schema, prompt))
-        if schema is summaries.PreparedSummary and 'target 3000 total output tokens' in prompt:
+        if schema is summaries.CompactPreparedSummary and summaries.COMPACT_RETRY not in prompt:
             raise summaries.RecordTooLarge('Simulated overlong output')
         return prepared_provider(prompt, schema)
     monkeypatch.setattr(summaries, '_call', provider)
     entry = receive(admit('A'))
     assert run(entry)['ok']
-    root_calls = [prompt for schema, prompt in calls if schema is summaries.PreparedSummary]
+    root_calls = [prompt for schema, prompt in calls if schema is summaries.CompactPreparedSummary]
     assert len(root_calls) == 2
-    assert sum('target 3000 total output tokens' in prompt for prompt in root_calls) == 1
+    assert sum(summaries.COMPACT_RETRY in prompt for prompt in root_calls) == 1
     assert DocumentSummarySegment.query.filter_by(kind='budget_retry', state='ready').count() == 1
+    assert DocumentSummarySegment.query.filter_by(state='running').count() == 0
 
 
-def test_oversized_section_subdivides_without_repeating_failed_parent(app, monkeypatch):
+def test_oversized_section_retries_compactly_without_subdividing(app, monkeypatch):
     source = ('Source paragraph with payment duties and exceptions.\n\n' * 100)
     monkeypatch.setattr(tasks, 'parse_attachment', lambda *a, **kw: parser.manifest_from_blocks([{'text': source}]))
     calls = []
     def provider(prompt, schema, **kwargs):
-        if schema is summaries.SectionRecord:
+        if schema is summaries.CompactSectionRecord:
             payload = json.loads(prompt.rsplit('\n', 1)[-1])
             bounds = payload['range']; calls.append((bounds['core_start'], bounds['core_end']))
-            if bounds['core_end'] - bounds['core_start'] > 2000:
+            if summaries.COMPACT_RETRY not in prompt:
                 raise summaries.RecordTooLarge('Dense record')
         return prepared_provider(prompt, schema)
     monkeypatch.setattr(summaries, '_call', provider)
     entry = receive(admit('A'))
     assert run(entry)['ok']
     coverage = json.loads(db.session.get(DocumentPreparation, entry['document_id']).coverage_json)
-    assert coverage['completed_segments'] > 1 and coverage['covered_characters'] == len(source)
-    assert all(calls.count(bounds) == 1 for bounds in calls)
+    assert coverage['completed_segments'] == 1 and coverage['covered_characters'] == len(source)
+    assert calls == [(0, len(source)), (0, len(source))]
+    assert coverage['usage']['attempted_calls'] == 3
+    assert coverage['usage']['failed_calls'] == 1
+    assert DocumentSummarySegment.query.filter_by(kind='split').count() == 0
 
 
 def test_oversized_answer_context_reads_complete_sources_in_bounded_batches(app, monkeypatch):
@@ -524,16 +528,16 @@ def test_compact_source_markers_keep_large_coherent_sections(app, monkeypatch):
 
 
 
-def test_manual_retry_resets_exhausted_reduction_attempts(app, monkeypatch):
+def test_manual_retry_resets_compact_recovery_without_losing_diagnostics(app, monkeypatch):
     def oversized(prompt, schema, **kwargs):
-        if schema is summaries.PreparedSummary:
+        if schema is summaries.CompactPreparedSummary:
             raise summaries.RecordTooLarge('Simulated overlong reduction')
         return prepared_provider(prompt, schema)
     monkeypatch.setattr(summaries, '_call', oversized)
     entry = receive(admit('A'))
     assert not run(entry)['ok']
     doc = db.session.get(DocumentPreparation, entry['document_id'])
-    assert DocumentSummarySegment.query.filter_by(kind='budget_retry').count() == 3
+    assert DocumentSummarySegment.query.filter_by(kind='budget_retry').count() == 1
     ready_sections = [row.segment_key for row in DocumentSummarySegment.query.filter_by(kind='section', state='ready')]
     retried = prep.retry_document(doc)
     assert DocumentSummarySegment.query.filter_by(kind='budget_retry').count() == 0
@@ -581,3 +585,322 @@ def test_chat_evidence_keeps_extraction_gaps_without_approval_and_absence_qualif
     assert '"status": "partial"' in evidence and '"page": 4' in evidence
     assert 'No responsive passages were found in the readable content.' in evidence
     assert progress[0]['mode'] == 'exhaustive_fallback'
+
+
+def test_compact_preparation_has_one_call_per_source_section_plus_overview(app, monkeypatch):
+    monkeypatch.setattr(summaries, 'SOURCE_SEGMENT_TOKENS', 80)
+    manifest = parser.manifest_from_blocks([
+        {'text': f'Section {n}. ' + 'Operational conditions and exceptions. ' * 12,
+         'heading': f'Native heading {n}', 'level': 1, 'page': n + 1} for n in range(8)])
+    monkeypatch.setattr(tasks, 'parse_attachment', lambda *a, **kw: manifest)
+    calls = []
+    def provider(prompt, schema, **kwargs):
+        calls.append(schema)
+        assert summaries.COMPACT_RETRY not in prompt
+        return prepared_provider(prompt, schema)
+    monkeypatch.setattr(summaries, '_call', provider)
+    entry = receive(admit('A')); assert run(entry)['ok']
+    doc = db.session.get(DocumentPreparation, entry['document_id'])
+    artifact = db.session.get(DocumentPreparedArtifact, doc.artifact_id)
+    metadata, coverage = json.loads(artifact.result_json), json.loads(artifact.coverage_json)
+    assert calls == [summaries.CompactSectionRecord] * coverage['total_segments'] + [summaries.CompactPreparedSummary]
+    assert coverage['usage']['attempted_calls'] == coverage['total_segments'] + 1
+    assert coverage['usage']['failed_calls'] == coverage['reduction_levels'] == 0
+    assert metadata['summary_basis'] == 'compact_section_navigation'
+    assert metadata['summary_exhaustive'] is coverage['summary_exhaustive'] is False
+    assert metadata['summary_format_revision'] == 4
+    headings = [h for item in metadata['section_outline'] for h in item['source_headings']]
+    assert [h['heading_path'][-1] for h in headings] == [f'Native heading {n}' for n in range(8)]
+    assert all(manifest['text'][h['start']:h['end']] for h in headings)
+    assert not DocumentSummarySegment.query.filter(DocumentSummarySegment.kind.in_(['orientation', 'reduction'])).count()
+    assert prep.catalog(1, 'draft-1')['documents'][0]['coverage']['usage'] == coverage['usage']
+
+
+def test_preparation_respects_known_headings_and_keeps_a_fitting_table(monkeypatch):
+    manifest = parser.manifest_from_blocks([
+        {'text': 'General requirements. ' * 20, 'heading': 'General', 'level': 1},
+        {'text': 'First table condition.', 'table_id': 't1', 'row': 1, 'cell': 1},
+        {'text': 'Exception applies.', 'table_id': 't1', 'row': 2, 'cell': 1},
+        {'text': 'Other requirements. ' * 20, 'heading': 'Other', 'level': 1}])
+    table = [b for b in manifest['blocks'] if b.get('table_id')]
+    monkeypatch.setattr(summaries, 'SOURCE_SEGMENT_TOKENS', 50)
+    spans = summaries.preparation_spans(manifest)
+    assert ''.join(manifest['text'][s['core_start']:s['core_end']] for s in spans) == manifest['text']
+    assert any(s['core_start'] <= table[0]['start'] and s['core_end'] >= table[-1]['end'] for s in spans)
+    other = manifest['blocks'][-1]['start']
+    assert any(s['core_start'] == other for s in spans)
+
+
+def test_input_overflow_splits_before_provider_and_records_its_reason(app, monkeypatch):
+    monkeypatch.setattr(summaries, 'SOURCE_SEGMENT_TOKENS', 1000)
+    monkeypatch.setattr(summaries, 'OVERLAP_TOKENS', 4)
+    manifest = parser.manifest_from_blocks([{'text': f'Unique source block {n}. ' * 3} for n in range(40)])
+    minimal = {'range': summaries._source_span(manifest['text'], 0, manifest['blocks'][0]['end']),
+               'blocks': summaries.source_material(manifest, {'start': 0, 'end': manifest['blocks'][0]['end']})}
+    limit = summaries.input_tokens(summaries._navigation_prompt('A.txt', minimal, summaries.SECTION_INSTRUCTION),
+                                   summaries.CompactSectionRecord) + 180
+    monkeypatch.setattr(summaries, 'INPUT_LIMIT', limit)
+    monkeypatch.setattr(tasks, 'parse_attachment', lambda *a, **kw: manifest)
+    def provider(prompt, schema, **kwargs):
+        assert summaries.input_tokens(prompt, schema) <= kwargs['limit']
+        return prepared_provider(prompt, schema)
+    monkeypatch.setattr(summaries, '_call', provider)
+    entry = receive(admit('A')); assert run(entry)['ok']
+    splits = DocumentSummarySegment.query.filter_by(kind='split', state='ready').all()
+    assert splits
+    assert all(json.loads(s.result_json)['reason'] == 'input_budget' for s in splits)
+    assert all(json.loads(s.result_json)['estimated_input_tokens'] > limit for s in splits)
+    assert DocumentSummarySegment.query.filter_by(state='running').count() == 0
+    coverage = json.loads(db.session.get(DocumentPreparation, entry['document_id']).coverage_json)
+    assert coverage['covered_characters'] == len(manifest['text'])
+    assert coverage['usage']['failed_calls'] == 0
+
+
+@pytest.mark.parametrize('failure', ['length', 'schema', 'incomplete'])
+def test_bad_navigation_gets_only_one_checkpointed_correction(app, monkeypatch, failure):
+    from backend.ai.token_budget import IncompleteStructuredOutput
+    calls = []
+    def provider(prompt, schema, **kwargs):
+        calls.append((prompt, schema))
+        if schema is summaries.CompactSectionRecord:
+            if failure == 'length':
+                raise summaries.RecordTooLarge('Too verbose')
+            if failure == 'incomplete':
+                raise IncompleteStructuredOutput('Incomplete structured output')
+            return {**prepared_provider(prompt, schema), 'summary': 'x' * 1001}
+        return prepared_provider(prompt, schema)
+    monkeypatch.setattr(summaries, '_call', provider)
+    entry = receive(admit('A')); assert not run(entry)['ok']
+    assert len(calls) == 2 and calls[0][1] is calls[1][1] is summaries.CompactSectionRecord
+    assert summaries.COMPACT_RETRY not in calls[0][0] and summaries.COMPACT_RETRY in calls[1][0]
+    assert DocumentPreparedArtifact.query.count() == 0
+    assert DocumentSummarySegment.query.filter_by(kind='split').count() == 0
+    assert DocumentSummarySegment.query.filter_by(state='running').count() == 0
+    receipts = [json.loads(row.result_json) for row in DocumentSummarySegment.query.filter_by(kind='attempt')]
+    assert len(receipts) == 2
+    expected = {'length': 'output_budget', 'schema': 'invalid_output', 'incomplete': 'incomplete_output'}[failure]
+    assert all(row['reason'] == expected and row['outcome'] == 'failed' for row in receipts)
+    doc = db.session.get(DocumentPreparation, entry['document_id'])
+    assert doc.parsed_at and doc.indexed_at and not doc.ready_at
+    assert 'Completed work is retained' in doc.error_message
+    with pytest.raises(prep.PreparationError):
+        selected_snapshot(entry)
+
+
+def test_failure_receipts_survive_retry_without_entering_search_metadata(app, monkeypatch):
+    def outage(prompt, schema, **kwargs):
+        kwargs['diagnostics']['provider_attempts'] = [{
+            'exception_type': 'TimeoutError', 'output_text': 'PRIVATE_PROVIDER_OUTPUT',
+            'issues': [{'loc': ['summary'], 'type': 'too_long', 'input': 'PRIVATE_PROVIDER_OUTPUT'}]}]
+        raise TimeoutError('PRIVATE_PROVIDER_OUTPUT')
+    monkeypatch.setattr(summaries, '_call', outage)
+    entry = receive(admit('A')); assert not run(entry)['ok']
+    attempts = {row.id: row.result_json for row in DocumentSummarySegment.query.filter_by(kind='attempt')}
+    assert len(attempts) == 1
+    receipt = json.loads(next(iter(attempts.values())))
+    assert receipt['exception_type'] == 'TimeoutError' and receipt['reason'] == 'provider_failure'
+    assert receipt['provider_attempts'][0]['issues'] == [{'loc': ['summary'], 'type': 'too_long'}]
+    assert 'PRIVATE_PROVIDER_OUTPUT' not in next(iter(attempts.values()))
+    retried = prep.retry_document(db.session.get(DocumentPreparation, entry['document_id']))
+    monkeypatch.setattr(summaries, '_call', prepared_provider)
+    assert run(retried)['ok']
+    assert all(db.session.get(DocumentSummarySegment, uid).result_json == value for uid, value in attempts.items())
+    assert all(row.search_text is None for row in DocumentSummarySegment.query.filter_by(kind='attempt'))
+    assert all('exception_type' not in row.search_text for row in DocumentSummarySegment.query.filter_by(kind='section'))
+
+
+def test_compact_response_caps_leave_legacy_schemas_unchanged(monkeypatch):
+    from pydantic import ValidationError
+    section = prepared_provider('', summaries.CompactSectionRecord)
+    with pytest.raises(ValidationError):
+        summaries.CompactSectionRecord(**{**section, 'topics': ['topic'] * 9})
+    with pytest.raises(ValidationError):
+        summaries.CompactSectionRecord(**{**section, 'definitions': [{'term': 'x' * 81, 'meaning': 'Meaning'}]})
+    assert summaries.SectionRecord(**{**section, 'summary': 'x' * 1001}).summary == 'x' * 1001
+    schema = summaries.CompactSectionRecord.model_json_schema()
+    assert schema['properties']['topics']['maxItems'] == 8
+    assert schema['properties']['summary']['maxLength'] == 1000
+    observed = []
+    def provider(prompt, response_schema, **kwargs):
+        observed.append(kwargs)
+        return response_schema(**prepared_provider(prompt, response_schema))
+    monkeypatch.setattr(summaries, 'chat_completion_parse', provider)
+    for response_schema in (summaries.CompactSectionRecord, summaries.CompactPreparedSummary):
+        summaries._call('Navigation input', response_schema)
+    assert all(call['retry_invalid_output'] is False and call['raise_on_incomplete'] is True for call in observed)
+    assert all(call['model'] == 'gpt-6-luna' and call['reasoning_effort'] == 'medium' for call in observed)
+
+
+def test_large_navigation_keeps_all_leaf_records_and_original_headings(app, monkeypatch):
+    monkeypatch.setattr(summaries, 'SOURCE_SEGMENT_TOKENS', 24)
+    monkeypatch.setattr(summaries, 'REDUCTION_INPUT_LIMIT', 7200)
+    manifest = parser.manifest_from_blocks([
+        {'text': 'Source content. ' * 7, 'heading': f'Heading {n}', 'level': 1} for n in range(14)])
+    monkeypatch.setattr(tasks, 'parse_attachment', lambda *a, **kw: manifest)
+    def provider(prompt, schema, **kwargs):
+        value = prepared_provider(prompt, schema)
+        if schema is summaries.CompactSectionRecord and 'source_blocks' in prompt:
+            value.update(summary='Available operational requirements and qualifications. ' * 16,
+                         topics=[f'Topic {n} addresses operational requirements and qualifications.' for n in range(8)])
+        return value
+    monkeypatch.setattr(summaries, '_call', provider)
+    entry = receive(admit('A')); assert run(entry)['ok']
+    doc = db.session.get(DocumentPreparation, entry['document_id'])
+    artifact = db.session.get(DocumentPreparedArtifact, doc.artifact_id)
+    coverage, metadata = json.loads(artifact.coverage_json), json.loads(artifact.result_json)
+    assert coverage['reduction_levels'] >= 1
+    assert len(metadata['section_keys']) == coverage['completed_segments']
+    assert len(metadata['section_keys']) == DocumentSummarySegment.query.filter_by(kind='section', state='ready').count()
+    assert len(json.loads(artifact.manifest_json)['orientation']['headings']) == 14
+    assert coverage['covered_characters'] == len(manifest['text'])
+
+
+@pytest.mark.parametrize('suffix', ['pdf', 'docx'])
+def test_small_native_documents_prepare_without_ocr(app, monkeypatch, tmp_path, suffix):
+    path = tmp_path / ('native.' + suffix)
+    if suffix == 'pdf':
+        import fitz
+        document = fitz.open()
+        for n in range(3):
+            page = document.new_page()
+            page.insert_text((50, 70), f'Native section {n + 1}. A condition applies unless the stated exception is met.')
+        document.save(path); document.close()
+    else:
+        from docx import Document
+        document = Document()
+        document.add_heading('Operative conditions', 1)
+        document.add_paragraph('A condition applies unless the stated exception is met.')
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = 'Requirement'; table.cell(0, 1).text = 'Exception'
+        table.cell(1, 0).text = 'Notice'; table.cell(1, 1).text = 'Written consent'
+        document.save(path)
+    monkeypatch.setattr(parser, '_ocr', lambda *a: pytest.fail('Native test must not invoke OCR'))
+    monkeypatch.setattr(tasks, 'parse_attachment', parser.parse_attachment)
+    data = path.read_bytes()
+    group = prep.admit_group(1, 'chat', 'draft-1', suffix, [{
+        'client_upload_id': suffix, 'filename': path.name, 'file_size': len(data)}])
+    entry = receive(group, data=data); assert run(entry)['ok']
+    doc = db.session.get(DocumentPreparation, entry['document_id'])
+    original = UploadedFiles.query.filter_by(unique_id=entry['document_id']).one().content
+    assert 'unless the stated exception' in original
+    manifest = json.loads(doc.parse_manifest_json)
+    assert manifest['extraction']['status'] == 'complete'
+    if suffix == 'pdf':
+        assert [p['status'] for p in manifest['extraction']['outcomes']] == ['native'] * 3
+    else:
+        assert any(b.get('table_id') for b in manifest['blocks'])
+
+
+def test_older_ready_preparations_remain_readable_without_backfill(app, monkeypatch):
+    entry = receive(admit('A')); assert run(entry)['ok']
+    doc = db.session.get(DocumentPreparation, entry['document_id'])
+    artifact = db.session.get(DocumentPreparedArtifact, doc.artifact_id)
+    # Construct a historical-format fixture in the isolated test database.
+    for name in ('result_json', 'card_json', 'coverage_json'):
+        value = json.loads(getattr(artifact, name)); value['summary_format_revision'] = 3
+        value.pop('summary_basis', None); value.pop('summary_exhaustive', None)
+        setattr(artifact, name, json.dumps(value))
+    db.session.commit()
+    frozen = (artifact.result_json, artifact.card_json, artifact.coverage_json)
+    monkeypatch.setattr(summaries, '_call', lambda *a, **kw: pytest.fail('Historical artifact was regenerated'))
+    assert prep.catalog(1, 'draft-1')['documents'][0]['status'] == 'ready'
+    snapshot = selected_snapshot(entry)
+    accepted = retrieval.authorized_artifacts(snapshot, include_source=True)[entry['document_id']]
+    assert accepted['artifact']['summary_format_revision'] == 3
+    db.session.refresh(artifact)
+    assert frozen == (artifact.result_json, artifact.card_json, artifact.coverage_json)
+
+
+@pytest.mark.parametrize('refusal', [False, True])
+def test_invalid_output_is_distinguished_from_terminal_refusal(monkeypatch, refusal):
+    def provider(prompt, schema, **kwargs):
+        kwargs['diagnostics']['provider_attempts'] = [
+            {'issues': [{'loc': ['summary'], 'type': 'too_long'}]},
+            {'response_status': 'completed', 'response_refusal': refusal}]
+        return None
+    monkeypatch.setattr(summaries, 'chat_completion_parse', provider)
+    expected = ValueError if refusal else summaries.InvalidNavigationOutput
+    with pytest.raises(expected) as error:
+        summaries._call('Input', summaries.CompactSectionRecord)
+    if refusal:
+        assert not isinstance(error.value, summaries.InvalidNavigationOutput)
+
+
+def test_text_only_hundred_thousand_token_preparation_uses_five_mocked_calls(monkeypatch):
+    source = 'Administrative background details. ' * 25000
+    manifest = parser.manifest_from_blocks([{'text': source}])
+    assert 90_000 <= summaries.token_count(source) <= 110_000
+    seen, cache = [], {}
+    def provider(prompt, schema, **kwargs):
+        seen.append(schema)
+        assert summaries.input_tokens(prompt, schema) <= kwargs['limit']
+        return prepared_provider(prompt, schema)
+    def checkpoint(key, value=None):
+        if value is not None and '_work' not in value and '_outcome' not in value:
+            cache[key] = value
+        return cache.get(key)
+    monkeypatch.setattr(summaries, '_call', provider)
+    result, coverage = summaries.summarize_document(source, 'large-native-text.txt', checkpoint,
+                                                   source_hash='synthetic-source', manifest=manifest)
+    assert seen == [summaries.CompactSectionRecord] * 4 + [summaries.CompactPreparedSummary]
+    assert coverage['usage']['calls'] == coverage['usage']['attempted_calls'] == 5
+    assert coverage['covered_characters'] == len(source)
+    assert len(result['section_keys']) == 4 and coverage['reduction_levels'] == 0
+
+
+def test_definition_references_and_original_definition_remain_available(app, monkeypatch):
+    definition = 'Qualifying Day means a weekday excluding announced closure dates.'
+    manifest = parser.manifest_from_blocks([
+        {'text': definition, 'heading': 'Definitions', 'level': 1},
+        {'text': 'Background. ' * 180, 'heading': 'Background', 'level': 1},
+        {'text': 'Delivery must occur within five Qualifying Days.', 'heading': 'Delivery', 'level': 1}])
+    monkeypatch.setattr(summaries, 'SOURCE_SEGMENT_TOKENS', 80)
+    monkeypatch.setattr(tasks, 'parse_attachment', lambda *a, **kw: manifest)
+    def provider(prompt, schema, **kwargs):
+        value = prepared_provider(prompt, schema)
+        if schema is summaries.CompactSectionRecord and definition in prompt:
+            value['definitions'] = [{'term': 'Qualifying Day', 'meaning': 'A weekday excluding announced closure dates.'}]
+        return value
+    monkeypatch.setattr(summaries, '_call', provider)
+    entry = receive(admit('A')); assert run(entry)['ok']
+    doc = db.session.get(DocumentPreparation, entry['document_id'])
+    artifact = json.loads(db.session.get(DocumentPreparedArtifact, doc.artifact_id).result_json)
+    records = [json.loads(r.result_json) for r in DocumentSummarySegment.query.filter_by(kind='section', state='ready')]
+    references = [ref for record in records for term in record['definitions'] for ref in term['source_ranges']]
+    assert any(definition in manifest['text'][ref['start']:ref['end']] for ref in references)
+    artifact['_document_id'] = entry['document_id']
+    spans = retrieval._selected_spans(manifest, artifact, ['Qualifying Day'], False, bounded_original=True)
+    original = '\n'.join(manifest['text'][span['start']:span['end']] for span in spans)
+    assert definition in original and 'five Qualifying Days' in original
+
+
+def test_preflight_reserves_compact_retry_framing_before_first_call(monkeypatch):
+    monkeypatch.setattr(summaries, 'OVERLAP_TOKENS', 4)
+    manifest = parser.manifest_from_blocks([
+        {'text': 'First source requirement. ' * 80}, {'text': 'Second source requirement. ' * 80}])
+    original = manifest['text']
+    planned = summaries.preparation_spans(manifest)
+    assert len(planned) == 1
+    payload = {'range': planned[0], 'blocks': summaries.source_material(manifest, planned[0])}
+    first_size = summaries.input_tokens(summaries._navigation_prompt('tight.txt', payload, summaries.SECTION_INSTRUCTION),
+                                       summaries.CompactSectionRecord)
+    monkeypatch.setattr(summaries, 'INPUT_LIMIT', first_size + 1)
+    seen, cache = [], {}
+    def provider(prompt, schema, **kwargs):
+        if schema is summaries.CompactSectionRecord:
+            span = json.loads(prompt.rsplit('\n', 1)[-1])['range']
+            seen.append((span['core_start'], span['core_end']))
+            if summaries.COMPACT_RETRY not in prompt:
+                raise summaries.RecordTooLarge('Compact correction required')
+        return prepared_provider(prompt, schema)
+    def checkpoint(key, value=None):
+        if value is not None and '_work' not in value and '_outcome' not in value:
+            cache[key] = value
+        return cache.get(key)
+    monkeypatch.setattr(summaries, '_call', provider)
+    _, coverage = summaries.summarize_document(original, 'tight.txt', checkpoint,
+                                             source_hash='tight-budget', manifest=manifest)
+    assert (0, len(original)) not in seen
+    assert coverage['completed_segments'] == 2
+    assert len(seen) == 4
+    assert coverage['covered_characters'] == len(original)

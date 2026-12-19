@@ -230,7 +230,7 @@ def compact_coverage(coverage):
     outcomes = extraction.get('outcomes') or []
     fields = ('preparation_version', 'summary_format_revision', 'model', 'source_tokens', 'covered_tokens', 'total_segments',
               'completed_segments', 'source_characters', 'covered_characters', 'generated_at',
-              'summary_basis', 'summary_exhaustive', 'profile_tokens')
+              'summary_basis', 'summary_exhaustive', 'profile_tokens', 'reduction_levels', 'usage')
     return {**{k: coverage[k] for k in fields if k in coverage}, 'extraction': {
         'status': extraction.get('status', 'unverified'), 'gap_fingerprint': extraction.get('gap_fingerprint'),
         'gap_count': len(extraction.get('gaps', [])), 'gaps': extraction.get('gaps', [])[:3],
