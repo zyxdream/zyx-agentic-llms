@@ -1050,11 +1050,12 @@ def advance(self, workflow_id):
                         from backend.util.research_follow_up import recovery_choices
                         result['available_choices'] = recovery_choices(row, getattr(args, 'question_id', None))
                         if step.name == 'save_gap_plan':
-                            from backend.util.gap_plan import _filenames
+                            from backend.util.gap_plan import _filenames, source_choices
                             data = json.loads(row.data_json)
                             result['available_choices']['explicit_input_sources'] = sorted({
                                 'assignment', *_filenames(data),
                                 *(item['file_id'] for item in data['document_snapshot']['files'])})
+                            result['available_choices']['explicit_input_source_groups'] = source_choices(row)
 
                 rejection_key = result.get('rejection_key') if step.name == 'complete_task' else None
                 if rejection_key:

@@ -430,6 +430,81 @@ def test_rejected_plan_leaves_no_partial_questions_or_plan_artifacts(agent, monk
     assert AgentArtifact.query.filter_by(run_id=agent.id, kind='research_follow_up').count() == 0
 
 
+def test_plan_source_draft_alias_has_actionable_guidance_and_recovers(agent, monkeypatch):
+    configure_legal(agent, monkeypatch)
+    args = plan_arguments()
+    args['explicit_inputs'] = [{'item': 'Current draft already addresses the issue.', 'source': 'current_draft'}]
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    result = last_result(agent)
+    assert result['error'] and result['code'] == 'research_invalid_artifact'
+    assert result['issues'][0] == {'path': ['explicit_inputs', 0, 'source'],
+                                   'code': 'draft_alias_not_source', 'received': 'current_draft'}
+    assert 'editable working draft' in result['message']
+    assert 'objective' in result['next_action'] and 'scope_limits' in result['next_action']
+    assert 'not source' in result['next_action']
+    groups = result['available_choices']['explicit_input_source_groups']
+    assert groups['assignment'] == ['assignment', 'user request']
+    file_id = json.loads(agent.data_json)['document_snapshot']['files'][0]['file_id']
+    assert any(item['file_id'] == file_id and item['filename'] for item in groups['uploaded_sources'])
+    assert isinstance(groups['original_reads'], list)
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='gap_plan').count() == 0
+    assert research_follow_up.context(agent) == []
+    args['explicit_inputs'][0]['source'] = 'assignment'
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    assert last_result(agent)['kind'] == 'gap_plan'
+
+
+def test_plan_source_rejects_unknown_generated_and_unreturned_artifacts(agent, monkeypatch):
+    from uuid import uuid4
+
+    from backend.models import AgentStep
+    from backend.util import workspace_service as service
+
+    configure_legal(agent, monkeypatch)
+    unknown = '00000000-0000-0000-0000-000000000000'
+    args = plan_arguments()
+    args['explicit_inputs'] = [{'item': 'Unknown record.', 'source': unknown}]
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    result = last_result(agent)
+    assert result['issues'][0]['code'] == 'not_available'
+    assert unknown in result['message'] and 'not an available original source/read artifact' in result['message']
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='gap_plan').count() == 0
+
+    saved = save_plan(agent, monkeypatch, supersedes=None)
+    args = plan_arguments(supersedes=saved['artifact_id'])
+    args['explicit_inputs'] = [{'item': 'Prior saved plan.', 'source': saved['artifact_id']}]
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    result = last_result(agent)
+    assert result['issues'][0]['code'] == 'non_original_artifact'
+    assert 'saved gap_plan artifact' in result['message']
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='gap_plan').count() == 1
+
+    step = AgentStep.query.filter_by(run_id=agent.id, state='ready').order_by(AgentStep.sequence.desc()).first()
+    source_id = str(uuid4())
+    db.session.add(AgentArtifact(id=source_id, run_id=agent.id, step_id=step.id, kind='source',
+                                 content_json='{}', created_at=service.now()))
+    db.session.commit()
+    args['explicit_inputs'] = [{'item': 'Unreturned source artifact.', 'source': source_id}]
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    result = last_result(agent)
+    assert result['issues'][0]['code'] == 'not_original_read'
+    assert 'not returned by a successful original read' in result['message']
+
+
+def test_plan_source_location_suffix_points_to_item(agent, monkeypatch):
+    configure_legal(agent, monkeypatch)
+    args = plan_arguments()
+    args['explicit_inputs'] = [{'item': 'Assignment discussion.', 'source': 'assignment, Section 1'}]
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    result = last_result(agent)
+    assert result['issues'][0]['code'] == 'location_in_source'
+    assert 'put section/page locations in item, not source' in result['message']
+    assert 'not source' in result['next_action']
+    args['explicit_inputs'][0]['source'] = 'assignment'
+    assert operation(agent, monkeypatch, 'save_gap_plan', args) == {'continued': True}
+    assert last_result(agent)['kind'] == 'gap_plan'
+
+
 def test_comparison_generators_inherit_legal_plan_requirement_and_block_judging(client, monkeypatch):
     from types import SimpleNamespace
 

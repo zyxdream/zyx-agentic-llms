@@ -1478,7 +1478,15 @@ Supplied-materials-only restrictions are checked before external retrieval.
 The plan remains visible through compaction and Retry. Ordinary reads advance
 the investigation. Assignment clarifications and changed source versions require
 a current plan, and new material questions can be added while retaining prior
-identifiers. Legal source search accepts `research_id=null` to begin from an
+identifiers. `explicit_inputs.source` accepts only `assignment`, `user request`,
+an authorized uploaded filename or file ID, or an artifact ID returned by a
+successful original `read_sources`/`read_authority` call. Editable draft aliases
+(`current_draft`, `working_draft`), generated drafts, analyses, search results and
+navigation artifacts are not factual record sources; current draft state belongs
+in `objective`/`scope_limits` and section/page locations belong in `item`.
+Rejected source references remain recoverable observations with the failing field
+path and grouped choices; they do not save partial plans or open follow-up
+questions. Legal source search accepts `research_id=null` to begin from an
 issue question. An optional saved-draft review receives the latest plan and original
 evidence and accounts for each material issue. Its reference is bound to that plan.
 Delivered work includes the verified follow-up findings and remaining limitations;

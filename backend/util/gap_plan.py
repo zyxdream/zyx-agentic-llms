@@ -29,6 +29,10 @@ GENERAL_PROCEDURE = (
     'Prepare an initial issue plan using the assignment, actual user clarifications, and available original material.\n'
     'Establish the requested decision or deliverable, relevant context, and source restrictions. Identify the facts, '
     'claims, constraints, and assumptions explicitly provided, with their source references.\n'
+    'Explicit input sources are limited to assignment, uploaded file IDs or filenames, and artifact IDs returned by '
+    'successful original reads. Do not use current_draft, working_draft, generated drafts, analyses, search results '
+    'or navigation artifacts as explicit record sources; describe current draft state in objective or scope_limits '
+    'and put section or page locations in item, not source.\n'
     'Consider what could change the result, including unmet prerequisites, silent defaults, failure conditions, '
     'dependencies, conflicting constraints, missing evidence, and alternative explanations. Use relevant domain '
     'knowledge to propose questions whose applicability requires verification.\n'
@@ -53,7 +57,7 @@ PLAN_TOOLS = EXTERNAL_TOOLS | {'create_draft', 'revise_draft', 'analyze_material
 class PlanInput(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     item: str = Field(min_length=1, pattern=r'\S')
-    source: str = Field(min_length=1, pattern=r'\S', description='Exactly assignment, an authorized file ID or filename, or a saved original-read artifact ID. Do not append section/page labels; put locations in item.')
+    source: str = Field(min_length=1, pattern=r'\S', description='Exactly assignment, user request, an authorized uploaded file ID or filename, or a saved original-read artifact ID returned by a successful read_sources or read_authority call. Do not use current_draft, working_draft, drafts, analyses, search/research/navigation artifacts, or append section/page labels; put locations in item and current draft state in objective or scope_limits.')
 
 
 class PlanGap(BaseModel):
@@ -158,6 +162,31 @@ def _filenames(data):
     ids = [item['file_id'] for item in data.get('document_snapshot', {}).get('files', [])]
     return [name for name, in UploadedFiles.query.with_entities(UploadedFiles.original_filename)
             .filter(UploadedFiles.unique_id.in_(ids))] if ids else []
+
+
+def _uploaded_file_choices(data):
+    files = data.get('document_snapshot', {}).get('files', [])
+    ids = [item['file_id'] for item in files]
+    names = {}
+    if ids:
+        names = dict(UploadedFiles.query.with_entities(UploadedFiles.unique_id, UploadedFiles.original_filename)
+                     .filter(UploadedFiles.unique_id.in_(ids)).all())
+    return [{'file_id': item['file_id'], 'filename': names.get(item['file_id'])} for item in files]
+
+
+def _original_read_ids(row):
+    return [item['evidence_artifact_id'] for item in research_follow_up.recovery_choices(row, None)['original_reads']]
+
+
+def source_choices(row):
+    """Group authorized explicit-input sources for recovery feedback."""
+    data = row_data(row)
+    reads = research_follow_up.recovery_choices(row, None)['original_reads']
+    return {
+        'assignment': ['assignment', 'user request'],
+        'uploaded_sources': _uploaded_file_choices(data),
+        'original_reads': [{'artifact_id': item['evidence_artifact_id'], 'kind': item['kind']} for item in reads],
+    }
 
 
 def admission(data, prior=None):
@@ -312,27 +341,69 @@ def require_plan_for_tool(row, step, name):
     return None
 
 
+def _source_error(index, source, issue_code, message, next_action):
+    return ToolExecutionError('research_invalid_artifact', message,
+        issues=[{'path': ['explicit_inputs', index, 'source'], 'code': issue_code, 'received': source}],
+        next_action=next_action)
+
+
 def _validate_sources(ops, inputs):
     files = ops.snapshot.get('files', [])
     available = {item['file_id'] for item in files}
     available.update(_filenames(ops.data))
     available.update(('assignment', 'user request'))
+    read_ids = None
     for index, item in enumerate(inputs):
-        if item.source in available:
+        source = item.source
+        if source in available:
             continue
+        normalized = source.strip().casefold()
+        if normalized in {'current_draft', 'working_draft', 'current draft', 'working draft', 'draft'}:
+            raise _source_error(index, source, 'draft_alias_not_source',
+                f'`{source}` refers to the editable working draft, not an original record source. '
+                'Describe current draft state in objective or scope_limits; cite assignment, an uploaded filename/file ID, '
+                'or an original-read artifact ID as the explicit input source.',
+                'Put current draft or analysis state in objective/scope_limits. In explicit_inputs.source use assignment, '
+                'an uploaded filename/file ID, or a successful original-read artifact ID from available_choices. '
+                'Put section/page locations in item, not source.')
+        if read_ids is None:
+            read_ids = _original_read_ids(ops.row)
+        candidates = [value for value in (*sorted(available), *read_ids) if value]
+        if any(source.startswith(value) and len(source) > len(value) and source[len(value)] in {',', ';', ':', ' '}
+               for value in candidates):
+            raise _source_error(index, source, 'location_in_source',
+                'Use the exact assignment, uploaded filename/file ID, or original-read artifact ID in source; '
+                'put section/page locations in item, not source.',
+                'Copy the exact assignment, uploaded filename/file ID, or original-read artifact ID into source; '
+                'put section/page locations in item, not source.')
         try:
-            artifact, step, value = research_follow_up._get_artifact(ops.row, item.source, allow_earlier=True)
-        except ToolExecutionError as exc:
-            for issue in exc.details['issues']:
-                issue['path'] = ['explicit_inputs', index, 'source']
-            exc.details['next_action'] = ('Copy an exact assignment, file ID, filename or original-read artifact ID '
-                                          'from available_choices. Put section/page locations in item, not source.')
-            raise
-        if not research_follow_up._returned_original(step, artifact.id,
-                'passage_artifact_id' if artifact.kind == 'authority_source' else 'artifact_id'):
-            raise ValueError('Explicit inputs must name the assignment, an authorized file, or an original read.')
+            artifact, step, value = research_follow_up._get_artifact(ops.row, source, allow_earlier=True)
+        except ToolExecutionError:
+            raise _source_error(index, source, 'not_available',
+                f'`{source}` is not an available original source/read artifact in this assignment. '
+                'Use assignment, an uploaded filename/file ID, or a successful original-read artifact ID from available_choices.',
+                'Copy an exact assignment, uploaded filename/file ID, or original-read artifact ID from available_choices; '
+                'put section/page locations in item, not source. Describe current draft or generated-analysis state in '
+                'objective or scope_limits.') from None
+        except ValueError as exc:
+            raise _source_error(index, source, 'not_available',
+                f'`{source}` is not an available original source/read artifact in this assignment. {exc}',
+                'Copy an exact assignment, uploaded filename/file ID, or original-read artifact ID from available_choices; '
+                'put section/page locations in item, not source.') from None
         if artifact.kind not in ('source', 'authority_source'):
-            raise ValueError('Generated summaries and analyses cannot establish explicit record inputs.')
+            raise _source_error(index, source, 'non_original_artifact',
+                f'`{source}` is a saved {artifact.kind} artifact, not an original source or original-read passage. '
+                'Use assignment, an uploaded filename/file ID, or a successful original-read artifact ID; '
+                'describe current draft or analysis state in objective or scope_limits.',
+                'Use assignment, an uploaded filename/file ID, or an original-read artifact from available_choices. '
+                'Do not put draft, analysis, search or navigation artifacts in explicit_inputs.source.')
+        field = 'passage_artifact_id' if artifact.kind == 'authority_source' else 'artifact_id'
+        if not research_follow_up._returned_original(step, artifact.id, field):
+            raise _source_error(index, source, 'not_original_read',
+                f'`{source}` was not returned by a successful original read. Use the artifact ID returned by '
+                'read_sources or read_authority, or cite assignment or an uploaded filename/file ID.',
+                'Copy the artifact ID returned by read_sources or read_authority from available_choices; '
+                'put section/page locations in item, not source.')
 
 
 def save(ops, args):

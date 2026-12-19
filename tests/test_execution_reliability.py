@@ -271,10 +271,15 @@ def test_issue_plan_source_error_identifies_field_and_available_choices(source_d
     operation(source_draft, monkeypatch, 'save_gap_plan', args)
     error = last_result(source_draft)
     assert error['error'] and error['has_error_details']
+    assert error['code'] == 'research_invalid_artifact'
     assert error['issues'][0]['path'] == ['explicit_inputs', 0, 'source']
     assert 'assignment' in error['available_choices']['explicit_input_sources']
     assert source.id in [item['evidence_artifact_id'] for item in error['available_choices']['original_reads']]
     assert 'not source' in error['next_action']
+    groups = error['available_choices']['explicit_input_source_groups']
+    assert groups['assignment'] == ['assignment', 'user request']
+    assert {'file_id', 'filename'} <= set(groups['uploaded_sources'][0])
+    assert {'artifact_id', 'kind'} <= set(groups['original_reads'][0])
     args['explicit_inputs'][0]['source'] = source.id
     operation(source_draft, monkeypatch, 'save_gap_plan', args)
     assert last_result(source_draft)['kind'] == 'gap_plan'
