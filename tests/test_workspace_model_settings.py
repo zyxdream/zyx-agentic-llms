@@ -9,15 +9,15 @@ from backend.models import WorkspaceRun
 from tests.test_workspace_api import client, new_chat
 
 
-def test_default_settings_assign_logic_roles_to_sol():
+def test_default_settings_assign_research_and_logic_roles_to_sol():
     settings = model_settings.load_model_settings()
     assert settings['model_settings_version'] == 2
     assert settings['roles']['preparation'] == {
         'provider': 'openai', 'model': 'gpt-6-luna', 'effort': 'medium'}
-    for role in ('controller', 'analysis', 'writer'):
+    for role in ('controller', 'analysis', 'writer', 'research'):
         assert settings['roles'][role]['model'] == 'gpt-6.2-sol'
         assert settings['roles'][role]['effort'] == 'medium'
-    for role in ('research', 'search', 'utility', 'court_format'):
+    for role in ('search', 'utility', 'court_format'):
         assert settings['roles'][role]['model'] == 'gpt-6-luna'
 
 
@@ -56,6 +56,8 @@ def test_new_run_saves_one_model_settings_snapshot(client):
     assert 'assistant_mode' not in data
     assert data['model_settings']['roles']['controller']['model'] == 'gpt-6.2-sol'
     assert data['model_settings']['roles']['writer']['model'] == 'gpt-6.2-sol'
+    assert data['model_settings']['roles']['research'] == {
+        'provider': 'openai', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
     assert data['model_settings']['roles']['preparation']['model'] == 'gpt-6-luna'
 
 
@@ -104,6 +106,7 @@ def test_saved_sol61_settings_remain_frozen_after_sol62_upgrade():
     previous = model_settings.attach_model_settings({'query': 'An older saved run.'})
     for role in ('controller', 'analysis', 'writer'):
         previous['model_settings']['roles'][role]['model'] = 'gpt-6.1-sol'
+    previous['model_settings']['roles']['research']['model'] = 'gpt-6-luna'
     previous['model_selection'].update(model='gpt-6.1-sol', label='OpenAI GPT-6.1 Sol')
     resumed = model_settings.attach_model_settings({'query': 'An older saved run.'}, previous=previous)
     assert resumed['model_settings'] == previous['model_settings']

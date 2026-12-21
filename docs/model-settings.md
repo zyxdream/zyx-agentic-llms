@@ -25,7 +25,7 @@ environment overrides only when a deployment needs a different value.
 | `controller` | `gpt-6.2-sol` | medium | Next-action and tool-choice decisions |
 | `analysis` | `gpt-6.2-sol` | medium | `analyze_material` findings |
 | `writer` | `gpt-6.2-sol` | medium | `create_draft` and `revise_draft` |
-| `research` | `gpt-6-luna` | medium | Authority discovery and legal-source search |
+| `research` | `gpt-6.2-sol` | medium | Authority discovery and legal-source search |
 | `search` | `gpt-6-luna` | medium | Standalone web-search synthesis |
 | `utility` | `gpt-6-luna` | medium | Compaction, conversation brief, editor-write check |
 | `court_format` | `gpt-6-luna` | medium | Pleading format resolution |

@@ -25,7 +25,7 @@
     },
     "research": {
       "provider": "openai",
-      "model": "gpt-6-luna",
+      "model": "gpt-6.2-sol",
       "effort": "medium"
     },
     "search": {
