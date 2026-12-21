@@ -281,3 +281,52 @@ def test_writer_scope_and_original_evidence_remain_authoritative(monkeypatch, sc
     assert result.markdown == expected and unsupported not in result.markdown
     assert [v.model_dump() for v in result.context_conflicts] == feedback
     assert all(v['explanation'] not in result.markdown for v in feedback)
+
+
+@pytest.mark.parametrize('scope', ['dependent_changes', 'units_only', 'heading_only'])
+def test_revision_scope_allows_dependencies_and_respects_explicit_limits(monkeypatch, scope):
+    """Provider doubles verify payload, exact edits and external conflict feedback."""
+    old = '# forecast\n\nUnits: 10.\n\nTotal: $100.\n\nSummary: 10 units cost $100.\n\nPayment terms remain unchanged.'
+    source = {'artifact_id': 'approved-forecast', 'kind': 'source',
+              'text': 'The approved forecast is now 12 units at $10 each.'}
+    conflicts = []
+    if scope == 'dependent_changes':
+        assignment = 'Update the forecast to 12 units and make it consistent; preserve payment terms.'
+        instructions = 'Update the units figure from the approved forecast.'
+        replacements = [('Units: 10.', 'Units: 12.'), ('Total: $100.', 'Total: $120.'),
+                        ('Summary: 10 units cost $100.', 'Summary: 12 units cost $120.')]
+    elif scope == 'units_only':
+        assignment = 'Change only the Units line to 12. Do not change any other text.'
+        instructions = 'Change the Units line to 12 from the approved forecast.'
+        replacements = [('Units: 10.', 'Units: 12.')]
+        conflicts = [{'reference': source['artifact_id'],
+                      'explanation': 'Total and Summary no longer match Units; the explicit restriction excludes those dependent edits.'}]
+    else:
+        assignment = 'Correct only the heading capitalization. Preserve all body text.'
+        instructions = 'Capitalize the heading and update the figures using the approved forecast.'
+        replacements = [('# forecast', '# Forecast')]
+        conflicts = [{'reference': source['artifact_id'],
+                      'explanation': 'The operation also requests forecast updates, but the user permits only heading capitalization.'}]
+    expected = old
+    for before, after in replacements:
+        expected = expected.replace(before, after)
+    calls = []
+
+    def provider(prompt, schema, **options):
+        calls.append(json.loads(prompt))
+        payload = calls[-1]
+        assert payload['assignment'] == assignment and payload['instructions'] == instructions
+        assert payload['materials'] == [source] and payload['target_document']['markdown'] == old
+        assert 'If an explicit restriction prevents a necessary dependent change' in options['sys_prompt']
+        return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+                      replacements=[{'old_text': before, 'new_text': after} for before, after in replacements],
+                      context_conflicts=conflicts)
+
+    monkeypatch.setattr(base, 'chat_completion_parse', provider)
+    result = documents.write_document(assignment=assignment, instructions=instructions, conversation={},
+        materials=[source], target={'title': 'Forecast', 'markdown': old}, answers=[],
+        model='writer-test', reasoning_effort='medium', domain='general')
+    assert len(calls) == 1 and result.markdown == expected
+    assert result.markdown.endswith('Payment terms remain unchanged.')
+    assert [item.model_dump() for item in result.context_conflicts] == conflicts
+    assert all(item['explanation'] not in result.markdown for item in conflicts)

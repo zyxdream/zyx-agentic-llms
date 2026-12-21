@@ -690,6 +690,114 @@ def test_purpose_is_per_operation_and_legacy_use_stays_unspecified(agent, monkey
     assert json.loads(db.session.get(AgentArtifact,uid).content_json).get('use_in_this_operation') is None
 
 
+@pytest.mark.parametrize('use_production_facts', [True, False], ids=['research-revision', 'background-only'])
+def test_successive_edits_preserve_requested_scope_and_material_roles(
+        agent, monkeypatch, use_production_facts):
+    """Mocked choices exercise source roles and cumulative edits, not model judgment."""
+    from tests.test_research_follow_up import read_document
+
+    assignment = ('Use the new production validation and approval record to update the findings, recommendation '
+                  'and corresponding action where justified. Preserve commercial terms.' if use_production_facts else
+                  'Update the background comparison and its findings using the pilot result only. '
+                  'Do not use this record to establish current production readiness; preserve the recommendation, '
+                  'action and commercial terms.')
+    data = json.loads(agent.data_json)
+    data.update(query=assignment, _research_follow_up=False)
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    record = ('The pilot passed validation. The production validation passed on March 7. '
+              'The release owner approved production after that validation.')
+    source = read_document(agent, monkeypatch, 'rollout-record.txt', record)
+    original_source = db.session.get(AgentArtifact, source).content_json
+    body = ('# Cutover memo\n\n## Findings\n\nProduction readiness is unconfirmed.\n\n'
+            '## Recommendation\n\nHold the production rollout.\n\n'
+            '## Action\n\nObtain a production validation report.\n\n'
+            '## Background\n\nComparison pending.\n\n'
+            '## Commercial terms\n\nPayment terms remain unchanged.')
+    with monkeypatch.context() as setup:
+        setup.setattr(drafts, 'write_document', lambda **kw: drafts.MarkdownDraftResult(
+            title='Cutover memo', markdown=body, update_court_format=False))
+        operation(agent, monkeypatch, 'create_draft', {
+            'instructions': 'Save the existing memo as the working copy for revision.',
+            'material_ids': [], 'domain': 'general'})
+    initial_id = last_result(agent)['artifact_id']
+    initial = db.session.get(AgentArtifact, initial_id).content_json
+    boundary = tasks.steps(agent).order_by(None).order_by(AgentStep.sequence.desc()).first().sequence
+    if use_production_facts:
+        purpose = ('Use production validation and owner approval for the current readiness assessment; '
+                   'the pilot result supplies background comparison only.')
+        edits = [[('Production readiness is unconfirmed.', 'Production validation passed and the owner approved rollout.'),
+                  ('Hold the production rollout.', 'Proceed with the approved production rollout.')],
+                 [('Obtain a production validation report.', 'Schedule the approved production rollout.')]]
+        instructions = ['Update Findings and Recommendation from the production validation and approval; preserve other sections.',
+                        'Update Action to match the revised recommendation; preserve other sections.']
+    else:
+        purpose = ('Use the pilot result as background comparison only. Do not use this record '
+                   'to establish current production readiness.')
+        edits = [[('Comparison pending.', 'The pilot passed validation; this comparison does not establish production readiness.')],
+                 [('Production readiness is unconfirmed.', 'Production readiness remains unconfirmed by this background-only comparison.')]]
+        instructions = ['Update Background with the pilot comparison only; preserve production advice and commercial terms.',
+                        'Clarify Findings to retain the production-readiness limitation; preserve all other sections.']
+    states = [body]
+    for batch in edits:
+        updated = states[-1]
+        for old, new in batch:
+            updated = updated.replace(old, new)
+        states.append(updated)
+    uses = [{'artifact_id': source, 'purpose': purpose}]
+    writes = []
+
+    def writer(prompt, schema, **options):
+        if schema is tasks.EditorWriteCheck:
+            return permitted(schema)
+        assert schema is drafts.MarkdownRevisionResult
+        index = len(writes)
+        payload = json.loads(prompt)
+        writes.append(payload)
+        assert payload['assignment'] == assignment
+        assert payload['target_document']['markdown'] == states[index]
+        material, = payload['materials']
+        assert material['artifact_id'] == source and material['kind'] == 'source'
+        assert record in material['text'] and material['references']
+        assert material['use_in_this_operation'] == purpose
+        assert 'Background, comparison or style material' in options['sys_prompt']
+        return schema(mode='patch', title=None, markdown=None, update_court_format=False,
+            replacements=[{'old_text': old, 'new_text': new, 'replace_all': False} for old, new in edits[index]])
+
+    monkeypatch.setattr(base, 'chat_completion_parse', writer)
+    monkeypatch.setattr(base, 'chat_completion', lambda *a, **kw: pytest.fail('This scripted edit needs no analysis.'))
+
+    def finish(request):
+        assert json.loads(last_result(agent)['text'])['draft']['markdown'] == states[-1]
+        return call('complete_task', {'response': 'Updated the permitted sections in Output.',
+                                      'candidate_id': 'working_draft', 'draft_review_id': None})
+
+    decisions = [lambda request, text=text: call('revise_draft', {
+        'target': 'working_draft', 'revision_mode': 'general_revision', 'instructions': text,
+        'material_ids': [source], 'material_uses': uses, 'domain': 'general'}) for text in instructions]
+    decisions.extend([lambda request: call('read_sources', {
+        'artifact_id': 'working_draft', 'ranges': [], 'start': 0, 'end': None}), finish])
+    requests = continue_script(agent, monkeypatch, decisions)
+    assert len(writes) == 2 and state(agent)['draft']['markdown'] == states[-1]
+    assert json.loads(agent.result_json)['text']['markdown'] == states[-1]
+    assert states[-1].endswith('## Commercial terms\n\nPayment terms remain unchanged.')
+    if not use_production_facts:
+        assert '## Recommendation\n\nHold the production rollout.' in states[-1]
+        assert '## Action\n\nObtain a production validation report.' in states[-1]
+    final_id = state(agent)['draft']['revision_id']
+    first_id = writes[1]['target_document']['revision_id']
+    for uid, parent in [(first_id, initial_id), (final_id, first_id)]:
+        saved = json.loads(db.session.get(AgentArtifact, uid).content_json)
+        assert saved['revision_target'] == parent
+        assert saved['material_uses'] == uses and saved['resolved_material_ids'] == [source]
+    assert db.session.get(AgentArtifact, initial_id).content_json == initial
+    assert db.session.get(AgentArtifact, source).content_json == original_source
+    new_tools = tasks.steps(agent).filter(AgentStep.sequence > boundary, AgentStep.kind == 'tool').all()
+    assert [step.name for step in new_tools] == ['revise_draft', 'revise_draft', 'read_sources', 'complete_task']
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft_review').count() == 0
+    assert 'assess the cumulative result against the current assignment' in requests[0]['input'][0]['content']
+
+
 def test_working_draft_material_purpose_pins_resolved_candidate(agent, monkeypatch):
     with monkeypatch.context() as scoped:
         scoped.setattr(drafts,'write_document',lambda **kw:drafts.MarkdownDraftResult(

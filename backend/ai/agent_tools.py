@@ -242,12 +242,15 @@ class ConfirmReadingNotesCurrent(Arguments):
 
 class MaterialUse(Arguments):
     artifact_id: str = Field(min_length=1, description='An exact reference from material_ids or target_ids for this operation.')
-    purpose: str = Field(min_length=1, pattern=r'\S', description='Brief free-text explanation of how this material or target should be used for the current request.')
+    purpose: str = Field(min_length=1, pattern=r'\S', description=(
+        'Brief free-text explanation of the operation-specific role of this material or target and any relevant exclusions. '
+        'Different parts of one material may have different uses.'))
 
 
 class MaterialRequest(Arguments):
     instructions: str = Field(min_length=1, description=(
-        'What to assess or produce and how. State the user-requested scope. When quotation accuracy is at '
+        'What to assess or produce and how. State the user-requested scope. For drafting or revision, identify intended '
+        'changes, affected passages or sections and relevant user-imposed limits. When quotation accuracy is at '
         'issue, copy the preserved quotation verbatim, including brackets and ellipses, and give the search '
         'expression separately; do not paraphrase it or substitute the search expression for it.'))
     material_ids: list[str] = Field(description=(
@@ -263,7 +266,8 @@ class MaterialRequest(Arguments):
         'target_ids. Prefer one combined entry per reference. A material containing client notes and a '
         'separate style example can use the notes for facts and the example for style only; describe both '
         'uses. Repeated entries for the same reference are combined automatically, preserving distinct '
-        'descriptions. [] when none are supplied. Purposes are subordinate to the user request.'))
+        'descriptions. [] when none are supplied. Purposes are subordinate to the assignment and actual clarifications; '
+        'they are operation-specific, not permanent file classifications or new permissions.'))
     domain: Literal['general', 'legal'] = Field(description=(
         'Infer from the assignment and supplied files: legal for legal writing, authority research, citations, '
         'quotations or legal review; general for other documents, plans, answers, spreadsheets or code.'))
