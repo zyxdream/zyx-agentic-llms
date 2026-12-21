@@ -91,7 +91,7 @@ def test_external_selection_catalog_parallel_start_and_status(client, external_c
     models = client.get('/api/workspace/models').json
     assert models['external_generators'] == [{
         'key': 'chatgpt-web', 'label': 'ChatGPT (Web)', 'provider': 'chatgpt-web',
-        'model': 'chatgpt-web', 'effort': None, 'available': True}]
+        'model': 'gpt-6.2-sol', 'effort': 'medium', 'available': True}]
     c = external_comparison
     details = comparisons.details(c.row)
     assert details['models'] == ['openai-sol', 'chatgpt-web']
@@ -100,7 +100,11 @@ def test_external_selection_catalog_parallel_start_and_status(client, external_c
     assert a.status == b.status == 'running'
     assert a.phase == 'agent' and b.phase == 'external'
     assert a.payload_json and b.payload_json is None
-    assert json.loads(a.data_json)['model_settings']['roles']['controller']['model'] == 'gpt-6.1-sol'
+    assert json.loads(a.data_json)['model_settings']['roles']['controller']['model'] == 'gpt-6.2-sol'
+    internal = json.loads(a.data_json)['model_selection']
+    external_selection = json.loads(b.data_json)['model_selection']
+    assert {key: internal[key] for key in ('model', 'effort')} == {
+        key: external_selection[key] for key in ('model', 'effort')}
     assert 'model_settings' not in json.loads(b.data_json)
     assert json.loads(b.data_json)['model_selection']['label'] == 'ChatGPT (Web)'
     assert external_generators.is_external_generator(b) and not external_generators.is_external_generator(a)
@@ -147,6 +151,7 @@ def test_auto_adoption_publishes_a_and_preserves_chatgpt_result_and_turn_two(
     monkeypatch.setattr(external_inputs, 'stage_turn_inputs', stage)
     before = c.client.get(c.url).json
     assert advance_external(b) == {'completed': True}
+    assert calls[0]['model'] == 'gpt-6.2-sol' and calls[0]['reasoning_effort'] == 'medium'
     row = db.session.get(WorkspaceRun, c.row.id)
     assert row.status == 'completed' and row.active_chat_thread_id is None
     selection = comparisons.details(row)['selection']

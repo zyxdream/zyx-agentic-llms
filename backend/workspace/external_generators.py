@@ -31,8 +31,9 @@ CAPTURE_KEY = 'chatgpt_capture'
 
 
 def model_snapshot():
+    from backend.workspace.chatgpt_browser import COMPARISON_MODEL, COMPARISON_EFFORT
     return {'key': CHATGPT_WEB_KEY, 'label': CHATGPT_WEB_LABEL,
-            'provider': CHATGPT_WEB_KEY, 'model': CHATGPT_WEB_KEY, 'effort': None}
+            'provider': CHATGPT_WEB_KEY, 'model': COMPARISON_MODEL, 'effort': COMPARISON_EFFORT}
 
 
 def public_entry():
@@ -369,8 +370,11 @@ def advance(self, generator_id):
                             root_dir=attempt_root / 'staged') as staged:
                         staged_files = staged['files']
                         staged_ids = [item['file_id'] for item in staged_files]
+                        selection = json.loads(row.data_json).get('model_selection') or {}
+                        selection_options = ({'model': selection['model'], 'reasoning_effort': selection['effort']}
+                                             if selection.get('model') != CHATGPT_WEB_KEY and selection.get('model') else {})
                         result = chatgpt_browser.run_turn(prompt=staged['query'], files=staged_files,
-                                                          conversation_url=conversation_url, **options)
+                                                          conversation_url=conversation_url, **selection_options, **options)
                 prepared = _persist_downloads(row, result.generated_files, attempt_root)
                 _save_completion(generator_id, token, step_id, uploaded_ids, staged_ids, result, prepared)
             except Exception:

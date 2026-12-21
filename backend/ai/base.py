@@ -18,7 +18,8 @@ _provider_clients = {}
 from pathlib import Path
 SYSTEM_PROMPT = (Path(__file__).parent/'prompts'/'SYSTEM').read_text()
 GPT_6_1_SOL_MODEL = 'gpt-6.1-sol'
-DEFAULT_MODEL = GPT_6_1_SOL_MODEL
+GPT_6_2_SOL_MODEL = 'gpt-6.2-sol'
+DEFAULT_MODEL = GPT_6_2_SOL_MODEL
 GPT_6_SOL_MODEL = 'gpt-6-sol'
 MAX_RETRIES = 50
 CHAT_COMPLETION_MAX_ATTEMPTS = 4
@@ -226,7 +227,7 @@ def _effective_reasoning_effort(model: str, reasoning_effort: str | None) -> str
         return None
     if reasoning_effort is not None:
         return reasoning_effort
-    return 'medium' if model in {GPT_6_SOL_MODEL, GPT_6_1_SOL_MODEL} else None
+    return 'medium' if model in {GPT_6_SOL_MODEL, GPT_6_1_SOL_MODEL, GPT_6_2_SOL_MODEL} else None
 
 class StreamNoProgress(RuntimeError):
     """A streamed provider call stopped producing semantic events."""

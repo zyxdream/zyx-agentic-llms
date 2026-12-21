@@ -14,10 +14,12 @@ from backend.agent_tasks import ordered_calls
 from backend.ai.token_budget import usable_input_budget
 
 
-def test_controller_request_shape_per_provider():
+@pytest.mark.parametrize('model', ['gpt-6.1-sol', 'gpt-6.2-sol'])
+def test_controller_request_shape_per_provider(model):
     adapter = OpenAIProvider()
     tools = [{'type': 'function', 'name': 'list_documents', 'parameters': {}, 'strict': True}]
-    openai = adapter.request(model='gpt-6.1-sol', effort='medium', tools=tools)
+    openai = adapter.request(model=model, effort='medium', tools=tools)
+    assert openai['model'] == model
     assert openai['reasoning'] == {'effort': 'medium'}
     assert openai['store'] is False
     assert openai['include'] == ['reasoning.encrypted_content']
@@ -38,6 +40,8 @@ def test_controller_request_shape_per_provider():
 
 def test_reasoning_effort_is_suppressed_for_catalog_providers():
     assert base._effective_reasoning_effort('gpt-6.1-sol', 'medium') == 'medium'
+    assert base._effective_reasoning_effort('gpt-6.2-sol', None) == 'medium'
+    assert base._effective_reasoning_effort('gpt-6.2-sol', 'high') == 'high'
     assert base._effective_reasoning_effort('deepseek-flash', 'medium') is None
     assert base._effective_reasoning_effort('subq-savant-1.4', 'high') is None
 
@@ -125,6 +129,7 @@ def test_budget_uses_catalog_limits_and_reserves():
     assert usable_input_budget({'model': 'deepseek-flash'}) == 1_000_000 - 65_536 - 2_048
     assert usable_input_budget({'model': 'subq-savant-1.4'}) == 4_000_000 - 32_768 - 2_048
     assert usable_input_budget({'model': 'gpt-6.1-sol'}) == 1_050_000 - 128_000 - 2_048
+    assert usable_input_budget({'model': 'gpt-6.2-sol'}) == 1_050_000 - 128_000 - 2_048
     assert usable_input_budget({'model': 'deepseek-flash', 'max_output_tokens': 1_000}) == 1_000_000 - 1_000 - 2_048
     assert usable_input_budget({'model': 'unregistered-model'}) is None
 

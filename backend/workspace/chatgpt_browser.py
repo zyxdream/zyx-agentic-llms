@@ -23,6 +23,8 @@ from backend.util.python_execution import MAX_OUTPUT_BYTES
 
 BASE_URL = 'https://chatgpt.com/'
 DEFAULT_CDP_URL = 'http://127.0.0.1:9333'
+COMPARISON_MODEL = 'gpt-6.2-sol'
+COMPARISON_EFFORT = 'medium'
 MAX_DOWNLOADS = 20
 QUIESCENCE_SECONDS = 1.5
 SUBMISSION_CONFIRM_TIMEOUT_MS = 60_000
@@ -34,6 +36,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSER_SELECTOR = ('#prompt-textarea, [data-testid="composer-input"], '
                      '[contenteditable="true"][data-lexical-editor="true"], '
                      'div.ProseMirror[contenteditable="true"]')
+MODEL_PICKER_SELECTOR = 'button[aria-label="Select ChatGPT model"]'
+PINNED_MODEL_SELECTOR = '[data-explicit-model="true"] [data-model-selection-label]'
+REASONING_CONTROL_SELECTOR = '[data-reasoning-slider="true"]'
 SEND_BUTTON_SELECTOR = ('button[data-testid="send-button"], button[aria-label="Send prompt"], '
                         'button[aria-label*="Send message"], button[aria-label="Send"]')
 STOP_BUTTON_SELECTOR = ('button[data-testid="stop-button"], button[aria-label="Stop streaming"], '
@@ -769,6 +774,98 @@ class ChatGPTPage:
     def wait_for_ready_state(self, timeout_ms=None):
         return self._poll(lambda: (state if (state := self._classify()) != 'loading' else None),
                           timeout_ms) or self._classify()
+
+    def verify_model_selection(self, selection):
+        """Read the closed picker again immediately before Send; never substitute a model."""
+        trigger = self._visible_selector(MODEL_PICKER_SELECTOR)
+        text = trigger.inner_text().strip() if trigger is not None else ''
+        if (selection.get('model'), selection.get('effort')) != (COMPARISON_MODEL, COMPARISON_EFFORT) or not (
+            trigger is not None and trigger.get_attribute('data-selected-reasoning-effort') == COMPARISON_EFFORT
+            and trigger.get_attribute('aria-expanded') != 'true'
+            and re.fullmatch(r'(?:GPT[-\s]?)?6\.2\s+Sol\s+Medium', text, re.I)):
+            raise ChatGPTBrowserError('model_selection_unconfirmed',
+                'ChatGPT no longer shows GPT-6.2 Sol Medium. No prompt was sent.')
+        return {**selection, 'label': text}
+
+    def select_model(self, model, effort, timeout_ms=None):
+        """Pin the requested Sol model and verify Medium, without touching Send."""
+        if (model, effort) != (COMPARISON_MODEL, COMPARISON_EFFORT):
+            raise ChatGPTBrowserError('model_selection_unavailable',
+                'ChatGPT browser selection currently supports only GPT-6.2 Sol Medium.')
+        timeout = self._ms(timeout_ms)
+        deadline = time.monotonic() + timeout / 1000
+
+        def remaining_ms():
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                raise ChatGPTBrowserError('model_selection_unconfirmed',
+                    'Timed out verifying GPT-6.2 Sol Medium. No prompt was sent.')
+            return remaining
+
+        try:
+            trigger = self._poll(lambda: self._visible_selector(MODEL_PICKER_SELECTOR), remaining_ms())
+            if trigger is None:
+                raise ChatGPTBrowserError('model_selection_unavailable', 'The ChatGPT model picker is unavailable.')
+            trigger.click(timeout=remaining_ms())
+            switch = self._poll(lambda: self._visible(
+                self.page.get_by_role('menuitem', name='Select model', exact=True)), remaining_ms())
+            if switch is None:
+                raise ChatGPTBrowserError('model_selection_unavailable', 'The ChatGPT model list is unavailable.')
+            switch.click(timeout=remaining_ms())
+            option = self._poll(lambda: self._visible(
+                self.page.get_by_role('menuitemradio', name='GPT-6.2 Sol', exact=True)), remaining_ms())
+            if option is None or not option.is_enabled() or option.get_attribute('aria-disabled') == 'true':
+                raise ChatGPTBrowserError('model_selection_unavailable', 'GPT-6.2 Sol is not available in this ChatGPT account.')
+            option.click(timeout=remaining_ms())
+
+            def pinned():
+                label = self._visible_selector(PINNED_MODEL_SELECTOR)
+                return label if label is not None and re.fullmatch(
+                    r'(?:GPT[-\s]?)?6\.2\s+Sol', label.inner_text().strip(), re.I) else None
+
+            label = self._poll(pinned, remaining_ms())
+            if label is None:
+                raise ChatGPTBrowserError('model_selection_unconfirmed', 'ChatGPT did not confirm an explicit GPT-6.2 Sol selection.')
+            ui_model = label.get_attribute('data-model-selection-label')
+            power = self._poll(lambda: self._visible_selector(REASONING_CONTROL_SELECTOR), remaining_ms())
+            if power is None:
+                raise ChatGPTBrowserError('reasoning_selection_unavailable', 'The ChatGPT reasoning control is unavailable.')
+            slider = power.locator('[role="slider"]')
+            lower = int(slider.get_attribute('aria-valuemin'))
+            upper = int(slider.get_attribute('aria-valuemax'))
+            position = int(slider.get_attribute('aria-valuenow'))
+            if not 0 <= lower <= position <= upper <= 20:
+                raise ChatGPTBrowserError('reasoning_selection_unavailable', 'The ChatGPT reasoning range is unrecognized.')
+            # Discover Medium from the UI's reported effort, never from a fixed slider index.
+            for key in ['ArrowLeft'] * (position - lower) + ['ArrowRight'] * (upper - lower):
+                if trigger.get_attribute('data-selected-reasoning-effort') == effort:
+                    break
+                previous = slider.get_attribute('aria-valuenow')
+                power.press(key, timeout=remaining_ms())
+                if not self._poll(lambda: slider.get_attribute('aria-valuenow') != previous, remaining_ms()):
+                    raise ChatGPTBrowserError('reasoning_selection_unconfirmed', 'The ChatGPT reasoning control did not change.')
+            if trigger.get_attribute('data-selected-reasoning-effort') != effort:
+                raise ChatGPTBrowserError('reasoning_selection_unavailable', 'Medium reasoning is not available for GPT-6.2 Sol.')
+            if pinned() is None:
+                raise ChatGPTBrowserError('model_selection_unconfirmed', 'ChatGPT did not retain the explicit GPT-6.2 Sol selection.')
+            self.page.keyboard.press('Escape')
+
+            def confirmed():
+                text = trigger.inner_text().strip()
+                return text if (trigger.get_attribute('data-selected-reasoning-effort') == effort
+                    and re.fullmatch(r'(?:GPT[-\s]?)?6\.2\s+Sol\s+Medium', text, re.I)
+                    and trigger.get_attribute('aria-expanded') != 'true') else None
+
+            observed = self._poll(confirmed, remaining_ms())
+            if not observed:
+                raise ChatGPTBrowserError('model_selection_unconfirmed', 'ChatGPT did not confirm GPT-6.2 Sol Medium before Send.')
+            return {'model': model, 'effort': effort, 'label': observed, 'ui_model': ui_model}
+        except ChatGPTBrowserError:
+            raise
+        except Exception as exc:
+            raise ChatGPTBrowserError('model_selection_unconfirmed',
+                'Could not verify GPT-6.2 Sol Medium in ChatGPT. No prompt was sent.',
+                details={'error': type(exc).__name__}) from exc
 
     def open_new_chat(self, timeout_ms=None):
         timeout = self._ms(timeout_ms)
@@ -1745,7 +1842,7 @@ def resume_capture(*, state, download_dir, timeout_seconds=None, cdp_url=None, c
 
 
 def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seconds=None,
-             cdp_url=None, checkpoint=None, guard=None):
+             cdp_url=None, checkpoint=None, guard=None, model=None, reasoning_effort=None):
     """Run one ChatGPT web turn with staged files and return the extracted result."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError('A non-empty user prompt is required for a ChatGPT turn.')
@@ -1780,13 +1877,19 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
                 page.open_new_chat()
             else:
                 page.open_conversation(canonical)
+            selection = (page.select_model(model, reasoning_effort, timeout_ms=min(remaining_ms(), _action_timeout_ms()))
+                         if model is not None else None)
             if staged:
                 page.upload_files(staged, timeout_ms=remaining_ms())
             state = {'send_started': True, 'prompt_sha256': _prompt_hash(prompt),
                      'prompt_length': prompt_length(prompt),
                      'filenames': [item.get('filename') or Path(item['staged_path']).name for item in staged]}
+            if selection is not None:
+                state['model_selection'] = selection
 
             def before_send():
+                if selection is not None:
+                    state['model_selection'] = page.verify_model_selection(selection)
                 state.update(page.submission_baseline(state['prompt_sha256'], state['prompt_length']))
                 if checkpoint is not None:
                     checkpoint(state)

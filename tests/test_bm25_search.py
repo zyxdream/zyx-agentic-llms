@@ -249,7 +249,7 @@ def test_expand_search_keywords_defaults_to_sol(monkeypatch):
         "breach of contract",
         token_counter=token_counter,
     ) == ["breach", "contract"]
-    assert captured["model"] == "gpt-6.1-sol"
+    assert captured["model"] == "gpt-6.2-sol"
     assert captured["reasoning_effort"] is None
     assert captured["token_counter"] is token_counter
 

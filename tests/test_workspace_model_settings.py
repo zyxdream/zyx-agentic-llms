@@ -15,7 +15,7 @@ def test_default_settings_assign_logic_roles_to_sol():
     assert settings['roles']['preparation'] == {
         'provider': 'openai', 'model': 'gpt-6-luna', 'effort': 'medium'}
     for role in ('controller', 'analysis', 'writer'):
-        assert settings['roles'][role]['model'] == 'gpt-6.1-sol'
+        assert settings['roles'][role]['model'] == 'gpt-6.2-sol'
         assert settings['roles'][role]['effort'] == 'medium'
     for role in ('research', 'search', 'utility', 'court_format'):
         assert settings['roles'][role]['model'] == 'gpt-6-luna'
@@ -54,8 +54,8 @@ def test_new_run_saves_one_model_settings_snapshot(client):
     assert response.status_code == 202, response.json
     data = json.loads(db.session.get(WorkspaceRun, 'wf_role_settings').data_json)
     assert 'assistant_mode' not in data
-    assert data['model_settings']['roles']['controller']['model'] == 'gpt-6.1-sol'
-    assert data['model_settings']['roles']['writer']['model'] == 'gpt-6.1-sol'
+    assert data['model_settings']['roles']['controller']['model'] == 'gpt-6.2-sol'
+    assert data['model_settings']['roles']['writer']['model'] == 'gpt-6.2-sol'
     assert data['model_settings']['roles']['preparation']['model'] == 'gpt-6-luna'
 
 
@@ -88,8 +88,8 @@ def test_different_settings_on_existing_run_are_rejected(client):
 
 def test_historical_row_without_snapshot_uses_current_table():
     settings = model_settings.run_model_settings({'assistant_mode': 'fast', 'model': 'gpt-6.1-sol'})
-    assert settings['roles']['controller']['model'] == 'gpt-6.1-sol'
-    assert settings['roles']['writer']['model'] == 'gpt-6.1-sol'
+    assert settings['roles']['controller']['model'] == 'gpt-6.2-sol'
+    assert settings['roles']['writer']['model'] == 'gpt-6.2-sol'
     assert settings['roles']['preparation']['model'] == 'gpt-6-luna'
     assert 'legacy_mode' not in settings
 
@@ -97,7 +97,18 @@ def test_historical_row_without_snapshot_uses_current_table():
 def test_attach_strips_obsolete_selectors_and_freezes_the_table():
     data = model_settings.attach_model_settings({'query': 'Old client', 'assistant_mode': 'deep'})
     assert 'assistant_mode' not in data
-    assert data['model_settings']['roles']['controller']['model'] == 'gpt-6.1-sol'
+    assert data['model_settings']['roles']['controller']['model'] == 'gpt-6.2-sol'
+
+
+def test_saved_sol61_settings_remain_frozen_after_sol62_upgrade():
+    previous = model_settings.attach_model_settings({'query': 'An older saved run.'})
+    for role in ('controller', 'analysis', 'writer'):
+        previous['model_settings']['roles'][role]['model'] = 'gpt-6.1-sol'
+    previous['model_selection'].update(model='gpt-6.1-sol', label='OpenAI GPT-6.1 Sol')
+    resumed = model_settings.attach_model_settings({'query': 'An older saved run.'}, previous=previous)
+    assert resumed['model_settings'] == previous['model_settings']
+    assert resumed['model_selection'] == previous['model_selection']
+    assert model_settings.load_model_settings()['roles']['controller']['model'] == 'gpt-6.2-sol'
 
 
 def test_new_run_freezes_the_selected_model_roles(client, monkeypatch):

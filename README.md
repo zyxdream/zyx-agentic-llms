@@ -175,12 +175,12 @@ Docker, verification and troubleshooting steps are in the
 ## Configuration and storage
 
 - `MODEL_PROVIDER=openai` selects the supported adapter. Defaults in
-  `config/models.json` use `gpt-6.1-sol` for controller, analysis, writer and
-  verifier, and `gpt-6-luna` for preparation, research, search, utility and court
+  `config/models.json` use `gpt-6.2-sol` for controller, analysis and writer,
+  and `gpt-6-luna` for preparation, research, search, utility and court
   formatting, all at medium effort.
 - `WORKSPACE_MODEL_<ROLE>` and `WORKSPACE_EFFORT_<ROLE>` are optional per-role
   overrides. New runs save one `model_settings` snapshot; retries retain it. There
-  is no frontend model selector and no fast/deep mode. See
+  is no fast/deep mode. Composer choices are listed in `config/model_catalog.json`. See
   [model settings](docs/model-settings.md).
 - `WORKSPACE_LEGAL_ENABLED=0` removes legal tools and instructions.
 - The database is SQLite at `instance/zyx-agentic-llms.db`. An override must be an

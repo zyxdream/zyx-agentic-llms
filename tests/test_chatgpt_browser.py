@@ -157,6 +157,14 @@ class FakeTurnPage:
     def open_conversation(self, url, timeout_ms=None):
         self._record('open_conversation', url, timeout_ms=timeout_ms)
 
+    def select_model(self, model, effort, timeout_ms=None):
+        self._record('select_model', model, effort, timeout_ms=timeout_ms)
+        return {'model': model, 'effort': effort, 'label': '6.2 Sol Medium', 'ui_model': 'fixture-sol'}
+
+    def verify_model_selection(self, selection):
+        self._record('verify_model_selection', selection)
+        return selection
+
     def upload_files(self, files, timeout_ms=None):
         self._record('upload_files', files, timeout_ms=timeout_ms)
 
@@ -233,6 +241,48 @@ def test_run_turn_follow_up_uses_saved_conversation_url(browser_app, monkeypatch
     assert page.calls[1][0] == 'upload_files'
     assert page.calls[1][1][0] == [file]
     assert not any(call[0] == 'open_new_chat' for call in page.calls)
+
+
+@pytest.mark.parametrize('conversation_url', [None, 'https://chatgpt.com/c/abc-123'])
+def test_requested_model_is_selected_before_upload_and_send(browser_app, monkeypatch, tmp_path, conversation_url):
+    page = FakeTurnPage()
+    monkeypatch.setattr(browser, '_open_chatgpt_page', lambda cdp_url=None: open_fake_turn(page))
+    checkpoints = []
+    browser.run_turn(prompt='Exact original prompt.', files=[staged(tmp_path)], conversation_url=conversation_url,
+        download_dir=tmp_path / 'downloads', model='gpt-6.2-sol', reasoning_effort='medium', checkpoint=checkpoints.append)
+    names = [item[0] for item in page.calls]
+    assert names[:3] == ['open_conversation' if conversation_url else 'open_new_chat', 'select_model', 'upload_files']
+    assert page.calls[1][1] == ('gpt-6.2-sol', 'medium')
+    assert names.index('upload_files') < names.index('verify_model_selection') < names.index('send_prompt')
+    assert next(item[1][0] for item in page.calls if item[0] == 'send_prompt') == 'Exact original prompt.'
+    assert checkpoints[0]['model_selection'] == {'model': 'gpt-6.2-sol', 'effort': 'medium',
+        'label': '6.2 Sol Medium', 'ui_model': 'fixture-sol'}
+
+
+def test_model_selection_failure_never_uploads_or_sends(browser_app, monkeypatch, tmp_path):
+    error = browser.ChatGPTBrowserError('model_selection_unavailable', 'The requested model is unavailable.')
+    page = FakeTurnPage(select_model=error)
+    monkeypatch.setattr(browser, '_open_chatgpt_page', lambda cdp_url=None: open_fake_turn(page))
+    checkpoints = []
+    with pytest.raises(browser.ChatGPTBrowserError) as exc:
+        browser.run_turn(prompt='Do not send this on another model.', files=[staged(tmp_path)],
+            download_dir=tmp_path / 'downloads', model='gpt-6.2-sol', reasoning_effort='medium', checkpoint=checkpoints.append)
+    assert exc.value.code == 'model_selection_unavailable'
+    assert [item[0] for item in page.calls] == ['open_new_chat', 'select_model']
+    assert checkpoints == []
+
+
+def test_model_drift_after_upload_prevents_send(browser_app, monkeypatch, tmp_path):
+    error = browser.ChatGPTBrowserError('model_selection_unconfirmed', 'The model changed after upload.')
+    page = FakeTurnPage(verify_model_selection=error)
+    monkeypatch.setattr(browser, '_open_chatgpt_page', lambda cdp_url=None: open_fake_turn(page))
+    checkpoints = []
+    with pytest.raises(browser.ChatGPTBrowserError) as exc:
+        browser.run_turn(prompt='Do not send on a changed model.', files=[staged(tmp_path)],
+            download_dir=tmp_path / 'downloads', model='gpt-6.2-sol', reasoning_effort='medium', checkpoint=checkpoints.append)
+    assert exc.value.code == 'model_selection_unconfirmed'
+    assert [item[0] for item in page.calls] == ['open_new_chat', 'select_model', 'upload_files', 'verify_model_selection']
+    assert checkpoints == []
 
 
 def test_legacy_submission_checkpoint_still_requires_exact_boundary():

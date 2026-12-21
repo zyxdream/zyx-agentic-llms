@@ -115,7 +115,7 @@ Put the generated value in `ZYX_FLASK_SECRET_KEY`. Fill the rest:
 | `ZYX_CELERY_QUEUE` | Must keep the `zyx-agentic-llms.dev` prefix. |
 | `OPENAI_API_KEY` | Provider credential. |
 | `MODEL_PROVIDER` | `openai`; no other adapter is implemented. |
-| `WORKSPACE_MODEL_<ROLE>` | Optional override such as `openai:gpt-6.1-sol`. Defaults live in `config/models.json`. |
+| `WORKSPACE_MODEL_<ROLE>` | Optional override such as `openai:gpt-6.2-sol`. Defaults live in `config/models.json`. |
 | `WORKSPACE_EFFORT_<ROLE>` | Optional reasoning-effort override. |
 | `WORKSPACE_LEGAL_ENABLED` | `1` enables legal tools; `0` removes them. |
 | `WORKSPACE_HANDOFF_PRESENTATION` | `1` opts new runs into presentation version 1: full requested documents in Output, concise chat handoffs, checked research application and copied-large-table prevention. Default off. Restart API and agent worker after changes; accepted runs retain their frozen version. |

@@ -124,7 +124,7 @@ def test_result_driven_sequence_preserves_reasoning_and_publishes_once(agent, mo
     assert saved['chat_history_meta'][0]['agent_run']
     assert saved['chat_history_meta'][0]['document_scope']['version'] == 2
     assert json.loads(agent.payload_json)['agent_sources'][0]['file_id'] == uid
-    assert requests[0]['model'] == 'gpt-6.1-sol'
+    assert requests[0]['model'] == 'gpt-6.2-sol'
     assert requests[-1]['parallel_tool_calls'] is False
     assert requests[-1]['store'] is False
     assert any(item.get('encrypted_content') == 'encrypted-state' for item in requests[-1]['input'])

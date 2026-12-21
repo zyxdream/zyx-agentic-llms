@@ -507,7 +507,7 @@ def test_controller_finishes_from_compacted_synthetic_working_state(context_row,
         db.session.add(AgentArtifact(id=uid, run_id=row.id, step_id=step.id,
             kind=kind, content_json=service.encode(body), created_at=service.now()))
     db.session.commit()
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row))
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.2-sol', small_context_window(row))
     summary = f'{facts} Source {source_id}, order-file characters 0:70. Candidate {candidate_id}. Acceptance remains unresolved.'
     prompts = summary_provider(monkeypatch, summary)
     requests = []
@@ -709,7 +709,7 @@ def test_advance_runs_compaction_before_the_controller_decision(context_row, mon
     from tests.test_agent_controller import call
     row = context_row
     add_group(row, [{'text': 'large pending source ' * 9000}])
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row))
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.2-sol', small_context_window(row))
     prompts = summary_provider(monkeypatch, 'Keep source-1 and the current candidate.')
     decisions = []
     def decide(request):
@@ -737,7 +737,7 @@ def test_advance_runs_compaction_before_the_controller_decision(context_row, mon
 
 def test_retry_resumes_deferred_compaction_without_repeating_batches(context_row, monkeypatch):
     row = context_row
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row))
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.2-sol', small_context_window(row))
     monkeypatch.setattr(agent_context, 'BATCH_TOKENS', 3000)
     add_group(row, [{'text': 'retry evidence ' * 3000}])
     prompts = summary_provider(monkeypatch, 'Keep source-1; unresolved checks remain.')

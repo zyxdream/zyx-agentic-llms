@@ -415,7 +415,7 @@ test('switches comparison modes with a staged attachment and submits a product c
   expect(screen.getByRole('button', {name: 'Send', exact: true})).toBeDisabled();
   fireEvent.click(screen.getByRole('button', {name: 'Product: Select product'}));
   fireEvent.click(screen.getByRole('option', {name: /ChatGPT \(Web\)/}));
-  expect(screen.getByText(/ChatGPT \(Web\) runs in your dedicated Chrome window/)).toBeInTheDocument();
+  expect(screen.getByText(/ChatGPT \(Web\) selects GPT-6.2 Sol with Medium reasoning/)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', {name: 'Model: Compare products'}));
   fireEvent.click(screen.getByRole('option', {name: 'Compare models'}));

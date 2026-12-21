@@ -3,13 +3,13 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import WorkspaceComposer from './WorkspaceComposer';
 
 const models = [
-  { key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true },
+  { key: 'openai-sol', label: 'OpenAI GPT-6.2 Sol', provider: 'openai', available: true },
   { key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', available: true },
   { key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false }
 ];
 
 const judgeModels = [
-  { key: 'openai-sol', label: 'OpenAI GPT-6.1 Sol', provider: 'openai', available: true },
+  { key: 'openai-sol', label: 'OpenAI GPT-6.2 Sol', provider: 'openai', available: true },
   { key: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek', available: true },
   { key: 'subq-savant', label: 'SubQ Savant 1.4', provider: 'subq', available: false }
 ];
@@ -59,18 +59,18 @@ function renderComposer(overrides = {}) {
 
 test('surfaces the current model and offers the catalog choices', () => {
   renderComposer();
-  expect(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  expect(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   const list = screen.getByRole('listbox', { name: 'Choose model' });
   expect(list).toBeInTheDocument();
-  expect(screen.getByRole('option', { name: /OpenAI GPT-6.1 Sol/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('option', { name: /OpenAI GPT-6.2 Sol/ })).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('option', { name: /DeepSeek V4.1 Flash/ })).toBeEnabled();
   expect(screen.getByRole('option', { name: /SubQ Savant 1.4/ })).toBeDisabled();
 });
 
 test('chooses another model and closes the menu', () => {
   const props = renderComposer();
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   fireEvent.click(screen.getByRole('option', { name: /DeepSeek V4.1 Flash/ }));
   expect(props.onModel).toHaveBeenCalledWith('deepseek-flash');
   expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
@@ -78,23 +78,23 @@ test('chooses another model and closes the menu', () => {
 
 test('closes the menu on Escape', () => {
   renderComposer();
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
 });
 
 test('model selection is disabled while a request is active', () => {
   renderComposer({ active: true });
-  expect(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' })).toBeDisabled();
 });
 
 test('offers separate model and product comparisons in the model menu', () => {
   const props = renderComposer({products});
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   expect(screen.queryByRole('option', {name: /ChatGPT \(Web\)/})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('option', { name: 'Compare models' }));
   expect(props.onCompare).toHaveBeenCalledWith('models');
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   fireEvent.click(screen.getByRole('option', { name: 'Compare products' }));
   expect(props.onCompare).toHaveBeenCalledWith('products');
 });
@@ -143,19 +143,19 @@ test('offers only ChatGPT (Web) in the product picker and requires an explicit s
     generatorA: 'openai-sol',
     judges: ['openai-sol', 'deepseek-flash']
   });
-  expect(screen.getByRole('checkbox', { name: /OpenAI GPT-6.1 Sol/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /OpenAI GPT-6.2 Sol/ })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: /DeepSeek V4.1 Flash/ })).toBeChecked();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
-  expect(screen.getByText(/signed-in account’s default model/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  expect(screen.getByText(/selects GPT-6.2 Sol with Medium reasoning/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   expect(screen.queryByRole('option', { name: /ChatGPT \(Web\)/ })).not.toBeInTheDocument();
   fireEvent.keyDown(document, { key: 'Escape' });
   fireEvent.click(screen.getByRole('button', { name: 'Product: Select product' }));
   expect(screen.getAllByRole('option')).toHaveLength(1);
   fireEvent.click(screen.getByRole('option', { name: /ChatGPT \(Web\)/ }));
   expect(props.onGenerator).toHaveBeenCalledWith('b', 'chatgpt-web');
-  fireEvent.click(screen.getByRole('checkbox', { name: /OpenAI GPT-6.1 Sol/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /OpenAI GPT-6.2 Sol/ }));
   expect(props.onJudges).toHaveBeenCalledWith('openai-sol');
 });
 
@@ -164,14 +164,14 @@ test('one available Workspace model enables product comparison only', () => {
     models: [models[0]],
     products
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.1 Sol' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Model: OpenAI GPT-6.2 Sol' }));
   expect(screen.getByRole('option', { name: 'Compare models' })).toBeDisabled();
   expect(screen.getByRole('option', { name: 'Compare products' })).toBeEnabled();
 });
 
 test('product comparison is unavailable without a product in the catalog', () => {
   renderComposer();
-  fireEvent.click(screen.getByRole('button', {name: 'Model: OpenAI GPT-6.1 Sol'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Model: OpenAI GPT-6.2 Sol'}));
   expect(screen.getByRole('option', {name: 'Compare products'})).toBeDisabled();
   expect(screen.getByRole('option', {name: 'Compare models'})).toBeEnabled();
 });
@@ -192,6 +192,6 @@ test('reports result model and judge choices to the workspace', () => {
   fireEvent.click(screen.getAllByRole('button', { name: 'Model: Select model' })[0]);
   fireEvent.click(screen.getByRole('option', { name: /DeepSeek V4.1 Flash/ }));
   expect(props.onGenerator).toHaveBeenCalledWith('a', 'deepseek-flash');
-  fireEvent.click(screen.getByRole('checkbox', { name: /OpenAI GPT-6.1 Sol/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /OpenAI GPT-6.2 Sol/ }));
   expect(props.onJudges).toHaveBeenCalledWith('openai-sol');
 });

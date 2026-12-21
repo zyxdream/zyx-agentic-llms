@@ -15,6 +15,8 @@ def test_catalog_lists_the_supported_models():
         assert entry['provider'] in model_catalog.SUPPORTED_PROVIDERS
         assert entry['output_reserve'] < entry['context_limit']
     assert model_catalog.entry('deepseek-flash')['model'] == 'deepseek-flash'
+    assert model_catalog.entry('openai-sol')['model'] == 'gpt-6.2-sol'
+    assert model_catalog.entry('openai-sol')['effort'] == 'medium'
     assert model_catalog.entry('subq-savant')['provider'] == 'subq'
 
 

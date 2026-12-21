@@ -86,7 +86,7 @@ function ComparisonPicker({mode, models, products, judgeModels, generatorA, gene
         ? <ModelSelect key="product" label="Product" menuLabel="Choose product" choiceType="Product" model={generatorB} models={products} placeholder="Select product" onModel={key => onGenerator('b', key)} disabled={disabled || !products.some(item => item.available)}/>
         : <ModelSelect key="model" label="Result B" menuLabel="Choose Result B model" model={generatorB} models={models} placeholder="Select model" onModel={key => onGenerator('b', key)} disabled={disabled}/>}
     </div>
-    {compareProducts && <p className="field-help">ChatGPT (Web) runs in your dedicated Chrome window with your signed-in account’s default model. Launch the window and sign in before sending.</p>}
+    {compareProducts && <p className="field-help">ChatGPT (Web) selects GPT-6.2 Sol with Medium reasoning in your dedicated Chrome window. Launch the window and sign in before sending.</p>}
     <fieldset className="judge-picker">
       <legend>Judges</legend>
       <p className="field-help">Choose one or more judge models. Multiple judges produce independent verdicts.</p>

@@ -109,6 +109,15 @@ Result A. Its worker stages only not-yet-uploaded accepted files, runs the
 dedicated Chrome driver in parallel with the internal agent, verifies and stores
 downloaded deliverables as app-owned artifacts, and updates a conversation-scoped
 `external_agent_sessions` row (provider, URL, uploaded file IDs; no cookies).
+New ChatGPT generators target `gpt-6.2-sol` with `medium` effort. Before uploads
+or Send, the browser explicitly pins GPT-6.2 Sol and verifies Medium using the
+picker's selected state and visible label. Default/automatic selection is not
+accepted as a pinned model. Missing, unavailable or unconfirmed controls stop
+the turn before Send without falling back to another model. The private Send
+checkpoint records the observed selection. Capture-only retries do not change
+models or resend; historical snapshots keep their recorded settings. Matching
+model and effort labels does not establish identical ChatGPT/API prompts or
+backend model snapshots.
 The worker records a private checkpoint before Send and binds capture to the
 confirmed user message and final assistant response. A failed capture leaves the
 ChatGPT generator incomplete and keeps the judge waiting. Workspace restores
@@ -1561,7 +1570,7 @@ Defaults live in `config/models.json`; the run stores the
 resolved provider, model and effort so retries do not change models.
 
 There is no user-facing fast/deep mode. `gpt-6-luna` medium handles high-volume
-and low-logic work; `gpt-6.1-sol` medium handles controller decisions, analysis
+and low-logic work; `gpt-6.2-sol` medium handles controller decisions, analysis
 and drafting. Rows without a saved snapshot resolve the current
 table; obsolete selector fields are ignored.
 

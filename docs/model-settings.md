@@ -1,16 +1,17 @@
 # Model settings
 
-Workspace uses one role-based model table. There is no fast/deep mode and no
-frontend model selector.
+Workspace uses role-based defaults and a composer model catalog. There is no
+fast/deep mode.
 
 ## Where model choices are set
 
-There are exactly three layers:
+Model choices are resolved from these sources:
 
 | Layer | Location | Purpose |
 | --- | --- | --- |
 | Committed defaults | `config/models.json` | The only place the actual role → model choices are defined |
 | Optional overrides | `WORKSPACE_MODEL_<ROLE>`, `WORKSPACE_EFFORT_<ROLE>` in `.env` | Change one role without editing the committed defaults |
+| Composer choices | `config/model_catalog.json` | Select controller, analysis and writer models; other roles retain their configured defaults |
 | Per-run snapshot | `WorkspaceRun.data_json["model_settings"]` | Freeze the resolved table for retries and audit |
 
 Edit `config/models.json` to change the default model for a role. Use the
@@ -21,9 +22,9 @@ environment overrides only when a deployment needs a different value.
 | Role | Model | Effort | Used for |
 | --- | --- | --- | --- |
 | `preparation` | `gpt-6-luna` | medium | Uploaded-document summaries and navigation records |
-| `controller` | `gpt-6.1-sol` | medium | Next-action and tool-choice decisions |
-| `analysis` | `gpt-6.1-sol` | medium | `analyze_material` findings |
-| `writer` | `gpt-6.1-sol` | medium | `create_draft` and `revise_draft` |
+| `controller` | `gpt-6.2-sol` | medium | Next-action and tool-choice decisions |
+| `analysis` | `gpt-6.2-sol` | medium | `analyze_material` findings |
+| `writer` | `gpt-6.2-sol` | medium | `create_draft` and `revise_draft` |
 | `research` | `gpt-6-luna` | medium | Authority discovery and legal-source search |
 | `search` | `gpt-6-luna` | medium | Standalone web-search synthesis |
 | `utility` | `gpt-6-luna` | medium | Compaction, conversation brief, editor-write check |
@@ -39,7 +40,7 @@ These are optional. They exist so a deployment can change one role without
 editing the committed defaults.
 
 ```dotenv
-WORKSPACE_MODEL_CONTROLLER=openai:gpt-6.1-sol
+WORKSPACE_MODEL_CONTROLLER=openai:gpt-6.2-sol
 WORKSPACE_MODEL_PREPARATION=openai:gpt-6-luna
 WORKSPACE_EFFORT_VERIFIER=high
 ```
@@ -55,8 +56,15 @@ run's `data_json` as `model_settings`. Resubmissions, retries and saved-run
 inspection reuse that snapshot even if `config/models.json` or the environment
 changes later.
 
-The browser sends no model fields. The frontend has no model/reasoning selector,
-mode state, or model field in its submission fingerprint.
+The browser sends `model_selection` as a catalog key. New runs freeze the
+resolved settings; existing runs, including saved GPT-6.1 Sol runs, retain their
+snapshots. New GPT-6.2 Sol runs explicitly send `medium` reasoning effort.
+
+Compare-products runs target GPT-6.2 Sol Medium in ChatGPT's dedicated browser.
+The driver pins the named model and checks the reasoning level before upload,
+then reads the selection again immediately before Send. It does not fall back
+to the account's default model when selection fails. Capture-only recovery
+retains its existing behavior and never resends the prompt.
 
 ## Historical rows
 

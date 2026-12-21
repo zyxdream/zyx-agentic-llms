@@ -119,7 +119,7 @@ def test_compaction_waits_for_review_and_then_proceeds(context_row, monkeypatch)
     # Exercise the actual controller path with a registered model request.
     tasks.service.prepare_agent_dispatch(row)
     db.session.commit()
-    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.1-sol', small_context_window(row, headroom=5000))
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, 'gpt-6.2-sol', small_context_window(row, headroom=5000))
     execute(row, monkeypatch, 'save_reading_notes', args)
     assert unseen_tools[0].id not in checkpoints.activity(row)[1]
     assert unseen_tools[0].id not in checkpoints.activity(row)[2]

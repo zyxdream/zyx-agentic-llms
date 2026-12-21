@@ -5,7 +5,7 @@ import tiktoken
 
 from backend.ai import model_catalog
 
-CONTEXT_LIMITS = {name: 1_050_000 for name in ('gpt-5.5', 'gpt-5.4', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6-luna')}
+CONTEXT_LIMITS = {name: 1_050_000 for name in ('gpt-5.5', 'gpt-5.4', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6-luna')}
 CONTEXT_LIMITS['gpt-5.4-mini'] = 400_000
 SAFETY_MARGIN = 2_048
 DEFAULT_OUTPUT_RESERVE = 128_000
