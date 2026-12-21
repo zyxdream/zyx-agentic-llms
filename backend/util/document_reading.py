@@ -239,6 +239,7 @@ def _page(ops, reading_id, session, cursor, staged):
         raise ValueError('Insufficient fixed context headroom for a reading batch; reduce context or use a larger-window model.')
     # Bound the entire rendered source batch, including its source labels/metadata.
     def body(end):
+        from backend.util import passage_references
         span = {'start': start, 'end': end}
         blocks = [{k: b[k] for k in ('id', 'start', 'end', 'page', 'part', 'table_id',
                     'cell_id', 'row', 'cell', 'grid_column', 'grid_span', 'heading', 'numbering') if k in b}
@@ -246,6 +247,10 @@ def _page(ops, reading_id, session, cursor, staged):
         pages = {b['page'] for b in blocks if 'page' in b}
         return {'kind': 'source', 'reading_id': reading_id,
                 'text': source_context.format_document(doc, [span], doc['filename']),
+                'passage_catalogues': [{'file_id': doc['file_id'],
+                    'catalogue': passage_references.catalogue_view(passage_references.catalogue(
+                        text, f"{doc['file_id']}:{doc['artifact_id']}", start=start, end=end,
+                        blocks=doc['manifest']['blocks']))}],
                 'blocks': blocks,
                 'page_labels': [{'page': p['page'], 'page_label': p['page_label']}
                                 for p in doc['manifest'].get('structure', {}).get('pages', [])
@@ -283,7 +288,11 @@ def _page(ops, reading_id, session, cursor, staged):
     # No rows are saved until the bounded batch is successfully constructed.
     for uid, kind, item in staged:
         ops.save(kind, item, artifact_id=uid)
-    ops.save('source', value, artifact_id=source_id)
+    from backend.util import passage_references
+    ops.save('source', {**value, 'passage_catalogues': [
+        {'file_id': doc['file_id'], 'prepared_artifact_id': doc['artifact_id'],
+         'catalogue': passage_references.catalogue(text, f"{doc['file_id']}:{doc['artifact_id']}",
+             start=start, end=end, blocks=doc['manifest']['blocks'])}]}, artifact_id=source_id)
     if next_id and db.session.get(AgentArtifact, next_id) is None:
         ops.save(CURSOR, {'kind': CURSOR, 'reading_id': reading_id,
                     'file_id': doc['file_id'], 'start': next_start, 'id': next_id}, artifact_id=next_id)

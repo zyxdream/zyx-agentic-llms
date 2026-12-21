@@ -355,8 +355,11 @@ def run_compaction_step(row, request):
 
 def _prepare(row, request, *, notes_checkpoint, gate):
     from backend.util import working_draft
+    from backend.util import passage_references
     from xml.sax.saxutils import escape
     current_work = working_draft.describe(row)
+    instruction_catalogues = passage_references.instruction_catalogues(
+        passage_references.instruction_texts(row, 2**63 - 1))
     context = json.loads(row.payload_json)['agent_context']
     checkpoint = context.get('working_context') or {}
     summary, through = checkpoint.get('summary', ''), checkpoint.get('through_sequence', -1)
@@ -370,12 +373,13 @@ def _prepare(row, request, *, notes_checkpoint, gate):
     if context.get('prompt_layout') == 'v2':
         initial = [*context['input'], {'role': 'system', 'content':
             'Application working-draft state (authoritative over history and summaries):\n'
-            + service.encode(current_work)}]
+            + service.encode({**current_work, 'user_instruction_catalogues': instruction_catalogues})}]
     else:
         state_value = {'current_date': context.get('current_date'), 'current_draft': current_draft,
                        'selected_section': context.get('selected_section'),
                        'draft_mode': context.get('draft_mode'),
-                       'working_draft_state': current_work}
+                       'working_draft_state': current_work,
+                       'user_instruction_catalogues': instruction_catalogues}
         initial = [*context['input'], {'role': 'user', 'content':
             '<current_state>\n' + escape(service.encode(state_value)) + '\n</current_state>'}]
     from backend.util import reading_checkpoints, research_follow_up, gap_plan

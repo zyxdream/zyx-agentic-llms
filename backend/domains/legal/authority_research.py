@@ -2230,6 +2230,14 @@ def read(ops, args):
         'extraction_complete': fetched.get('extraction_complete', True),
         'unreadable_pages': fetched.get('unreadable_pages') or [],
         'coverage': 'Only the returned source passage was supplied in this observation.'}
+    from backend.util import passage_references
+    index = passage_references.catalogue(passage['text'], f"{source['id']}:{cache_id}:{lo}:{hi}",
+        blocks=[{**b, 'start': max(0, b['start'] - lo), 'end': min(hi, b['end']) - lo}
+                for b in fetched.get('blocks') or [] if b['start'] < hi and b['end'] > lo])
+    if index['passages']:
+        index['passages'][0]['continues_before'] = lo > 0
+        index['passages'][-1]['continues_after'] = hi < len(body)
+    passage['passage_catalogues'] = [{'catalogue': index}]
     passage_id = ops.save(SOURCE_KIND, passage)
     source['passage_artifact_ids'].append(passage_id)
     discovered = []
@@ -2253,7 +2261,8 @@ def read(ops, args):
         **delivery,
         source_artifact_id=passage['source_artifact_id'],
         **{key: passage[key] for key in ('publication_source', 'pagination_resolution') if key in passage},
-        text=passage['text'], start=lo, end=hi, next_start=passage['next_start'],
+        text=passage['text'], passage_catalogues=[{'catalogue': passage_references.catalogue_view(index)}],
+        start=lo, end=hi, next_start=passage['next_start'],
         continuation=passage['continuation'],
         url=passage['url'],
         total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],

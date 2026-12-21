@@ -80,6 +80,83 @@ def read_document(row, monkeypatch, name, content):
     return last_result(row)['artifact_id']
 
 
+def test_multiple_original_selections_survive_saved_finding_and_writer_context(agent, monkeypatch):
+    from backend.util import research_follow_up, document_drafts
+    a = read_document(agent, monkeypatch, 'requirements.txt',
+        'Release requires approval.\n\nUnrelated administration.\n\nApproval requires a completed assessment.')
+    b = read_document(agent, monkeypatch, 'exception.txt', 'An existing approval can satisfy this requirement.')
+    def ids(uid):
+        value = json.loads(db.session.get(AgentArtifact, uid).content_json)
+        return [p['passage_id'] for c in value['passage_catalogues'] for p in c['catalogue']['passages']]
+    question = save_question(agent, monkeypatch, question='May release proceed?',
+        consequence='Qualify the recommendation.', source_artifact_id=a)
+    assert operation(agent, monkeypatch, 'save_research_follow_up', {
+        'action': 'resolve', 'question_id': question, 'outcome': 'answered',
+        'finding': 'Release requires approval supported by assessment, unless an existing approval applies.',
+        'evidence_selections': [{'artifact_id': a, 'passage_ids': [ids(a)[0], ids(a)[-1]]},
+                                {'artifact_id': b, 'passage_ids': ids(b)}]}) == {'continued': True}
+    result = last_result(agent)
+    assert not result.get('error'), result
+    selected = result['question']['evidence_items']
+    assert len(selected) == 3 and result['question']['evidence'] is None
+    assert all('Unrelated' not in e['quote'] for e in selected)
+    assert [e['artifact_id'] for e in selected] == [a, a, b]
+    assert research_follow_up.evidence_items({'evidence': selected[0]}) == [selected[0]]
+    captured = []
+    monkeypatch.setattr(document_drafts, 'write_document', lambda **kw: (
+        captured.append(kw) or document_drafts.MarkdownDraftResult(title='Release',
+            markdown='Release after assessment-backed approval, unless an existing approval applies.', update_court_format=False)))
+    assert operation(agent, monkeypatch, 'create_draft', {'instructions': 'Apply the conditions.',
+        'material_ids': [a, b], 'domain': 'general'}) == {'continued': True}
+    assert not last_result(agent).get('error'), last_result(agent)
+    assert all(uid in captured[0]['instructions'] for uid in (a, b))
+    assert 'existing approval' in json.dumps(captured[0]['materials'])
+
+
+def test_selected_repeated_words_keep_the_chosen_original_location(agent, monkeypatch):
+    source = read_document(agent, monkeypatch, 'repeated.txt', 'Approval required.\n\nDifferent context.\n\nApproval required.')
+    value = json.loads(db.session.get(AgentArtifact, source).content_json)
+    selected = value['passage_catalogues'][0]['catalogue']['passages'][-1]
+    question = save_question(agent, monkeypatch, question='What does the final passage say?', consequence='Use the right location.')
+    operation(agent, monkeypatch, 'save_research_follow_up', {'action': 'resolve', 'question_id': question,
+        'outcome': 'answered', 'finding': 'The final passage requires approval.',
+        'evidence_selections': [{'artifact_id': source, 'passage_ids': [selected['passage_id']]}]})
+    result = last_result(agent)
+    assert not result.get('error'), result
+    assert result['question']['evidence_items'][0]['quote_start'] == selected['start']
+
+
+def test_invalid_selections_report_all_groups_without_saving_partial_finding(agent, monkeypatch):
+    from backend.util import research_follow_up
+    source = read_document(agent, monkeypatch, 'policy.txt', 'Approval required.')
+    question = save_question(agent, monkeypatch, question='What is required?', consequence='Use the supported condition.')
+    before = research_follow_up.records(agent)
+    operation(agent, monkeypatch, 'save_research_follow_up', {'action': 'resolve', 'question_id': question,
+        'outcome': 'answered', 'finding': 'Approval required.', 'evidence_selections': [
+            {'artifact_id': source, 'passage_ids': ['not-supplied']},
+            {'artifact_id': 'unknown-artifact', 'passage_ids': ['another']}]})
+    result = last_result(agent)
+    assert result['code'] == 'research_invalid_selections' and len(result['issues']) == 2
+    assert research_follow_up.records(agent) == before
+
+
+def test_authority_read_selection_keeps_canonical_quote_and_original_offsets(agent, monkeypatch):
+    sources = audit_with_results(agent, monkeypatch)
+    read = read_authority(agent, monkeypatch, sources[JULY_URL])
+    original = json.loads(db.session.get(AgentArtifact, read['passage_artifact_id']).content_json)
+    index = original['passage_catalogues'][0]['catalogue']
+    selected = index['passages'][0]
+    question = save_question(agent, monkeypatch, question='What does this original say?', consequence='Use the original wording.')
+    operation(agent, monkeypatch, 'save_research_follow_up', {'action': 'resolve', 'question_id': question,
+        'outcome': 'answered', 'finding': 'The passage concerns denial of the stay.',
+        'evidence_selections': [{'artifact_id': read['passage_artifact_id'], 'passage_ids': [selected['passage_id']]}]})
+    result = last_result(agent)
+    assert not result.get('error'), result
+    evidence = result['question']['evidence_items'][0]
+    assert evidence['quote'] == read['text'][selected['start']:selected['end']]
+    assert evidence['quote_start'] == read['start'] + selected['start']
+
+
 def audit_with_results(row, monkeypatch, *, missing=False):
     monkeypatch.setattr(authority_research, '_discover_mentions', lambda *args, **kwargs: [])
     monkeypatch.setattr(authority_sources, 'lookup_citations', lambda *args, **kwargs: ([], None))
@@ -427,6 +504,26 @@ def test_completion_detects_unregistered_later_docket_document(agent, monkeypatc
     reply = state(agent)['chat_history'][0][1]
     assert CORRECTED_DISPOSITION in reply
     assert LATER_ORDER in reply
+
+
+def test_multiple_selections_cannot_waive_docket_identity_proof(agent, monkeypatch):
+    sources = audit_with_results(agent, monkeypatch)
+    july = read_authority(agent, monkeypatch, sources[JULY_URL])
+    question = pending_question(agent, monkeypatch)
+    def selection(read):
+        return {'artifact_id': read['passage_artifact_id'], 'passage_ids': [
+            p['passage_id'] for c in read['passage_catalogues'] for p in c['catalogue']['passages']]}
+    resolution = {'action': 'resolve', 'question_id': question['question_id'], 'outcome': 'answered',
+                  'finding': CORRECTED_DISPOSITION}
+    operation(agent, monkeypatch, 'save_research_follow_up', {**resolution, 'evidence_selections': [selection(july)]})
+    assert last_result(agent).get('error')
+    later = read_authority(agent, monkeypatch, sources[LATER_ORDER])
+    operation(agent, monkeypatch, 'save_research_follow_up', {**resolution,
+        'evidence_selections': [selection(july), selection(later)]})
+    result = last_result(agent)
+    assert not result.get('error'), result
+    assert {p['artifact_id'] for p in result['question']['evidence_items']} == {
+        july['passage_artifact_id'], later['passage_artifact_id']}
 
 
 def test_unrelated_source_is_not_reported_as_a_docket_follow_up(agent, monkeypatch):

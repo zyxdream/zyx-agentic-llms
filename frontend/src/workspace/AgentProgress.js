@@ -11,10 +11,10 @@ import AuthorityResearchResult, { AuthoritySourceResult, authorityLink } from '.
 
 function ResearchFollowUpResult({content, onRead}) {
   const finding = content || {};
-  const evidence = finding.evidence;
+  const evidence = finding.evidence_items || (finding.evidence ? [finding.evidence] : []);
   const statuses = {open: 'Open', answered: 'Answered', unresolved: 'Unresolved',
     not_needed: 'No longer needed', superseded: 'Superseded'};
-  const sources = evidence ? [evidence] : finding.source_references || [];
+  const sources = evidence.length ? evidence : finding.source_references || [];
   return <section aria-label="Saved research finding">
     <h4>Research question</h4>
     <p>{finding.question}</p>

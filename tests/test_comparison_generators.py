@@ -75,6 +75,15 @@ def finish(row, monkeypatch, response='Finished'):
     assert result == {'completed': True}, result
 
 
+def test_generator_completion_assembles_same_call_response_parts(comparison, monkeypatch):
+    a, b = start(comparison)
+    parts = [{'key': 'result', 'text': '**Result:** saved.\n\n'}, {'key': 'next', 'text': 'Review the qualification.'}]
+    assert operation(a, monkeypatch, 'complete_task', {'response': None, 'response_parts': parts,
+        'candidate_id': None}) == {'completed': True}
+    assert json.loads(a.result_json)['response'] == ''.join(p['text'] for p in parts)
+    finish(b, monkeypatch, 'Peer result.')
+
+
 def test_generator_provider_deadline_is_recoverable_without_publication(comparison, monkeypatch):
     generator, _ = start(comparison)
     calls = []

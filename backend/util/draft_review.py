@@ -11,11 +11,12 @@ from backend.util.tool_errors import ToolExecutionError, provider_deadline_resul
 from backend.util import draft_review_evidence, research_follow_up, working_draft
 from backend.util import workspace_service as service
 from backend.util.agent_context import clarifications
+from backend.util import passage_references as passages
 
 
 REVIEW_KIND = 'draft_review'
-PROCEDURE_VERSION = 3
-SUPPORTED_PROCEDURE_VERSIONS = {1, 2, 3}
+PROCEDURE_VERSION = 4
+SUPPORTED_PROCEDURE_VERSIONS = {1, 2, 3, 4}
 OPEN_OUTCOMES = {'needs_revision', 'qualified', 'missing_evidence'}
 ReviewBasis = Literal['original_source', 'assignment', 'draft_structure']
 
@@ -33,19 +34,23 @@ REVIEW_INSTRUCTIONS = (
     '(excluding Markdown syntax and hidden link URLs). Reuse this count for full-draft checks; it is not a section-specific '
     'count or a Microsoft Word count. Apply only user-requested length requirements; this measurement sets no length limit. '
     'For uncomputed section counts or other calculations, identify the calculation needed instead of claiming an estimate is verified. '
-    'For every finding and issue-plan disposition, state its basis and assignment_excerpt (null when unused). '
+    'Prefer draft_passage_ids and assignment_selections from the supplied catalogues to recopying wording. '
+    'Multiple selections may support, qualify or conflict with one finding; explain their relationship. '
+    'Use null excerpt fields with selections, or empty selection lists with copied excerpts. '
+    'Selections identify exact text, not semantic support; examine the full context beyond catalogue previews. '
+    'For every finding and issue-plan disposition, state its basis and assignment_excerpt (null when unused or selected). '
     'Use original_source for external facts, authorities and calculations grounded in original inputs; '
     'supported findings and addressed/inapplicable plan dispositions need supporting original evidence IDs. '
     'Use assignment for compliance with the user request or an explicitly supplied user premise, with an exact '
-    'assignment_excerpt from Assignment or an actual user clarification answer. This establishes what the user '
+    'assignment_excerpt or assignment_selections from Assignment or an actual user clarification answer. This establishes what the user '
     'requested or assumed, not independent external truth. Controller focus, assistant questions and generated '
     'notes are not user instructions. Use draft_structure for internal construction of the saved draft, with '
-    'an exact draft excerpt for a supported finding or addressed/inapplicable plan disposition. These categories '
+    'an exact draft excerpt or draft_passage_ids for a supported finding or addressed/inapplicable plan disposition. These categories '
     'are not a way to relabel substantive external claims to avoid original evidence. All supplied evidence IDs '
     'must be authorized and all supplied assignment excerpts must match actual user text under every basis. '
-    'Every supported finding still needs a verbatim draft excerpt. For an omission, '
+    'Every supported finding still needs a verbatim draft excerpt or selected draft passages. For an omission, '
     'name the missing requirement and identify what must change. When a draft already states an adequate '
-    'qualification, quote it verbatim and name the missing evidence. Record any known unavailable evidence '
+    'qualification, select its passages or quote it verbatim and name the missing evidence. Record any known unavailable evidence '
     'and whether it limits the result. Use not_applicable only when the scope has no substantive source-based '
     'conclusion to check and explain why. For every prior open finding return exactly one finding carrying '
     'its previous_finding_id. If the underlying claim was legitimately removed, use removed and explain why '
@@ -75,6 +80,8 @@ class Finding(BaseModel):
     # Defaults normalize historical findings; current provider schemas require both fields explicitly.
     basis: ReviewBasis = 'original_source'
     assignment_excerpt: str | None = None
+    draft_passage_ids: list[str] = Field(default_factory=list)
+    assignment_selections: list[passages.InstructionSelection] = Field(default_factory=list)
     outcome: Literal['supported', 'needs_revision', 'qualified', 'removed', 'missing_evidence', 'not_applicable']
     explanation: str = Field(min_length=1, pattern=r'\S')
     missing_evidence: str | None
@@ -89,6 +96,8 @@ class PlanDisposition(BaseModel):
     evidence_ids: list[str]
     basis: ReviewBasis = 'original_source'
     assignment_excerpt: str | None = None
+    draft_passage_ids: list[str] = Field(default_factory=list)
+    assignment_selections: list[passages.InstructionSelection] = Field(default_factory=list)
     explanation: str = Field(min_length=1, pattern=r'\S')
 
 
@@ -108,6 +117,10 @@ class ReviewResult(BaseModel):
     summary: str = Field(min_length=1, pattern=r'\S')
     findings: list[Finding] = Field(min_length=1)
     plan_dispositions: list[PlanDisposition] = Field(default_factory=list)
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return passages.strict_schema(super().model_json_schema(*args, **kwargs))
     correction_dispositions: list[CorrectionDisposition] = Field(default_factory=list)
 
 
@@ -136,7 +149,8 @@ def _open_findings(review):
 
 
 def _follow_up_evidence_ids(follow_ups):
-    return [item['evidence']['artifact_id'] for item in follow_ups if item.get('evidence')]
+    return list(dict.fromkeys(evidence['artifact_id'] for item in follow_ups
+                              for evidence in research_follow_up.evidence_items(item)))
 
 
 def _issue_plan(row, through):
@@ -176,7 +190,8 @@ class _ReviewErrors:
 
 
 def _grounding(item, path, draft, available, assignment_texts, errors, *, positive=False,
-               excerpt_required=False, support_code='review_missing_support', excerpt_code=None):
+               excerpt_required=False, support_code='review_missing_support', excerpt_code=None,
+               candidate_id=None, instruction_texts=None):
     """Check supplied references under every basis, then require the appropriate support."""
     from backend.util.document_drafts import draft_to_markdown
 
@@ -185,6 +200,23 @@ def _grounding(item, path, draft, available, assignment_texts, errors, *, positi
             issues=[{'path': path + ['evidence_ids'], 'code': 'not_supplied',
                      'received': sorted(set(item.evidence_ids) - available), 'allowed_values': sorted(available)}]))
     excerpt = item.draft_excerpt
+    selected_draft, selected_assignment = [], []
+    if item.draft_passage_ids:
+        if excerpt is not None:
+            errors.add(_invalid('review_mixed_excerpt', 'Use draft_passage_ids or draft_excerpt, not both.', path + ['draft_passage_ids']))
+        try:
+            if candidate_id is None:
+                raise ValueError('Draft selections require the exact current candidate.')
+            selected_draft = passages.select_draft(draft, candidate_id, item.draft_passage_ids)
+        except ValueError as exc:
+            errors.add(_invalid('review_invalid_passage', str(exc), path + ['draft_passage_ids']))
+    if item.assignment_selections:
+        if item.assignment_excerpt is not None:
+            errors.add(_invalid('review_mixed_excerpt', 'Use assignment_selections or assignment_excerpt, not both.', path + ['assignment_selections']))
+        try:
+            selected_assignment = passages.select_instructions(instruction_texts or {}, item.assignment_selections)
+        except ValueError as exc:
+            errors.add(_invalid('review_invalid_assignment_selection', str(exc), path + ['assignment_selections']))
     if excerpt is not None and (not excerpt.strip() or
             (excerpt not in (draft.get('title') or '') and excerpt not in draft_to_markdown(draft))):
         errors.add(ToolExecutionError('review_invalid_excerpt', 'Review cited wording absent from the saved draft.',
@@ -196,16 +228,17 @@ def _grounding(item, path, draft, available, assignment_texts, errors, *, positi
         errors.add(_invalid('review_invalid_assignment_excerpt',
             'Copy an exact excerpt from the user assignment or an actual user clarification answer.',
             path + ['assignment_excerpt'], received=quote))
-    if (excerpt_required or (positive and item.basis == 'draft_structure')) and excerpt is None:
+    if (excerpt_required or (positive and item.basis == 'draft_structure')) and excerpt is None and not selected_draft:
         errors.add(_invalid(excerpt_code or support_code, 'This outcome needs exact wording from the saved draft.',
             path + ['draft_excerpt'], received=excerpt))
     if positive and item.basis == 'original_source' and not item.evidence_ids:
         errors.add(_invalid(support_code, 'This original-source conclusion needs supporting original evidence.',
             path + ['evidence_ids'], received=item.evidence_ids, allowed_values=sorted(available)))
-    if positive and item.basis == 'assignment' and quote is None:
+    if positive and item.basis == 'assignment' and quote is None and not selected_assignment:
         errors.add(_invalid('review_missing_assignment_excerpt',
             'An assignment-based conclusion needs an exact excerpt from actual user text.',
             path + ['assignment_excerpt'], received=quote))
+    return {'draft_excerpts': selected_draft, 'assignment_excerpts': selected_assignment}
 
 
 def _correction_dispositions(result, previous, *, errors=None):
@@ -261,7 +294,8 @@ def _correction_dispositions(result, previous, *, errors=None):
     return [item.model_dump(mode='json') for item in result.correction_dispositions]
 
 
-def _plan_dispositions(result, draft, scope, plan, *, assignment_texts=(), errors=None):
+def _plan_dispositions(result, draft, scope, plan, *, assignment_texts=(), errors=None,
+                       candidate_id=None, instruction_texts=None):
     from backend.util import gap_plan
 
     own_errors = errors is None
@@ -277,11 +311,12 @@ def _plan_dispositions(result, draft, scope, plan, *, assignment_texts=(), error
                 allowed_values=sorted(expected - seen)))
         if item.gap_id in expected:
             seen.add(item.gap_id)
-        _grounding(item, ['plan_dispositions', index], draft, available, assignment_texts, errors,
+        resolved = _grounding(item, ['plan_dispositions', index], draft, available, assignment_texts, errors,
             positive=item.outcome in {'addressed', 'inapplicable'},
             excerpt_required=item.outcome in {'addressed', 'qualified'},
-            support_code='review_missing_evidence', excerpt_code='review_missing_excerpt')
-        dispositions.append(item.model_dump())
+            support_code='review_missing_evidence', excerpt_code='review_missing_excerpt',
+            candidate_id=candidate_id, instruction_texts=instruction_texts)
+        dispositions.append({**item.model_dump(), **resolved})
     if expected - seen:
         errors.add(_invalid('review_missing_plan_dispositions', 'Review omitted one or more material issue-plan gaps.',
             ['plan_dispositions'], missing_gap_ids=sorted(expected - seen)))
@@ -290,7 +325,8 @@ def _plan_dispositions(result, draft, scope, plan, *, assignment_texts=(), error
     return dispositions
 
 
-def _findings(result, draft, scope, prior_findings, *, assignment_texts=(), errors=None):
+def _findings(result, draft, scope, prior_findings, *, assignment_texts=(), errors=None,
+              candidate_id=None, instruction_texts=None):
     own_errors = errors is None
     errors = errors if errors is not None else _ReviewErrors()
     available = {item['artifact_id'] for item in scope['materials']}
@@ -306,12 +342,13 @@ def _findings(result, draft, scope, prior_findings, *, assignment_texts=(), erro
             if prior_id in prior_ids:
                 addressed.add(prior_id)
         excerpt = finding.draft_excerpt
-        _grounding(finding, ['findings', index], draft, available, assignment_texts, errors,
-            positive=finding.outcome == 'supported', excerpt_required=finding.outcome == 'supported')
+        resolved = _grounding(finding, ['findings', index], draft, available, assignment_texts, errors,
+            positive=finding.outcome == 'supported', excerpt_required=finding.outcome == 'supported',
+            candidate_id=candidate_id, instruction_texts=instruction_texts)
         if finding.outcome in {'qualified', 'missing_evidence'} and not (finding.missing_evidence or '').strip():
             errors.add(_invalid('review_missing_evidence_description', 'A finding about missing evidence must identify the evidence needed.',
                 ['findings', index, 'missing_evidence'], received=finding.missing_evidence))
-        if finding.outcome == 'qualified' and excerpt is None:
+        if finding.outcome == 'qualified' and excerpt is None and not resolved['draft_excerpts']:
             errors.add(_invalid('review_missing_excerpt', 'A qualified finding needs the exact limitation in the saved draft.',
                 ['findings', index, 'draft_excerpt'], received=excerpt))
         if finding.outcome == 'removed' and prior_id is None:
@@ -320,7 +357,7 @@ def _findings(result, draft, scope, prior_findings, *, assignment_texts=(), erro
         if finding.outcome == 'not_applicable' and prior_id is not None:
             errors.add(_invalid('review_invalid_prior_outcome', 'A previous open finding needs an explicit substantive outcome.',
                 ['findings', index, 'outcome'], received=finding.outcome))
-        findings.append({**finding.model_dump(), 'finding_id': prior_id or str(uuid.uuid4())})
+        findings.append({**finding.model_dump(), **resolved, 'finding_id': prior_id or str(uuid.uuid4())})
     if prior_ids != addressed:
         errors.add(ToolExecutionError('review_missing_prior_findings', 'Review omitted previous open findings.',
             issues=[{'path': ['findings'], 'code': 'missing_prior_findings', 'required_ids': sorted(prior_ids - addressed)}]))
@@ -397,6 +434,7 @@ def analyze(ops, args):
     draft = candidate['draft']
     domain = candidate.get('domain') or args.domain
     answers = clarifications(ops.row, ops.step.sequence)
+    instruction_texts = passages.instruction_texts(ops.row, ops.step.sequence)
     prior_review = _latest(ops.row, ops.step.sequence)
     prior_findings = _open_findings(prior_review)
     retained_ids = (prior_review or {}).get('additional_ids', [])
@@ -435,6 +473,9 @@ def analyze(ops, args):
         + '\nSaved draft:\n' + service.encode({'title': draft.get('title'), 'markdown': draft_to_markdown(draft),
                                                'draft_word_count': draft_word_count(draft)})
         + '\nController review focus:\n' + args.instructions
+        + '\nDraft passage catalogues (selection metadata, not authored content):\n'
+        + service.encode(passages.draft_catalogues(draft, head))
+        + '\nActual user instruction catalogues:\n' + service.encode(passages.instruction_catalogues(instruction_texts))
         + '\nMaterial purposes (source roles, not independent evidence):\n' + service.encode(display(purposes))
         + '\nPrior open findings:\n' + service.encode(display(prior_findings))
         + '\nEvidence unavailable to this review:\n' + service.encode(scope['unavailable'])
@@ -465,7 +506,7 @@ def analyze(ops, args):
             'Return one plan_dispositions entry for every material gap_id. Choose addressed for supported '
             'treatment, qualified for an exact adequate limitation, or inapplicable with the appropriate basis '
             'showing why the issue does not apply. Use needs_revision when treatment is missing, inadequate '
-            'or exceeds the evidence, and identify the correction needed. Include the exact draft excerpt '
+            'or exceeds the evidence, and identify the correction needed. Select draft passages or include the exact draft excerpt '
             'for addressed and qualified outcomes. Evidence IDs identify original materials supplied here. '
             'Continue independently checking for material issues beyond the saved plan.')
     schema, constrained = _response_model(scope['materials'])
@@ -486,8 +527,10 @@ def analyze(ops, args):
             raise ToolExecutionError('review_no_result', 'The optional reviewer returned no usable result.')
         assignment_texts = [ops.data['query'], *[item['answer'] for item in answers]]
         errors = _ReviewErrors()
-        findings = _findings(result, draft, scope, prior_findings, assignment_texts=assignment_texts, errors=errors)
-        plan_dispositions = _plan_dispositions(result, draft, scope, plan, assignment_texts=assignment_texts, errors=errors)
+        findings = _findings(result, draft, scope, prior_findings, assignment_texts=assignment_texts, errors=errors,
+                             candidate_id=head, instruction_texts=instruction_texts)
+        plan_dispositions = _plan_dispositions(result, draft, scope, plan, assignment_texts=assignment_texts, errors=errors,
+                                      candidate_id=head, instruction_texts=instruction_texts)
         correction_dispositions = _correction_dispositions(result, previous, errors=errors)
         errors.raise_if_any()
     except (ValueError, ProviderDeadlineExceeded) as exc:

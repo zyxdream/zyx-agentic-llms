@@ -393,7 +393,7 @@ def test_correction_accounts_for_both_rejected_findings(source_draft, monkeypatc
     operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
     result = last_result(source_draft)
     receipt = result['diagnostics']['attempts'][0]
-    assert receipt['procedure_version'] == 3
+    assert receipt['procedure_version'] == 4
     assert receipt['prior_attempt_id'] == parent_id and receipt['prior_finding_count'] == 2
     assert len(calls) == 2
     if treatment == 'omitted':
@@ -407,7 +407,7 @@ def test_correction_accounts_for_both_rejected_findings(source_draft, monkeypatc
     else:
         assert not result.get('error')
         saved = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
-        assert saved['prior_attempt_id'] == parent_id and saved['procedure_version'] == 3
+        assert saved['prior_attempt_id'] == parent_id and saved['procedure_version'] == 4
         assert saved['correction_dispositions'] == result['correction_dispositions']
         assert len(saved['findings']) == (2 if treatment == 'retained' else 1)
 
@@ -480,14 +480,14 @@ def test_correction_does_not_invent_unobservable_findings(source_draft, monkeypa
     assert result['diagnostics']['attempts'][0]['prior_finding_count'] is None
 
 
-@pytest.mark.parametrize('version', [None, 1, 2, 3, 99])
+@pytest.mark.parametrize('version', [None, 1, 2, 3, 4, 99])
 def test_review_versions_preserve_old_records_and_reject_unknown_references(source_draft, monkeypatch, version):
     install_reviewer(monkeypatch, lambda count, prompt, schema, value: schema.model_validate(value))
     operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
     accepted = last_result(source_draft)
     artifact = db.session.get(AgentArtifact, accepted['artifact_id'])
     value = json.loads(artifact.content_json)
-    assert value['procedure_version'] == 3
+    assert value['procedure_version'] == 4
     if version is None:
         value.pop('procedure_version')
     else:
@@ -496,6 +496,10 @@ def test_review_versions_preserve_old_records_and_reject_unknown_references(sour
         for finding in value['findings']:
             finding.pop('basis')
             finding.pop('assignment_excerpt')
+    if version in {None, 1, 2, 3}:
+        for finding in value['findings']:
+            for key in ('draft_passage_ids', 'assignment_selections', 'draft_excerpts', 'assignment_excerpts'):
+                finding.pop(key, None)
     artifact.content_json = json.dumps(value)
     db.session.commit()
     original = artifact.content_json
@@ -605,7 +609,7 @@ def test_review_reports_support_and_plan_errors_together_before_one_correction(p
     if repair_all:
         assert not result.get('error'), result
         artifact = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
-        assert artifact['procedure_version'] == 3
+        assert artifact['procedure_version'] == 4
         assert len(artifact['findings']) == 2 and artifact['findings'][1]['basis'] == 'draft_structure'
         assert artifact['plan_dispositions'][0]['gap_id'] == gap_id
         assert complete(row, monkeypatch, result['artifact_id']) == {'completed': True}

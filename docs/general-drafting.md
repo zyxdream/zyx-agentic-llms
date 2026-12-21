@@ -28,6 +28,21 @@ easy to follow. Depth follows the request and evidence complexity, with no word
 target or automatic truncation. This applies to general and legal work, including
 creation and revision, independently of the handoff presentation setting.
 
+## Passage selections in optional review
+
+The optional saved-draft reviewer may select multiple `draft_passage_ids` and
+`assignment_selections` rather than recopying text. The prompt supplies catalogues
+for the exact saved candidate, original assignment and actual clarification
+answers. The existing `evidence_ids` still identifies supplied original evidence.
+Code resolves selected draft/user passages into separate `draft_excerpts` and
+`assignment_excerpts`; the model explains their relevance and the required change.
+Unknown/stale references, mixed quotation/selection paths and inappropriate bases
+remain errors, collected with other independent validation issues. Genuine
+omissions need no nonexistent draft selection. Original-source, assignment and
+draft-structure bases retain their distinct requirements. Procedure version 4
+supports selections; historical procedure versions 1–3 remain valid under their
+existing freshness checks. Review is not required for ordinary completion.
+
 ## Consequential issues and disagreement
 
 Ordinary analysis and writing receive a compact, read-only projection of the

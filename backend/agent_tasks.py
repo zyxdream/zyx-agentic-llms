@@ -176,6 +176,14 @@ SYSTEM = (
     "returned search_artifact_id and result_id to read broader original context without calculating offsets. Use existing "
     "continuations when relevant context remains unpresented. An inline cross-reference does not establish the enclosing "
     "heading or identifier.\n"
+    "Original reads supply passage_catalogues. Prefer selecting multiple relevant passage IDs over recopying their wording; "
+    "explain support, conflicts and conditions in the finding. References identify text, not proof of an inference. "
+    "Catalogue previews do not replace original context. Saved draft catalogues and actual user instruction catalogues "
+    "provide the same selection option for review and completion. Use existing quotation fields when appropriate. "
+    "Draft saves return passage_catalogue_artifact_id; read that navigation artifact with read_sources for candidate-bound "
+    "passage IDs. A catalogue is not evidence. "
+    "For a newly authored reply, optional response_parts let research_application select local keys in the same complete_task "
+    "call; arbitrary Markdown parts are joined exactly and do not impose a response structure.\n"
     "\n"
     "Use draft_word_count for user-requested draft-length checks: full-draft visible words. Recheck after edits; hidden URLs never justify shortening within range.\n"
     "\n"
@@ -345,7 +353,7 @@ CONCISE_HANDOFF_GUIDANCE = (
     'do not claim filing readiness or complete verification without support. '
     'Account for every answered or unresolved research question in research_application using its exact current '
     'question_id and revision. An answered finding may be applied in the selected draft or response; an unresolved '
-    'limitation must occur once in response. Related questions may share one verbatim sentence or paragraph. '
+    'limitation must occur once in response. Related questions may share selected passages, response parts or a copied excerpt. '
     'Use [] when no research outcomes exist. The application does not append the research list; supporting records '
     'remain accessible through Steps and saved results. Citation audits are exposed separately, so do not repeat '
     'their full table. Supply repeat_output_instruction only for an actual user instruction explicitly requiring '
@@ -659,7 +667,7 @@ def initialize(row):
             'recommendation. Open a question before a targeted search or when a saved search, read, or analysis '
             'reveals a material lead. Link later targeted searches with follow_up_id. Check the exact original '
             'passage and save what the result changes, or record the observed reason and effect of a genuine '
-            'gap. An open question can use any successful original-read passage with an exact quote directly; '
+            'gap. An open question can use successful original-read evidence selections or an exact quote directly; '
             'changing or correcting an already answered finding uses attach with replacement_reason. Use '
             'no_search_results only for a completed linked search with no results, leads or more pages. '
             'Handle open questions from saved research before complete_task. Apply the outcomes to the deliverable. '

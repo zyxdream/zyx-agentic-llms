@@ -299,7 +299,8 @@ def test_invalid_search_selections_save_no_reading_session(agent, monkeypatch, i
     if invalid == 'result':
         selection['result_id'] = 'not-a-result'
     elif invalid == 'file':
-        args['documents'][0]['file_id'] = file_id(agent)
+        args['documents'][0]['file_id'] = next(item['file_id'] for item in
+            json.loads(agent.data_json)['document_snapshot']['files'] if item['file_id'] != uid)
     else:
         artifact = db.session.get(AgentArtifact, search['search_artifact_id'])
         content = json.loads(artifact.content_json)

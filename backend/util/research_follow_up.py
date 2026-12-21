@@ -239,14 +239,14 @@ def _lead_key(lead):
 
 
 def _reopen(item):
-    return {**item, 'status': 'open', 'finding': None, 'evidence': None, 'reason': None, 'closed_at': None,
+    return {**item, 'status': 'open', 'finding': None, 'evidence': None, 'evidence_items': [], 'reason': None, 'closed_at': None,
             'attempt_step_id': None, 'clarification_step_id': None, 'source_references': []}
 
 
 def _attach(row, step, item, lead, *, conflict=None):
     existing = next((entry for entry in item['leads'] if _lead_key(entry) == _lead_key(lead)), None)
     same_original = (lead.get('original_read') and (
-        (item.get('evidence') or {}).get('artifact_id') == lead['source_artifact_id']
+        any(e.get('artifact_id') == lead['source_artifact_id'] for e in evidence_items(item))
         or (existing and existing['source_artifact_id'] == lead['source_artifact_id'])))
     reinterpretation = bool(item['status'] == 'answered' and same_original and conflict and conflict.strip())
     if existing and not reinterpretation and (
@@ -327,7 +327,14 @@ def link_search(ops, question_id, result):
     return _save(ops.row, ops.step, item)
 
 
-def _original_evidence(ops, evidence_artifact_id, exact_quote):
+def evidence_items(item):
+    """Read new lists and immutable historical singular records uniformly."""
+    if 'evidence_items' in item:
+        return item['evidence_items'] or []
+    return [item['evidence']] if item.get('evidence') else []
+
+
+def _original_evidence(ops, evidence_artifact_id, exact_quote, *, exact_range=None, file_id=None):
     artifact, step, value = _get_artifact(ops.row, evidence_artifact_id, allow_earlier=True, field='evidence_artifact_id')
     result = json.loads(step.result_json or '{}')
     if step.name not in READ_TOOLS or result.get('error') or not exact_quote or not exact_quote.strip():
@@ -336,7 +343,10 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
                     {'path': ['quote'], 'code': 'exact_original_quote_required', 'received': exact_quote}],
             next_action='Use the saved artifact returned by a successful original read, and copy an original supporting excerpt.')
     if artifact.kind == 'authority_source' and value.get('role') == 'passage':
-        span = find_source_quote(value['text'], exact_quote)
+        bounds = ((exact_range[0] - value['start'], exact_range[1] - value['start'])
+                  if exact_range is not None else (0, len(value['text'])))
+        span = (find_source_quote(value['text'], exact_quote, *bounds, allow_whitespace=exact_range is None)
+                if 0 <= bounds[0] < bounds[1] <= len(value['text']) else None)
         if (step.name != 'read_authority' or result.get('passage_artifact_id') != artifact.id
                 or span is None):
             raise ToolExecutionError('research_quote_mismatch',
@@ -362,6 +372,8 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
     chat = db.session.get(ChatThread, ops.row.chat_thread_id)
     original_ranges = []
     for ref in value.get('references', []):
+        if file_id is not None and ref['file_id'] != file_id:
+            continue
         entry = _upload_version(ops.snapshot, ref)
         if not entry or not chat:
             continue
@@ -384,8 +396,12 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
     for allow_whitespace in (False, True):
         for ref, prepared, upload in original_ranges:
             start, end = ref['start'], ref['end']
+            if exact_range is not None:
+                if not start <= exact_range[0] < exact_range[1] <= end:
+                    continue
+                start, end = exact_range
             span = find_source_quote(upload.content, exact_quote, start, end,
-                                     allow_whitespace=allow_whitespace)
+                                     allow_whitespace=allow_whitespace and exact_range is None)
             if span is None:
                 continue
             offset, quote_end = span
@@ -394,7 +410,7 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote):
                          if block.get('page') is not None and block['start'] < quote_end and block['end'] > offset))
             location = 'PDF page ' + pages[0] if len(pages) == 1 else f'characters {offset}–{quote_end}'
             return {'kind': 'uploaded', 'artifact_id': artifact.id, 'file_id': ref['file_id'],
-                    'prepared_artifact_id': ref['prepared_artifact_id'], 'start': start, 'end': end,
+                    'prepared_artifact_id': ref['prepared_artifact_id'], 'start': ref['start'], 'end': ref['end'],
                     'title': upload.original_filename, 'quote_start': offset, 'quote_end': quote_end,
                     'location': location, 'quote': upload.content[offset:quote_end]}
     raise ToolExecutionError('research_quote_mismatch',
@@ -419,8 +435,53 @@ def _same_lead(lead, evidence):
     return any(ref['start'] < evidence['end'] and evidence['start'] < ref['end'] for ref in ranges)
 
 
-def _validate_evidence(ops, item, args):
-    evidence = _original_evidence(ops, args.evidence_artifact_id, args.quote)
+def _selected_evidence(ops, selections):
+    from backend.util import passage_references as passages
+    found, issues, seen = [], [], set()
+    for index, selection in enumerate(selections):
+        try:
+            artifact, _, value = _get_artifact(ops.row, selection.artifact_id, allow_earlier=True)
+            indexes = value.get('passage_catalogues') or []
+            remaining = set(selection.passage_ids)
+            by_id = {}
+            for entry in indexes:
+                catalogue = entry['catalogue']
+                ids = [uid for uid in selection.passage_ids if uid in {p['passage_id'] for p in catalogue['passages']}]
+                if not ids:
+                    continue
+                if artifact.kind == 'authority_source' and value.get('role') == 'passage':
+                    owner = f"{value['source_id']}:{value['source_artifact_id']}:{value['start']}:{value['end']}"
+                    text, shift, selected_file = value['text'], value['start'], None
+                elif artifact.kind == 'source':
+                    doc = ops.document(entry['file_id'])
+                    if doc['artifact_id'] != entry['prepared_artifact_id']:
+                        raise ValueError('The selected original source version changed.')
+                    owner = f"{doc['file_id']}:{doc['artifact_id']}"
+                    text, shift, selected_file = doc['manifest']['text'], 0, doc['file_id']
+                else:
+                    raise ValueError('Select only a successful original read, not a navigation or generated artifact.')
+                for p in passages.select(text, catalogue, ids, owner=owner):
+                    evidence = _original_evidence(ops, selection.artifact_id, p['text'],
+                        exact_range=(shift + p['start'], shift + p['end']), file_id=selected_file)
+                    by_id[p['passage_id']] = {**evidence, 'passage_id': p['passage_id'],
+                        'continues_before': p['continues_before'], 'continues_after': p['continues_after']}
+                    remaining.discard(p['passage_id'])
+            if remaining:
+                raise ValueError('Unknown or unavailable original-read passage IDs: ' + ', '.join(sorted(remaining)))
+            for uid in dict.fromkeys(selection.passage_ids):
+                key = (selection.artifact_id, uid)
+                if key not in seen:
+                    found.append(by_id[uid])
+                    seen.add(key)
+        except ValueError as exc:
+            issues.append({'path': ['evidence_selections', index], 'code': 'invalid_original_selection',
+                           'message': str(exc)})
+    if issues:
+        raise ToolExecutionError('research_invalid_selections', 'Correct all invalid original-evidence selections.', issues=issues)
+    return found
+
+
+def _validate_one_evidence(ops, item, args, evidence):
     leads = item['leads'] or item['choices']
     matches_lead = not leads or any(_same_lead(lead, evidence) for lead in leads)
     if item['group_key'] is not None:
@@ -429,7 +490,7 @@ def _validate_evidence(ops, item, args):
         candidate_lead = item['leads'][0]
         _, _, candidate = _get_artifact(ops.row, candidate_lead['source_artifact_id'])
         source = next(source for source in candidate['sources'] if source['id'] == candidate_lead['source_id'])
-        _, _, passage = _get_artifact(ops.row, args.evidence_artifact_id, allow_earlier=True)
+        _, _, passage = _get_artifact(ops.row, evidence['artifact_id'], allow_earlier=True)
         expected = docket.docket_identity_for_source(source)
         if expected is None or expected != docket.docket_identity_for_passage(passage, allow_url_only=True):
             raise ValueError('Use an original passage that verifies the same court, docket and document.')
@@ -451,7 +512,7 @@ def _validate_evidence(ops, item, args):
             issues.append({'path': ['replacement_reason'], 'code': 'required_for_replacement'})
         if missing_attachment:
             issues.append({'path': ['evidence_artifact_id'], 'code': 'replacement_not_attached',
-                           'received': args.evidence_artifact_id})
+                           'received': evidence['artifact_id']})
         if issues:
             code = 'research_replacement_reason_required' if missing_reason else 'research_replacement_not_attached'
             message = ('The replacement source is not attached and its explanation is missing.' if missing_reason and missing_attachment
@@ -463,6 +524,24 @@ def _validate_evidence(ops, item, args):
             raise ToolExecutionError(code, message, issues=issues, next_action=action)
         evidence['replacement_reason'] = args.replacement_reason
     return evidence
+
+
+def _validate_evidence(ops, item, args):
+    if not args.evidence_selections:
+        return _validate_one_evidence(ops, item, args,
+            _original_evidence(ops, args.evidence_artifact_id, args.quote))
+    items = _selected_evidence(ops, args.evidence_selections)
+    # Context can come from other originals, but at least one selected passage
+    # must satisfy the existing identity/replacement proof requirement.
+    failures = []
+    for evidence in items:
+        try:
+            _validate_one_evidence(ops, item, args, evidence)
+        except ValueError as exc:
+            failures.append(exc)
+    if len(failures) == len(items):
+        raise failures[0]
+    return items
 
 
 def _clarification(row, step_id, quote, *, after):
@@ -606,7 +685,10 @@ def _resolve(ops, item, args):
         clarification = _source_scope(ops, item, args)
     else:
         raise ValueError('Use a verifiable reason for the unresolved research question.')
-    return _save(ops.row, ops.step, {**item, 'status': args.outcome, 'finding': args.finding.strip(),
+    updated = {key: value for key, value in item.items() if key != 'evidence_items'}
+    if isinstance(evidence, list):
+        updated['evidence_items'], evidence = evidence, None
+    return _save(ops.row, ops.step, {**updated, 'status': args.outcome, 'finding': args.finding.strip(),
                                     'closed_at': ops.step.sequence, 'reason': args.reason, 'evidence': evidence,
                                     'attempt_step_id': attempt, 'clarification_step_id': clarification,
                                     'source_references': [{key: source[key] for key in ('url', 'title')} for source in sources]})
@@ -660,11 +742,18 @@ def reopen_after_read(row, step, result):
     for item in outcomes(row):
         if item['status'] != 'unresolved' or item['reason'] == 'outside_scope':
             continue
-        previous = item.get('evidence') or {}
+        previous_items = evidence_items(item)
         leads = item['leads'] or item['choices']
+        def covered(lead, passage):
+            cursor = passage['start']
+            for previous in sorted((p for p in previous_items if p.get('kind') == passage['kind']
+                                    and _same_lead(lead, p)), key=lambda p: p['start']):
+                if previous['start'] > cursor:
+                    break
+                cursor = max(cursor, previous['end'])
+            return cursor >= passage['end']
         if any(_same_lead(lead, passage)
-               and not (previous.get('kind') == passage['kind'] and _same_lead(lead, previous)
-                        and previous['start'] <= passage['start'] and passage['end'] <= previous['end'])
+               and not covered(lead, passage)
                for lead in leads for passage in passages):
             reopened.append(_save(row, step, _reopen(item)))
     return reopened
@@ -714,7 +803,7 @@ def completion_text(row):
     lines = []
     for item in outcomes(row):
         prefix = 'Unresolved: ' if item['status'] == 'unresolved' else ''
-        sources = [item['evidence']] if item['evidence'] else item.get('source_references', [])
+        sources = evidence_items(item) or item.get('source_references', [])
         reference = f' ({"; ".join(_source_reference(source) for source in sources)})' if sources else ''
         lines.append(f'- {prefix}{_inline_text(item["finding"])}{reference}')
     return '\n\n### Research follow-up\n\n' + '\n'.join(lines) if lines else ''

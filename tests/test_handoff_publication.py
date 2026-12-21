@@ -8,6 +8,7 @@ from backend.ai import agent_tools, base
 from backend.database import db
 from backend.models import AgentArtifact, AgentStep, ConversationTurn, UploadedFiles
 from backend.util import document_drafts, research_follow_up, workspace_service as service
+from backend.util import passage_references as passages
 from tests.test_agent_controller import agent, last_result, operation, state, tick
 from tests.test_comparison_generators import comparison, start as start_comparison
 from tests.test_document_preparation import app
@@ -117,15 +118,21 @@ def complete(row, monkeypatch, *, response=HANDOFF, candidate_id=None, applicati
     })
 
 
-def test_answer_in_selected_output_publishes_short_reply_and_durable_application(handoff_agent, monkeypatch):
+@pytest.mark.parametrize('selected', [False, True])
+def test_answer_in_selected_output_publishes_short_reply_and_durable_application(handoff_agent, monkeypatch, selected):
     row = handoff_agent
     question = source_question(row, monkeypatch)
     markdown = '# Record assessment\n\n' + FINDING + '\n\nSource: agent.txt, original supplied passage.'
     candidate_id = save_candidate(row, monkeypatch, markdown)
     before = state(row)
 
+    treatment = application(question)
+    if selected:
+        candidate = json.loads(db.session.get(AgentArtifact, candidate_id).content_json)['draft']
+        treatment = {**treatment, 'excerpt': None, 'draft_passage_ids': [p['passage_id'] for p in
+            passages.draft_catalogues(candidate, candidate_id)['markdown']['passages'] if FINDING in p['preview']]}
     assert complete(row, monkeypatch, candidate_id=candidate_id,
-                    applications=[application(question)]) == {'completed': True}
+                    applications=[treatment]) == {'completed': True}
 
     saved = state(row)
     assert saved['draft']['markdown'] == markdown
@@ -247,7 +254,8 @@ def test_new_run_policy_and_tool_schema_survive_configuration_change_and_retry(h
     assert state(row)['draft']['title'] == 'Original'
 
 
-def test_comparison_generator_saves_same_validated_handoff_for_adoption(handoff_comparison, monkeypatch):
+@pytest.mark.parametrize('selected', [False, True])
+def test_comparison_generator_saves_same_validated_handoff_for_adoption(handoff_comparison, monkeypatch, selected):
     c = handoff_comparison
     a, b = start_comparison(c)
     assert all(json.loads(row.data_json)['_handoff_presentation'] == {'version': 1} for row in (c.row, a, b))
@@ -255,8 +263,14 @@ def test_comparison_generator_saves_same_validated_handoff_for_adoption(handoff_
     candidate_id = save_candidate(a, monkeypatch, '# Record assessment\n\n' + LIMITATION)
     response = 'Saved the assessment in Output. ' + LIMITATION + ' Obtain a readable confirmation record next.'
     before = c.client.get(c.url).json
-    assert complete(a, monkeypatch, candidate_id=candidate_id, response=response,
-                    applications=[application(question, target='response', excerpt=LIMITATION)]) == {'completed': True}
+    if selected:
+        assert operation(a, monkeypatch, 'complete_task', {'response': None, 'candidate_id': candidate_id,
+            'response_parts': [{'key': 'qualification', 'text': response}],
+            'research_application': [{**application(question, target='response', excerpt=None),
+                                       'response_part_ids': ['qualification']}]}) == {'completed': True}
+    else:
+        assert complete(a, monkeypatch, candidate_id=candidate_id, response=response,
+                        applications=[application(question, target='response', excerpt=LIMITATION)]) == {'completed': True}
     result = json.loads(a.result_json)
     assert result['response'] == response and 'Research follow-up' not in result['response']
     assert result['research_application'] == last_result(a)['research_application']

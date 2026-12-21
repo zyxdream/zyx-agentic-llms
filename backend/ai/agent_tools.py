@@ -29,6 +29,7 @@ from backend.domains.legal import skills as _legal_skills  # noqa: F401  registe
 from backend.util import prepared_retrieval as retrieval, source_context
 from backend.util import gap_plan
 from backend.util.tool_errors import ToolExecutionError
+from backend.util import passage_references as passages
 from backend.util.web_search import normalize_allowed_domains
 from flask import current_app, has_app_context
 
@@ -36,6 +37,7 @@ from flask import current_app, has_app_context
 NAVIGATION_ARTIFACT_KINDS = frozenset({
     'source_search', 'search_response', 'reading_session', 'reading_cursor',
     'reading_page', 'reading_observation', 'reading_notes_review',
+    'passage_catalogue',
 })
 
 
@@ -236,13 +238,25 @@ class SaveResearchFollowUp(Arguments):
     opinion_id: int | None = Field(description='Exact available opinion ID when a particular opinion is required. Otherwise null.')
     outcome: Literal['answered', 'unresolved', 'not_needed'] | None
     finding: str | None = Field(description='Resolved finding and its effect on the answer, or the specific remaining gap and what it limits.')
-    evidence_artifact_id: str | None = Field(description='Saved original source passage supporting the finding or gap. For an open question, any successful original-read passage with an exact quote can support answered or insufficient_evidence; it need not match earlier leads or be attached first. For a correction of an answered finding, attach/reopen it or supply replacement_reason with the passage.')
+    evidence_artifact_id: str | None = Field(description='Saved original read for the copied-quote path; null with evidence_selections. An open question can use a newly read supporting passage without attachment. Corrections retain existing attach/reopen and replacement_reason requirements.')
     quote: str | None = Field(description='Supporting excerpt copied from the selected original evidence. Source whitespace may differ, but wording, punctuation and capitalization must match. Copy user clarifications verbatim. Supply the document quotation under review separately in analysis instructions.')
     replacement_reason: str | None = Field(description='Explain how a different passage answers or corrects an already answered finding (including a reopened or identity-bound docket question). Not required to resolve a fresh open question with a newly read supporting passage.')
     attempt_step_id: str | None = Field(description='Saved matching terminal failed read or completed empty linked search step for an unresolved question. For no_search_results, the linked search must have no results or leads, failed=false and has_more=false.')
     reason: Literal['read_failed', 'unsupported_source', 'scope_changed', 'insufficient_evidence',
                     'no_search_results', 'outside_scope'] | None = Field(description='Verifiable unresolved reason. insufficient_evidence uses a supporting original-read passage and quote. no_search_results applies only to a completed linked search with no results, leads or continuation. read_failed requires a terminal read failure. unsupported_source applies to a saved web lead without a reader. outside_scope or scope_changed requires the applicable user restriction/clarification quote.')
     clarification_step_id: str | None = Field(description='Saved user clarification step supporting a narrowed assignment or source scope.')
+    evidence_selections: list[passages.EvidenceSelection] = Field(default_factory=list, description=(
+        'Alternative to evidence_artifact_id plus quote for original evidence. Select multiple passages across successful original reads; '
+        'explain their support, conflicts and limits in finding. [] uses the existing quotation path.'))
+
+    @model_validator(mode='after')
+    def evidence_mode(self):
+        if self.evidence_selections and (self.evidence_artifact_id is not None or self.quote is not None):
+            raise ValueError('Use evidence_selections or evidence_artifact_id plus quote, not both.')
+        if self.evidence_selections and not (self.action == 'resolve' and
+                (self.outcome == 'answered' or self.reason == 'insufficient_evidence')):
+            raise ValueError('Evidence selections apply to answered findings or insufficient_evidence.')
+        return self
 
 
 class ConfirmReadingNotesCurrent(Arguments):
@@ -356,12 +370,20 @@ class ResearchApplication(Arguments):
     question_id: str = Field(min_length=1, description='Exact current research question_id from the research follow-up record.')
     question_revision: int = Field(ge=1, description='Exact current revision of this question outcome.')
     target: Literal['response', 'draft'] = Field(description='Answered findings may occur in the response or selected draft; unresolved limitations must occur in the response.')
-    excerpt: str = Field(min_length=1, pattern=r'\S', description='A verbatim sentence or paragraph showing the finding or qualification in the final response or selected current draft. Related questions may share an excerpt.')
+    excerpt: str | None = Field(default=None, min_length=1, pattern=r'\S', description='Legacy verbatim treatment excerpt, or null when using passage/response-part references. Related questions may share treatment.')
+    draft_passage_ids: list[str] = Field(default_factory=list, description='Multiple passages from the selected saved candidate catalogue; [] when unused.')
+    response_part_ids: list[str] = Field(default_factory=list, description='Keys from response_parts in this same completion; [] when unused.')
 
 
 class RepeatOutputInstruction(Arguments):
-    reference: str = Field(min_length=1, description='assignment, or the exact saved user-clarification step ID containing the instruction to repeat the full content in both chat and Output.')
-    quote: str = Field(min_length=1, pattern=r'\S', description='Exact user wording explicitly asking for the complete content in both the response and Output. Do not use an instruction prohibiting repetition.')
+    reference: str | None = Field(default=None, min_length=1, description='assignment or the actual user-clarification step ID; null with assignment_selections.')
+    quote: str | None = Field(default=None, min_length=1, pattern=r'\S', description='Exact user wording requesting full repetition, or null with instruction selections. A prohibition cannot authorize repetition.')
+    assignment_selections: list[passages.InstructionSelection] = Field(default_factory=list)
+
+
+class ResponsePart(Arguments):
+    key: str = Field(min_length=1, pattern=r'\S', description='Unique local name used by research_application.response_part_ids.')
+    text: str = Field(min_length=1, description='Arbitrary response Markdown, including any separators needed before the next part. Texts are concatenated exactly in order.')
 
 
 class Complete(Arguments):
@@ -374,7 +396,7 @@ class Complete(Arguments):
         'finding may cite research metadata, but a quotation-wording or legal-support finding requires a retrieved '
         'authority passage. Reading an opinion alone is not an assessment. The application adds a coverage table '
         'to your final response; do not duplicate it.'))
-    response: str = Field(min_length=1, description=(
+    response: str | None = Field(min_length=1, description=(
         'Final user-facing answer. Serve the user\'s actual purpose. Lead with the requested result or most '
         'consequential finding; make the takeaway explicit through synthesis, implications and evidence. '
         'Match depth to the request and the complexity of the evidence, not a word target. '
@@ -385,7 +407,11 @@ class Complete(Arguments):
         'such. Word each claim at the strength its evidence allows without hedging every sentence. '
         'State each limitation once where it affects a conclusion or in a brief closing note; '
         'omit internal extraction detail and do not repeat reading-coverage diagnostics appended '
-        'by the application. Include concrete recommendations only when the findings support them.'))
+        'by the application. Include concrete recommendations only when the findings support them. '
+        'Use null when supplying response_parts instead.'))
+    response_parts: list[ResponsePart] = Field(default_factory=list, description=(
+        'Optional alternative to response: arbitrary Markdown parts with local keys, joined exactly without inserted separators. '
+        'Allows research treatment references in this same call; no fixed structure or part count. [] uses response.'))
     candidate_id: str | None = Field(description='Use working_draft to publish the current working candidate (or its exact ID); older candidates are rejected. null leaves the editor draft unchanged.')
     draft_review_id: str | None = Field(description=(
         'Optional exact artifact ID of a saved review of this candidate. Use null when no review is attached. '
@@ -398,6 +424,21 @@ class Complete(Arguments):
     repeat_output_instruction: RepeatOutputInstruction | None = Field(description=(
         'Null normally. Supply only an actual user instruction requiring the full content in both chat and Output; '
         'otherwise do not repeat a large saved table in the response.'))
+
+    @model_validator(mode='after')
+    def assemble_response(self):
+        if self.response_parts:
+            assembled = ''.join(part.text for part in self.response_parts)
+            # model_copy/serialization may carry the already assembled value;
+            # raw tool arguments are checked before this normalizer below.
+            if self.response is not None and self.response != assembled:
+                raise ValueError('Use response or response_parts, not both.')
+            if len({part.key for part in self.response_parts}) != len(self.response_parts):
+                raise ValueError('Response part keys must be unique.')
+            self.response = assembled
+        if self.response is None or not self.response.strip():
+            raise ValueError('Supply a nonempty response or response_parts.')
+        return self
 
 
 class SearchChatHistory(Arguments):
@@ -550,17 +591,17 @@ TOOL_TYPES = {
         'Track a question that could change a specific conclusion or edit. Plan-created questions are already '
         'registered: reuse their question_id values. open needs question and consequence; attach nominates a lead '
         'or reopens an answered finding; resolve saves the outcome. An open question can be resolved answered or '
-        'unresolved with insufficient_evidence using any successful original-read evidence_artifact_id and an exact '
+        'unresolved with insufficient_evidence using successful original-read evidence_selections or evidence_artifact_id and an exact '
         'supporting quote; it need not match earlier leads and does not need attach or replacement_reason first. '
         'Only whitespace formatting may differ; the application retains the original matched text. For an accepted '
         'correction or reinterpretation of an already answered finding, attach the successful original-read '
         'artifact with replacement_reason (or supply replacement_reason with the different passage), then resolve '
-        'with the corrected finding and exact quote. This saves new revisions and preserves historical records. '
+        'with the corrected finding and evidence selections or a copied original quote. This saves new revisions and preserves historical records. '
         'Do not attach a correction without explaining it. Resolve unresolved with finding and a verifiable reason: '
         'attempt_step_id for a terminal read failure or a completed linked search with no results, leads or '
-        'has_more; evidence_artifact_id and quote for insufficient_evidence; unsupported_source only for a saved '
+        'has_more; evidence_selections or evidence_artifact_id plus quote for insufficient_evidence; unsupported_source only for a saved '
         'web lead without a reader; not_needed requires the actual later clarification_step_id and its narrowing '
-        'quote. Other unused fields are null. Working notes do not close these questions.'),
+        'quote. Other unused scalar fields are null and unused selection arrays are []. Working notes do not close these questions.'),
     'load_skill': (LoadSkill, 'Load procedural instructions for one or more skills. Skills are procedure, not evidence, and do not grant tools or permissions.'),
     'analyze_material': (AnalyzeRequest, 'Analyze explicit targets against supporting materials. Optionally use saved_draft_review for structured evidence-based assessment of the current saved draft. The application uses the assignment and recorded original evidence. The result identifies corrections, qualifications and whether the draft can be delivered. read_sources reads the saved result.'),
     'python_run': (PythonRun, 'Write and execute Python for task calculations with explicit inputs and method, or inspect selected document text and full spreadsheet data. Returns saved results or Python errors so you can adjust the code. Extraction results should account for each requested target and expose ambiguous matches or uncertain boundaries; execution success alone does not establish extraction success. Workbook previews/header guesses are navigation hints: inspect real sheet layouts and use full data for calculations. Input files stay unchanged; requested new CSV/XLSX files are separate artifacts. recalculate_workbook(input_path) evaluates workbook formulas on a working copy when needed.'),
@@ -651,7 +692,7 @@ def definitions(row=None, *, legal=None):
             request['properties'].pop('follow_up_id')
             request['required'].remove('follow_up_id')
         tools.append({'type': 'function', 'name': name, 'description': description,
-                      'parameters': parameters, 'strict': True})
+                      'parameters': passages.strict_schema(parameters), 'strict': True})
     if row is not None:
         from backend.util.reading_checkpoints import pending
         if not pending(row):
@@ -711,7 +752,8 @@ def arguments(name, value):
         value = {**value, 'requests': [({'follow_up_id': None, **req} if isinstance(req, dict) else req)
                                        for req in value['requests']]}
     if name == 'save_research_follow_up' and isinstance(value, dict):
-        value = {**dict.fromkeys(SaveResearchFollowUp.model_fields.keys() - {'action'}), **value}
+        value = {**dict.fromkeys(key for key, field in SaveResearchFollowUp.model_fields.items()
+                                if key != 'action' and field.is_required()), **value}
     if name == 'save_gap_plan' and isinstance(value, dict):
         value = gap_plan.tool_arguments(value)
     # Older saved reader calls supplied only one phrase.
@@ -730,6 +772,8 @@ def arguments(name, value):
     if name == 'complete_task' and isinstance(value, dict) and 'draft_review_id' not in value:
         value = {**value, 'draft_review_id': None}
     if name == 'complete_task' and isinstance(value, dict):
+        if value.get('response_parts') and value.get('response') is not None:
+            raise ValueError('Use response=null with response_parts; do not supply two responses.')
         value = {'research_application': [], 'repeat_output_instruction': None, **value}
     # Saved calls predate per-operation domain and material purposes.
     if name in {'analyze_material', 'create_draft', 'revise_draft'}:
@@ -1248,20 +1292,28 @@ class Operations:
                 raise ValueError('Artifact character range is outside the saved content.')
             return {'artifact_id': args.artifact_id, 'start': args.start, 'end': end,
                     'total_characters': len(text), 'complete': args.start == 0 and end == len(text), 'text': text[args.start:end],
-                    **({'draft_word_count': draft_word_count(value['draft'])} if value.get('kind') == 'draft' else {})}
+                    **({'draft_word_count': draft_word_count(value['draft'])} if value.get('kind') == 'draft' else {}),
+                    **({'draft_passage_catalogues': passages.draft_catalogues(value['draft'], args.artifact_id)}
+                       if value.get('kind') == 'draft' and args.start == 0 and end == len(text) else {})}
         if not args.ranges:
             raise ValueError('Supply original source ranges or a saved artifact ID.')
-        rendered, references = [], []
+        rendered, references, catalogues = [], [], []
         for span in args.ranges:
             doc = self.document(span.file_id)
             ranges = source_context.merge_ranges(doc['manifest']['text'], [span.model_dump(exclude={'file_id'})])
             rendered.append(source_context.format_document(doc, ranges, doc['filename']))
             references.append({**span.model_dump(), 'prepared_artifact_id': doc['artifact_id'], 'filename': doc['filename'],
                 'extraction': doc['manifest'].get('extraction')})
+            catalogues.append({'file_id': doc['file_id'], 'prepared_artifact_id': doc['artifact_id'],
+                'catalogue': passages.catalogue(doc['manifest']['text'], f"{doc['file_id']}:{doc['artifact_id']}",
+                    start=span.start, end=span.end, blocks=doc['manifest']['blocks'])})
         value = {'kind': 'source', 'text': '\n'.join(rendered), 'references': references,
+                 'passage_catalogues': catalogues,
                  'coverage': 'Only the explicitly read ranges; extraction gaps still apply.'}
         uid = self.save('source', value)
-        return {**value, 'artifact_id': uid}
+        return {**value, 'artifact_id': uid, 'passage_catalogues': [
+            {'file_id': item['file_id'], 'catalogue': passages.catalogue_view(item['catalogue'])}
+            for item in catalogues]}
 
     def _loaded_skill_ids(self):
         from backend.util import skill_state
@@ -1289,9 +1341,13 @@ class Operations:
             projected = {key: item[key] for key in (
                 'question_id', 'revision', 'question', 'consequence', 'status', 'finding', 'reason',
                 'source_references', 'clarification_step_id') if key in item}
-            if item.get('evidence'):
-                projected['evidence'] = {key: value for key, value in item['evidence'].items()
-                                         if key not in ('quote', 'replacement_reason')}
+            selected_evidence = research_follow_up.evidence_items(item)
+            if selected_evidence:
+                projected['evidence_items'] = [
+                    {key: value for key, value in evidence.items() if key not in ('quote', 'replacement_reason')}
+                    for evidence in selected_evidence]
+                if item.get('evidence'):
+                    projected['evidence'] = projected['evidence_items'][0]
             projected_questions.append(projected)
         context = {'plan': projected_plan, 'questions': projected_questions}
         references = {'plan_id': plan['artifact_id'] if plan else None,
@@ -1514,7 +1570,10 @@ class Operations:
                 'revision_id': uid, 'source_format': 'markdown', 'format_version': 2,
                 'message': 'Draft candidate saved; editor unchanged.', 'rejected_operations': [],
                 'context_conflicts': context_conflicts,
-                'draft_word_count': draft_word_count(draft)}
+                'draft_word_count': draft_word_count(draft),
+                'passage_catalogue_artifact_id': self.save('passage_catalogue', {
+                    'kind': 'passage_catalogue', 'candidate_id': uid,
+                    'draft_passage_catalogues': passages.draft_catalogues(draft, uid)})}
 
     def list_draft_versions(self, args):
         from backend.util import draft_history

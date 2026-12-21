@@ -954,6 +954,42 @@ passage budget ends before the match, `match_fully_displayed=false` and
 `reading_context` make that explicit; `next_chunk` continues through the original.
 Sequential reads, downloading and source-access handling are unchanged.
 
+### Selecting recorded passages
+
+Successful original `read_sources`, `read_documents` and `read_authority` reads
+include `passage_catalogues` beside unchanged text. The catalogue uses native
+block/paragraph boundaries, original offsets and location metadata. Short previews
+identify choices; they do not replace the broader original reading context or
+establish complete clauses. IDs bind to their owner, text and interval. A catalogue
+never expands the original read's scope or changes coverage accounting. Full
+indexes stay in saved original-read artifacts; observations use compact IDs and
+previews without repeating version, offset and block metadata. Metadata is included
+in the existing reading-batch budget; it can reduce text per batch.
+
+`save_research_follow_up.evidence_selections` accepts multiple groups of
+`{artifact_id, passage_ids}` instead of `evidence_artifact_id` plus `quote`.
+Selection lists may span reads, include conflicting context and select disconnected
+passages. Code saves each canonical excerpt and provenance separately, without
+stitching quotes. All original-read, ownership/version and identity/replacement
+checks remain. At least one qualifying selected passage must satisfy an existing
+identity/replacement proof requirement; contextual originals cannot waive it.
+The finding explains relevance, conditions and disagreements; reference validity
+is not semantic support. Invalid groups are reported together before saving.
+
+New selected findings store `evidence_items`; readers also accept historical
+singular `evidence`. Writer issue context, review collection, reopening, rendered
+source references and the existing Steps viewer retain the whole list. Reading
+notes keep their existing source-range/material references and independent ledger.
+
+Saved drafts have candidate-bound title/Markdown catalogues. Create/revise results
+point to a `passage_catalogue_artifact_id`, recoverable through `read_sources`;
+complete saved-draft reads also include `draft_passage_catalogues`. Catalogues are
+navigation metadata, not evidence. Partial serialized artifact reads retain their
+existing offsets and full-draft word count; they do not manufacture coverage.
+Controller context includes catalogues of the actual assignment and actual user
+clarification answers, never controller focus or assistant questions. Existing
+artifacts and preparations are not rewritten.
+
 ### Reading for a purpose with explicit coverage
 
 `read_sources` is the targeted mode: exact original ranges, saved drafts,
@@ -1300,7 +1336,9 @@ Procedure version 3 adds explicit `basis` and nullable `assignment_excerpt` fiel
 to findings and issue-plan dispositions. `original_source` uses authorized original
 evidence IDs; `assignment` uses an exact excerpt from the current user request or
 an actual user clarification answer; `draft_structure` uses exact saved-draft
-wording. Supported findings always require a draft excerpt. Addressed and
+wording. Procedure version 4 also accepts `assignment_selections` and
+`draft_passage_ids`, resolved to separate canonical excerpts. Supported findings
+always require a draft excerpt or selected draft passages. Addressed and
 inapplicable plan dispositions require support appropriate to their basis;
 addressed and qualified dispositions still require the exact draft treatment.
 Every supplied evidence ID and assignment excerpt is validated under every basis.
@@ -1373,9 +1411,9 @@ be checked; no findings are invented. A second invalid result exhausts the revie
 allowance, returns control to the controller and does not require withholding
 otherwise useful work or prevent completion without an optional review ID.
 
-New attempts and accepted reviews record `procedure_version=3`. Correction
+New attempts and accepted reviews record `procedure_version=4`. Correction
 receipts include `prior_attempt_id` and `prior_finding_count`; accepted reviews
-retain the dispositions and parent attempt identifier. Existing version 1 and 2
+retain the dispositions and parent attempt identifier. Existing version 1, 2 and 3
 reviews remain readable and can be referenced when their candidate/evidence
 bindings match. Missing historical versions are treated as version 1; unsupported
 versions cannot be referenced. Absent historical basis fields normalize to
@@ -1384,7 +1422,7 @@ historical records are not rewritten. Current reviewer schemas require the new
 fields explicitly, including the large-evidence fallback. The procedure version
 is part of the attempt state key, so failures under an older protocol do not
 exhaust the new protocol's two-invocation allowance. No new controller
-argument, model stage, worker, feature switch or database table is introduced.
+review mode, model stage, worker, feature switch or database table is introduced.
 
 The existing Steps viewer exposes **View error details** through the authenticated
 `GET /api/workspace/runs/<run_id>/steps/<step_id>/diagnostics` endpoint. It checks
@@ -1502,7 +1540,8 @@ or new research panel is added.
 
 For these runs, `complete_task.research_application` accounts for each current
 answered or unresolved question using `question_id`, `question_revision`,
-`target` (`response` or `draft`) and a verbatim `excerpt`. The check uses the
+`target` (`response` or `draft`) and a verbatim `excerpt` or selected
+`draft_passage_ids`/`response_part_ids`. The check uses the
 cleaned reply and actual selected saved candidate. Answered findings can be in
 Output; unresolved limitations must be in the reply. Several questions can share
 a paragraph. Stale mappings and withheld, unselected or older candidates cannot

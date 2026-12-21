@@ -8,6 +8,7 @@ from backend import agent_tasks
 from backend.ai import base
 from backend.models import AgentArtifact, AgentStep
 from backend.util import document_drafts, draft_review
+from backend.util import passage_references as passages
 from tests.test_agent_controller import agent, last_result, operation, state, tick
 from tests.test_agent_spreadsheets import add_input
 from tests.test_document_preparation import app
@@ -30,6 +31,47 @@ def read_source(row, monkeypatch, name, content):
     assert operation(row, monkeypatch, 'read_sources', {'artifact_id': None, 'start': 0, 'end': None,
         'ranges': [{'file_id': file_id, 'start': 0, 'end': len(content)}]}) == {'continued': True}
     return last_result(row)['artifact_id']
+
+
+def test_review_selects_multiple_exact_draft_passages_without_recopying(source_draft, monkeypatch):
+    candidate = AgentArtifact.query.filter_by(run_id=source_draft.id, kind='draft').one()
+    draft = json.loads(candidate.content_json)['draft']
+    ids = [p['passage_id'] for p in passages.draft_catalogues(draft, candidate.id)['markdown']['passages']][-2:]
+    mock_review(monkeypatch, {'draft_excerpt': None, 'draft_passage_ids': ids})
+    operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
+    result = last_result(source_draft)
+    assert not result.get('error'), result
+    finding = result['findings'][0]
+    assert finding['draft_excerpt'] is None and finding['draft_passage_ids'] == ids
+    assert [p['text'] for p in finding['draft_excerpts']] == [SOURCE + '\n\n', 'Customer support sent an update.']
+    assert all(p['candidate_id'] == candidate.id for p in finding['draft_excerpts'])
+    assert finding['evidence_ids']
+
+
+def test_review_selection_errors_are_collected_for_both_draft_and_user_text(source_draft, monkeypatch):
+    mock_review(monkeypatch, {'draft_excerpt': None, 'draft_passage_ids': ['stale-id'],
+        'basis': 'assignment', 'evidence_ids': [], 'assignment_selections': [
+            {'reference': 'controller-focus', 'passage_ids': ['not-a-user-instruction']}]})
+    operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
+    result = last_result(source_draft)
+    assert result['code'] == 'review_validation_failed', result
+    assert {'review_invalid_passage', 'review_invalid_assignment_selection'} <= {
+        i.get('validation_code') for i in result['issues']}
+
+
+def test_review_selects_actual_assignment_under_assignment_basis(source_draft, monkeypatch):
+    texts = passages.instruction_texts(source_draft, 2**63 - 1)
+    instruction = passages.instruction_catalogues(texts)[0]
+    candidate = AgentArtifact.query.filter_by(run_id=source_draft.id, kind='draft').one()
+    draft = json.loads(candidate.content_json)['draft']
+    draft_id = passages.draft_catalogues(draft, candidate.id)['markdown']['passages'][0]['passage_id']
+    mock_review(monkeypatch, {'draft_excerpt': None, 'draft_passage_ids': [draft_id],
+        'basis': 'assignment', 'evidence_ids': [], 'assignment_selections': [{
+            'reference': 'assignment', 'passage_ids': [instruction['catalogue']['passages'][0]['passage_id']]}]})
+    operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
+    result = last_result(source_draft)
+    assert not result.get('error'), result
+    assert result['findings'][0]['assignment_excerpts'][0]['text'] in texts['assignment']
 
 
 @pytest.fixture

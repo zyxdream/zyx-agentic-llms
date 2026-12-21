@@ -7,6 +7,7 @@ import pytest
 
 from backend.util import completion_presentation as presentation
 from backend.util import workspace_service as service
+from backend.util import passage_references as passages
 
 
 ANSWER = 'Known Illinois citizenship defeats the proposed federal filing.'
@@ -43,6 +44,50 @@ def outcomes(monkeypatch):
     values = [question()]
     monkeypatch.setattr(presentation.research_follow_up, 'outcomes', lambda _: copy.deepcopy(values))
     return values
+
+
+def test_multiple_draft_passages_are_resolved_against_selected_candidate(outcomes):
+    saved = draft(ANSWER + '\n\nA separate qualification applies.')
+    ids = [p['passage_id'] for p in passages.draft_catalogues(saved, 'candidate-1')['markdown']['passages']]
+    item = {**application(target='draft', excerpt=None), 'draft_passage_ids': ids}
+    result = presentation.prepare(row(), arguments([item]), 'Saved the assessment.', 'candidate-1', saved)
+    assert [p['text'] for p in result['research_application'][0]['excerpts']] == [ANSWER + '\n\n', 'A separate qualification applies.']
+    with pytest.raises(presentation.CompletionPresentationError, match='Apply every'):
+        presentation.prepare(row(), arguments([item]), 'Saved.', 'candidate-2', draft(saved['markdown'], 'candidate-2'))
+
+
+def test_same_call_parts_support_multiple_treatments_without_preview(outcomes):
+    outcomes[:] = [question('q1', 'unresolved'), question('q2', 'unresolved')]
+    parts = [{'key': 'gap', 'text': GAP + '\n\n'}, {'key': 'action', 'text': 'Obtain the payment records.'}]
+    items = [{**application(q, excerpt=None), 'response_part_ids': ['gap', 'action']} for q in ('q1', 'q2')]
+    args = arguments(items)
+    args.response_parts = parts
+    response = ''.join(p['text'] for p in parts).strip()
+    result = presentation.prepare(row(), args, response, None, None)
+    assert len(result['research_application']) == 2
+    assert [p['text'] for p in result['research_application'][0]['excerpts']] == [GAP, 'Obtain the payment records.']
+
+
+@pytest.mark.parametrize('text,key', [('<!-- Hidden qualification. -->', 'hidden'), ('[[CASE_START]]', 'removed')])
+def test_selected_response_parts_must_survive_visible_delivery(outcomes, text, key):
+    args = arguments([{**application(excerpt=None), 'response_part_ids': [key]}])
+    args.response_parts = [{'key': key, 'text': text}, {'key': 'visible', 'text': ANSWER}]
+    with pytest.raises(presentation.CompletionPresentationError):
+        presentation.prepare(row(), args, text + ANSWER, None, None)
+
+
+def test_selected_user_instruction_does_not_turn_a_prohibition_into_permission(outcomes, monkeypatch):
+    actual = 'Do not repeat the full table in both response and Output.'
+    texts = {'assignment': actual}
+    monkeypatch.setattr(passages, 'instruction_texts', lambda *_: texts)
+    ids = [p['passage_id'] for p in passages.instruction_catalogues(texts)[0]['catalogue']['passages']]
+    repeat = {'reference': None, 'quote': None, 'assignment_selections': [{'reference': 'assignment', 'passage_ids': ids}]}
+    with pytest.raises(presentation.CompletionPresentationError, match='prohibition'):
+        presentation._repeat_instruction(row(actual), repeat, [])
+    texts['assignment'] = 'Please include the complete table in both response and Output.'
+    repeat['assignment_selections'][0]['passage_ids'] = [p['passage_id'] for p in passages.instruction_catalogues(texts)[0]['catalogue']['passages']]
+    accepted = presentation._repeat_instruction(row(texts['assignment']), repeat, [])
+    assert accepted['assignment_excerpts'][0]['text'] == texts['assignment']
 
 
 @pytest.mark.parametrize('policy', [None, False, True, 0, 2, {}, {'version': 2}, {'version': True}])
@@ -306,6 +351,8 @@ def test_adoption_reuses_the_frozen_response_candidate_and_outcomes(outcomes):
     published = ANSWER + '\n\nDocument reading coverage remains limited.'
     accepted['published_response_digest'] = service.fingerprint(published)
     assert presentation.validate_saved(owner, accepted, published, 'candidate-1', draft()) == accepted
+    historical = {**accepted, 'version': 1}
+    assert presentation.validate_saved(owner, historical, published, 'candidate-1', draft()) == historical
     for metadata, response, candidate, saved in [
         (None, published, 'candidate-1', draft()),
         (accepted, published + ' Changed.', 'candidate-1', draft()),

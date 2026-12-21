@@ -388,6 +388,23 @@ test('opens a readable research finding and its supporting original passage in t
   expect(ensureHeaders).toHaveBeenCalledTimes(2);
 });
 
+test('research findings retain every selected evidence excerpt in the existing viewer', async () => {
+  axios.get.mockResolvedValue({data: {id: 'q', kind: 'research_follow_up', content: {
+    question: 'Can release proceed?', status: 'answered', finding: 'Approval is required unless the exception applies.',
+    evidence_items: [
+      {artifact_id: 'source-a', title: 'Approval policy', location: 'PDF page 2', quote: 'Approval is required.'},
+      {artifact_id: 'source-b', title: 'Exception policy', location: 'PDF page 4', quote: 'Existing approval remains effective.'},
+    ],
+  }}});
+  render(<AgentProgress workflowId="wf_research" value={{steps: [
+    {id: 's', operation: 'save_research_follow_up', status: 'ready', result: {artifact_id: 'q'}},
+  ]}} />);
+  fireEvent.click(screen.getByText('View saved result'));
+  expect(await screen.findByText('Approval is required.')).toBeInTheDocument();
+  expect(screen.getByText('Existing approval remains effective.')).toBeInTheDocument();
+  expect(screen.getAllByRole('button', {name: 'Read supporting passage'})).toHaveLength(2);
+});
+
 test('research findings escape source text and do not link unsafe source URLs', async () => {
   const text = '<script>window.researchExecuted = true</script>';
   axios.get.mockResolvedValue({data: {id: 'q', kind: 'research_follow_up', content: {

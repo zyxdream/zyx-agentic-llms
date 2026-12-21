@@ -86,6 +86,14 @@ def last_result(row):
     return json.loads(item.result_json)
 
 
+def test_completion_parts_publish_through_ordinary_path_without_optional_review(agent, monkeypatch):
+    parts = [{'key': 'result', 'text': '**Result:** saved.\n\n'}, {'key': 'next', 'text': 'Review the qualification.'}]
+    assert operation(agent, monkeypatch, 'complete_task', {'response': None, 'response_parts': parts,
+        'candidate_id': None}) == {'completed': True}
+    assert state(agent)['chat_history'][-1][1] == ''.join(p['text'] for p in parts)
+    assert not tasks.steps(agent).filter_by(name='analyze_material').count()
+
+
 def test_optional_saved_draft_review_is_available_without_a_policy_flag(agent, monkeypatch):
     from backend.util import draft_review
     assert not json.loads(agent.data_json).get('_saved_draft_review')

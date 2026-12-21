@@ -16,9 +16,11 @@ from backend.models import AgentStep
 from backend.util import research_follow_up
 from backend.util.document_drafts import draft_to_markdown
 from backend.util import workspace_service as service
+from backend.util import passage_references as passages
 
 
-VERSION = 1
+VERSION = 2
+SUPPORTED_VERSIONS = {1, 2}
 LARGE_TABLE_ROWS = 6
 LARGE_TABLE_WORDS = 200
 _WORDS = re.compile(r"\b[\w’'-]+\b")
@@ -51,8 +53,9 @@ def _data(row):
 
 def enabled(row):
     policy = _data(row).get('_handoff_presentation')
-    return (isinstance(policy, dict) and type(policy.get('version')) is int and policy.get('version') == VERSION
-            or type(policy) is int and policy == VERSION)
+    # The frozen run policy enables this behavior; metadata has its own version.
+    return (isinstance(policy, dict) and type(policy.get('version')) is int and policy.get('version') == 1
+            or type(policy) is int and policy == 1)
 
 
 class CompletionPresentationError(ValueError):
@@ -209,6 +212,30 @@ def _repeat_instruction(row, instruction, state):
     if instruction is None:
         return None
     reference, quote = _value(instruction, 'reference'), _value(instruction, 'quote')
+    selections = _value(instruction, 'assignment_selections', []) or []
+    if selections:
+        if quote is not None or reference is not None:
+            raise CompletionPresentationError('invalid_repeat_output_instruction',
+                'Use assignment_selections or reference plus quote, not both.', state=state)
+        texts = passages.instruction_texts(row, 2**63 - 1)
+        try:
+            selected = passages.select_instructions(texts, selections)
+        except ValueError as exc:
+            raise CompletionPresentationError('invalid_repeat_output_instruction', str(exc), state=state) from exc
+        # Only genuinely contiguous original selections may be checked together.
+        # Disconnected user statements must never be stitched into a permission.
+        groups = []
+        for ref in dict.fromkeys(p['reference'] for p in selected):
+            for p in sorted((p for p in selected if p['reference'] == ref), key=lambda p: p['start']):
+                if groups and groups[-1][0] == ref and not texts[ref][groups[-1][2]:p['start']].strip():
+                    groups[-1] = (ref, groups[-1][1], max(groups[-1][2], p['end']))
+                else:
+                    groups.append((ref, p['start'], p['end']))
+        if not any(_positive_repeat_instruction(texts[ref], texts[ref][lo:hi]) for ref, lo, hi in groups):
+            raise CompletionPresentationError('invalid_repeat_output_instruction',
+                'Selected actual user wording must explicitly request full repetition; a prohibition does not authorize it.', state=state)
+        return {'assignment_excerpts': selected,
+                'source_digests': {p['reference']: service.fingerprint(texts[p['reference']]) for p in selected}}
     data = _data(row)
     original = data.get('query') or ''
     if reference != 'assignment':
@@ -242,11 +269,17 @@ def prepare(row, args, cleaned_response, selected_candidate_id, candidate_draft,
         raise CompletionPresentationError('invalid_research_application',
             'Supply one research_application entry for every current answered or unresolved question.', state=state)
     application_state = [{key: _value(application, key) for key in
-                          ('question_id', 'question_revision', 'target', 'excerpt')}
+                          ('question_id', 'question_revision', 'target', 'excerpt', 'draft_passage_ids', 'response_part_ids')}
                          for application in applications]
     supplied_repeat = _value(args, 'repeat_output_instruction')
     repeat_state = ({key: _value(supplied_repeat, key) for key in ('reference', 'quote')}
                     if supplied_repeat is not None else None)
+    if repeat_state is not None:
+        repeat_state['assignment_selections'] = [s.model_dump() if hasattr(s, 'model_dump') else s
+            for s in (_value(supplied_repeat, 'assignment_selections', []) or [])]
+    parts = _value(args, 'response_parts', []) or []
+    part_texts = {_value(p, 'key'): _value(p, 'text') for p in parts}
+    state.append(part_texts)
     state.append({'research_application': application_state, 'repeat_output_instruction': repeat_state})
     draft_markdown = draft_to_markdown(draft) if draft is not None else ''
     for application in applications:
@@ -260,6 +293,28 @@ def prepare(row, args, cleaned_response, selected_candidate_id, candidate_draft,
         seen.add(identifier)
         item = expected[identifier]
         revision, target, excerpt = (_value(application, name) for name in ('question_revision', 'target', 'excerpt'))
+        draft_ids = _value(application, 'draft_passage_ids', []) or []
+        part_ids = _value(application, 'response_part_ids', []) or []
+        selected_excerpts = []
+        selection_error = None
+        try:
+            if (draft_ids or part_ids) and excerpt is not None:
+                raise ValueError('Use selected passages/parts or excerpt, not both.')
+            if draft_ids:
+                if target != 'draft' or not draft or not selected_candidate_id or withheld:
+                    raise ValueError('Draft passage selections require the selected delivered candidate.')
+                selected_excerpts = passages.select_draft(draft, selected_candidate_id, draft_ids)
+            if part_ids:
+                if target != 'response' or draft_ids or len(part_texts) != len(parts):
+                    raise ValueError('Response part selections require unique keys and target=response.')
+                from backend.workspace.state import _clean_llm_response
+                for key in dict.fromkeys(part_ids):
+                    if key not in part_texts:
+                        raise ValueError('Unknown response part key: ' + str(key))
+                    selected_excerpts.append({'response_part_id': key, 'text': _clean_llm_response(part_texts[key])})
+        except ValueError as exc:
+            selection_error = str(exc)
+        excerpts = [p['text'] for p in selected_excerpts] if (draft_ids or part_ids) else [excerpt]
         reason = None
         if type(revision) is not int or revision != item['revision']:
             reason = 'Use the current question_revision.'
@@ -267,25 +322,32 @@ def prepare(row, args, cleaned_response, selected_candidate_id, candidate_draft,
             reason = 'Choose response or draft as the treatment target.'
         elif item['status'] == 'unresolved' and target != 'response':
             reason = 'An unresolved limitation must be stated in the main final response.'
-        elif not isinstance(excerpt, str) or not excerpt.strip():
+        elif selection_error:
+            reason = selection_error
+        elif not excerpts or any(not isinstance(e, str) or not e.strip() for e in excerpts):
             reason = 'Quote the exact sentence or paragraph that applies or qualifies this finding.'
-        elif target == 'response' and not _contains_delivered_excerpt(cleaned_response, excerpt):
+        elif target == 'response' and not all(_contains_delivered_excerpt(cleaned_response, e) for e in excerpts):
             reason = 'The excerpt is absent from the cleaned final response or occurs only in a hidden HTML comment.'
         elif target == 'draft':
             if withheld or not selected_candidate_id or draft is None:
                 reason = 'A withheld or unselected draft cannot satisfy research application.'
             elif draft.get('revision_id') not in (None, selected_candidate_id):
                 reason = 'Use the actual current selected saved candidate.'
-            elif (not _contains_delivered_excerpt(draft_markdown, excerpt)
-                  and excerpt not in str(draft.get('title') or '')):
+            elif not all(_contains_delivered_excerpt(draft_markdown, e)
+                         or e in str(draft.get('title') or '') for e in excerpts):
                 reason = 'The excerpt is absent from the selected saved draft or occurs only in a hidden HTML comment.'
         if reason:
             issues.append({'question_id': identifier, 'reason': reason})
             continue
-        evidence = item.get('evidence') or {}
+        evidence = research_follow_up.evidence_items(item)
         accepted.append({'question_id': identifier, 'question_revision': revision,
                          'target': target, 'excerpt': excerpt,
-                         'outcome': item['status'], 'evidence_artifact_id': evidence.get('artifact_id')})
+                         **({'excerpts': selected_excerpts, 'draft_passage_ids': draft_ids,
+                             'response_part_ids': part_ids} if selected_excerpts else {}),
+                         'outcome': item['status'],
+                         'evidence_artifact_id': evidence[0]['artifact_id'] if len(evidence) == 1 else None,
+                         **({'evidence_artifact_ids': list(dict.fromkeys(e['artifact_id'] for e in evidence))}
+                            if len(evidence) > 1 else {})})
     missing = sorted(set(expected) - seen)
     if issues or missing:
         raise CompletionPresentationError('invalid_research_application',
@@ -314,7 +376,7 @@ def validate_saved(row, metadata, response, candidate_id, candidate_draft):
     candidate_digest = service.fingerprint(draft) if draft is not None and candidate_id else None
     state = [service.fingerprint(response), candidate_id, candidate_digest,
              service.fingerprint(research_follow_up.outcomes(row))]
-    if (not isinstance(metadata, dict) or metadata.get('version') != VERSION
+    if (not isinstance(metadata, dict) or metadata.get('version') not in SUPPORTED_VERSIONS
             or metadata.get('published_response_digest') != state[0]
             or metadata.get('candidate_id') != candidate_id
             or metadata.get('candidate_digest') != candidate_digest

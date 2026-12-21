@@ -29,3 +29,34 @@ field preservation, legacy reporting, context budgets and publication safeguards
 Recorded completion failures are replayed without modifying frozen evidence.
 Live execution and legal-quality judgments are recorded separately in the
 [evaluation registry](../tests/live/README.md).
+
+## Passage references for delivered research treatment
+
+For the frozen handoff policy (still version 1), `research_application` accepts
+multiple `draft_passage_ids` for the actual selected candidate, or multiple
+`response_part_ids` from the same completion's optional `response_parts`.
+The copied `excerpt` remains an alternative. Unresolved limitations must still
+appear in the main response; withheld/unselected drafts and hidden-only text
+cannot satisfy treatment. Multiple related questions may share selected text.
+These checks establish delivered wording, not adequate reasoning or support.
+
+`complete_task` accepts either the existing `response` string, or `response=null`
+and `response_parts=[{key, text}, ...]`. Keys are unique local names; text is
+arbitrary Markdown, concatenated exactly in order without inserted separators.
+There is no required part structure, count or output-length limit. Common argument
+normalization supplies the same response string to ordinary and comparison
+publication; no preview/model call is added. Selected parts are cleaned using the
+existing display cleaner and checked against actual visible final content.
+
+`repeat_output_instruction.assignment_selections` may identify actual user text
+instead of copying `reference` plus `quote`. Both legacy fields are null in
+selection mode. Only individually contiguous original selections may be checked
+together; disconnected statements cannot be assembled into permission. Existing
+positive-instruction/negation checks remain active. Actual clarifications are
+required; controller focus and assistant questions are not instructions.
+
+Accepted presentation metadata is version 2, retaining separate canonical
+excerpts and all research evidence references. Adoption also accepts historical
+version 1 metadata under the same frozen response/candidate/outcome digest
+checks. The frozen enabling policy, publication transaction, comparison ownership,
+file checks and optional-review behavior remain unchanged.
