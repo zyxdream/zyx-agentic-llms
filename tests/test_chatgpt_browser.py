@@ -294,6 +294,32 @@ def test_legacy_submission_checkpoint_still_requires_exact_boundary():
     assert browser.ChatGPTPage._submission_users([changed, user], checkpoint) == ([], 'conversation_boundary_changed')
 
 
+@pytest.mark.parametrize('resume', [False, True], ids=['send', 'verify-only'])
+def test_confirmation_and_capture_share_the_turn_deadline(browser_app, monkeypatch, tmp_path, resume):
+    clock = [100.0]
+    monkeypatch.setattr(browser.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 1000)
+
+    class SlowConfirmationPage(FakeTurnPage):
+        def confirm_submission(self, *args, **kwargs):
+            super().confirm_submission(*args, **kwargs)
+            clock[0] += 1.75
+
+    page = SlowConfirmationPage()
+    monkeypatch.setattr(browser, '_open_chatgpt_page', lambda cdp_url=None: open_fake_turn(page))
+    if resume:
+        browser.resume_capture(state={'boundary': [], 'prompt_sha256': browser._prompt_hash('Hello'),
+            'prompt_length': browser.prompt_length('Hello'), 'filenames': [],
+            'observed_conversation_url': page.url}, download_dir=tmp_path, timeout_seconds=5)
+    else:
+        browser.run_turn(prompt='Hello', files=[], download_dir=tmp_path, timeout_seconds=5)
+    confirmation = next(call for call in page.calls if call[0] == 'confirm_submission')
+    completion = next(call for call in page.calls if call[0] == 'wait_for_completion')
+    assert confirmation[2]['timeout_ms'] == 5000
+    assert completion[2]['timeout_ms'] == 3250
+    assert sum(call[0] == 'send_prompt' for call in page.calls) == (0 if resume else 1)
+
+
 def test_run_turn_validates_inputs_before_opening_browser(browser_app, monkeypatch, tmp_path):
     opened = []
     @contextmanager

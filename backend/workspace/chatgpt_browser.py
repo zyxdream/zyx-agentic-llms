@@ -974,12 +974,18 @@ class ChatGPTPage:
         return [user], None
 
     def confirm_submission(self, state, timeout_ms=None, *, expected_url=None, checkpoint=None):
+        started = time.monotonic()
+        timeout = self._ms(timeout_ms)
+        deadline = started + timeout / 1000
         boundary = state['boundary']
         reason = 'conversation_url_missing'
         attachment_label_count = 0
+        last_messages = []
+        extended = False
 
         def match():
-            nonlocal reason, attachment_label_count
+            nonlocal reason, attachment_label_count, last_messages
+            last_messages = []
             page_state = self._classify()
             if page_state in {'login_required', 'human_verification_required'}:
                 _state_error(page_state)
@@ -994,6 +1000,7 @@ class ChatGPTPage:
             if not state.get('observed_conversation_url'):
                 _remember(state, checkpoint, observed_conversation_url=url, conversation_observed_at=time.time())
             messages = self.messages(state['prompt_sha256'], state.get('prompt_length'))
+            last_messages = messages
             users, problem = self._submission_users(messages, state)
             if problem:
                 reason = problem
@@ -1015,9 +1022,33 @@ class ChatGPTPage:
                 return user['key'], url
             return None
 
-        confirmed = self._poll(match, timeout_ms)
+        confirmed = self._poll(match, min(timeout, SUBMISSION_CONFIRM_TIMEOUT_MS))
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if not confirmed and reason == 'assistant_turn_missing' and remaining > 0:
+            # A uniquely matched prompt can precede an identifiable assistant.
+            # Keep every matching check, using only the caller's remaining turn budget.
+            extended = True
+            confirmed = self._poll(match, remaining)
         if not confirmed:
-            fields = {'submission_failure': reason}
+            exact_users = [(index, message) for index, message in enumerate(last_messages)
+                           if message['role'] == 'user'
+                           and _prompt_hash(message['text']) == state['prompt_sha256']]
+            diagnostics = {'elapsed_ms': int((time.monotonic() - started) * 1000),
+                           'assistant_wait_extended': extended,
+                           'matched_user_identity_kind': None,
+                           'assistant_rows_after_match': None,
+                           'identified_assistant_scopes_after_match': None,
+                           'stop_visible': None}
+            if len(exact_users) == 1:
+                index, user = exact_users[0]
+                identity = (user.get('key') or '').partition(':')[0]
+                if identity in ('message', 'turn', 'prompt'):
+                    diagnostics['matched_user_identity_kind'] = identity
+                following = last_messages[index + 1:]
+                diagnostics['assistant_rows_after_match'] = sum(
+                    message['role'] == 'assistant' for message in following)
+                diagnostics['identified_assistant_scopes_after_match'] = len(_assistant_response_scopes(following))
+            fields = {'submission_failure': reason, 'submission_diagnostics': diagnostics}
             if reason == 'attachments_mismatch':
                 page_text = self._body_text()
                 fields['attachment_check'] = {
@@ -1025,20 +1056,22 @@ class ChatGPTPage:
                     'expected_names_visible_on_page': sum(
                         bool(re.search(_filename_pattern(name), page_text)) for name in state['filenames']),
                 }
-            if reason == 'user_message_missing':
-                try:
-                    fields['observed_message_markers'] = self.page.evaluate(MESSAGE_MARKERS_JS)
-                except (SoftTimeLimitExceeded, MemoryError):
-                    raise
-                except Exception:
-                    pass
+            try:
+                diagnostics['stop_visible'] = self._visible_selector(STOP_BUTTON_SELECTOR) is not None
+                diagnostics['message_markers'] = self.page.evaluate(MESSAGE_MARKERS_JS)
+                if reason == 'user_message_missing':
+                    fields['observed_message_markers'] = diagnostics['message_markers']
+            except (SoftTimeLimitExceeded, MemoryError):
+                raise
+            except Exception:
+                pass
             _remember(state, checkpoint, **fields)
             raise ChatGPTBrowserError('submission_unconfirmed',
                 'Workspace could not verify which ChatGPT turn accepted the prompt.',
                 details={'reason': reason})
         user_key, url = confirmed
         _remember(state, checkpoint, user_key=user_key, conversation_url=url, submission_failure=None,
-                  attachment_check=None)
+                  attachment_check=None, submission_diagnostics=None)
 
     def _raise_if_uploading_error(self):
         locator = self.page.locator('[role="alert"]')
@@ -1833,7 +1866,7 @@ def resume_capture(*, state, download_dir, timeout_seconds=None, cdp_url=None, c
                 return user is not None and _matches_attachment_names(user, state.get('filenames', ()))
 
             if not state.get('user_key'):
-                page.confirm_submission(state, timeout_ms=min(remaining_ms(), SUBMISSION_CONFIRM_TIMEOUT_MS),
+                page.confirm_submission(state, timeout_ms=remaining_ms(),
                                         expected_url=canonical, checkpoint=checkpoint)
             elif not page._poll(verify_user, min(remaining_ms(), _action_timeout_ms())):
                 raise ChatGPTBrowserError('turn_unconfirmed', 'Workspace could not reopen the saved ChatGPT user message.')
@@ -1896,6 +1929,6 @@ def run_turn(*, prompt, files, conversation_url=None, download_dir, timeout_seco
 
             page.send_prompt(prompt, timeout_ms=remaining_ms(), before_send=before_send)
             _remember(state, checkpoint, send_click_returned_at=time.time())
-            page.confirm_submission(state, timeout_ms=min(remaining_ms(), SUBMISSION_CONFIRM_TIMEOUT_MS),
+            page.confirm_submission(state, timeout_ms=remaining_ms(),
                                     expected_url=canonical, checkpoint=checkpoint)
             return _capture_response(page, state, download_dir, remaining_ms, checkpoint, guard, read_canvas=True)

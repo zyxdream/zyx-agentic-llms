@@ -47,6 +47,8 @@ PAGE = r"""
 </main>
 <script>
 const settings = SETTINGS;
+if (settings.fresh_chat) document.querySelectorAll('[data-turn-id="old-user"], [data-turn-id="old-answer"]')
+  .forEach(node => node.remove());
 const input = document.querySelector('input');
 input.onchange = () => {
   document.getElementById('upload-status').innerText = 'Contract(2).pdf';
@@ -117,16 +119,17 @@ function answer() {
     '<div data-markdown-text-style="assistant-message">Preparing the document</div>' :
     '<div data-message-author-role="assistant" data-message-id="early-progress">Preparing the document' +
       '<a href="/backend-api/files/intermediate">Intermediate file</a></div>';
-  document.getElementById('insert').innerHTML =
-    (settings.bare_user ? '<div id="user-attachment"></div>' : '') +
-    userTurn + userBody + 'Prepare the register.</div>' + (alternateUser ? '' : '</div>') +
-      (settings.bare_user ? '' : '<div id="user-attachment"></div>') + '</section>' +
+  const assistantMarkup =
     (settings.bare_answer ?
       progress + '<section data-response-annotation-target><div id="final"></div>' :
       '<section data-turn="assistant" data-turn-id="new-answer" data-response-annotation-target>' +
         progress + '<div id="final" data-message-author-role="assistant" data-message-id="new-answer-message"></div>') +
-      '<div id="cards"></div><button id="stop" aria-label="Stop">Stop</button>' +
-    '</section>';
+      '<div id="cards"></div><button id="stop" aria-label="Stop">Stop</button></section>';
+  const insert = document.getElementById('insert');
+  insert.innerHTML =
+    (settings.bare_user ? '<div id="user-attachment"></div>' : '') +
+    userTurn + userBody + 'Prepare the register.</div>' + (alternateUser ? '' : '</div>') +
+      (settings.bare_user ? '' : '<div id="user-attachment"></div>') + '</section>';
   const user = document.querySelector('[data-turn-id="new-user"], [data-testid="conversation-turn-17"]');
   if (settings.duplicate) user.insertAdjacentHTML('afterend', user.outerHTML.replace('id="user-attachment"', ''));
   if (settings.ambiguous) user.insertAdjacentHTML('afterend', user.outerHTML.replaceAll('new-user','another-user'));
@@ -134,30 +137,46 @@ function answer() {
     document.getElementById('user-attachment').innerHTML =
       '<button aria-label="Contract(2).pdf" data-file-id="input">Contract(2).pdf</button>';
   }, settings.chip_delay || 0);
-  setTimeout(() => {
-    if (settings.text) document.getElementById('final').innerHTML =
-      '<div data-markdown-text-style="assistant-message"><p>The register is ready.</p></div>';
-    document.getElementById('stop').outerHTML = settings.bare_answer ? '' :
-      '<button data-testid="copy-turn-action-button">Copy</button>';
-    if (settings.extra_answer) document.getElementById('insert').insertAdjacentHTML('beforeend',
-      '<section data-response-annotation-target><div data-markdown-text-style="assistant-message">' +
-      'An unrelated answer</div></section>');
-    if (settings.later) document.getElementById('insert').insertAdjacentHTML('beforeend',
-      '<section data-turn="user" data-turn-id="later-user"><div data-message-author-role="user" data-message-id="later-user-message">Prepare the register.</div></section>' +
-      '<section data-turn="assistant" data-turn-id="later-answer"><div data-message-author-role="assistant" data-message-id="later-answer-message">A newer but unrelated answer</div>' +
-      '<button aria-label="Open preview of report.md" data-file-id="later" onclick="preview(this)">Later file</button></section>');
-  }, 35);
-  if (settings.files) setTimeout(() => {
-    document.getElementById('cards').innerHTML =
-      card('first', 'First') + (settings.missing ? '' : card('second', 'Second')) +
-      (settings.upload ? '<a href="/backend-api/files/input">Input file</a>' : '') +
-      '<a href="https://example.com/citation.pdf" download>Citation</a>';
-    document.getElementById('outputs').insertAdjacentHTML('beforeend',
-      '<a href="/backend-api/files/first">Duplicate listing</a>' +
-      '<a href="/backend-api/files/user-owned-panel" data-source-message-id="new-user-message">Input panel entry</a>' +
-      (settings.bare_answer ? '' : '<a id="panel-file" data-source-message-id="new-answer-message">Panel only</a>'));
-    if (!settings.bare_answer) localDownload(document.getElementById('panel-file'), 'panel', 'panel.md');
-  }, 125);
+  function showAssistant() {
+    document.getElementById('pending-stop')?.remove();
+    insert.insertAdjacentHTML('beforeend', assistantMarkup);
+    if (settings.remove_user_on_assistant) user.remove();
+    if (settings.change_url_on_assistant) history.replaceState(null, '', '/c/another-conversation');
+    if (settings.ambiguous_on_assistant) user.insertAdjacentHTML('afterend',
+      user.outerHTML.replaceAll('new-user', 'another-user'));
+    if (settings.extra_answer_on_assistant) insert.insertAdjacentHTML('beforeend',
+      '<section data-response-annotation-target><div data-markdown-text-style="assistant-message">An unrelated answer</div></section>');
+    setTimeout(() => {
+      if (settings.text) document.getElementById('final').innerHTML =
+        '<div data-markdown-text-style="assistant-message"><p>The register is ready.</p></div>';
+      document.getElementById('stop').outerHTML = settings.bare_answer ? '' :
+        '<button data-testid="copy-turn-action-button">Copy</button>';
+      if (settings.extra_answer) document.getElementById('insert').insertAdjacentHTML('beforeend',
+        '<section data-response-annotation-target><div data-markdown-text-style="assistant-message">' +
+        'An unrelated answer</div></section>');
+      if (settings.later) document.getElementById('insert').insertAdjacentHTML('beforeend',
+        '<section data-turn="user" data-turn-id="later-user"><div data-message-author-role="user" data-message-id="later-user-message">Prepare the register.</div></section>' +
+        '<section data-turn="assistant" data-turn-id="later-answer"><div data-message-author-role="assistant" data-message-id="later-answer-message">A newer but unrelated answer</div>' +
+        '<button aria-label="Open preview of report.md" data-file-id="later" onclick="preview(this)">Later file</button></section>');
+    }, 35);
+    if (settings.files) setTimeout(() => {
+      document.getElementById('cards').innerHTML =
+        card('first', 'First') + (settings.missing ? '' : card('second', 'Second')) +
+        (settings.upload ? '<a href="/backend-api/files/input">Input file</a>' : '') +
+        '<a href="https://example.com/citation.pdf" download>Citation</a>';
+      document.getElementById('outputs').insertAdjacentHTML('beforeend',
+        '<a href="/backend-api/files/first">Duplicate listing</a>' +
+        '<a href="/backend-api/files/user-owned-panel" data-source-message-id="new-user-message">Input panel entry</a>' +
+        (settings.bare_answer ? '' : '<a id="panel-file" data-source-message-id="new-answer-message">Panel only</a>'));
+      if (!settings.bare_answer) localDownload(document.getElementById('panel-file'), 'panel', 'panel.md');
+    }, 125);
+  }
+  if (settings.assistant_delay_ms || settings.unidentified_assistant) {
+    insert.insertAdjacentHTML('beforeend', '<button id="pending-stop" aria-label="Stop">Stop</button>');
+    if (settings.unidentified_assistant) insert.insertAdjacentHTML('beforeend',
+      '<div data-markdown-text-style="assistant-message">A visible reply without a usable identity.</div>');
+    else setTimeout(showAssistant, settings.assistant_delay_ms);
+  } else showAssistant();
 }
 function libraryAnswer() {
   const version = settings.library_version ? '&version_id=u3' : '';
@@ -497,6 +516,90 @@ def test_confirmation_waits_for_url_and_attachment_and_merges_duplicate_user_ren
     assert [event[0] for event in chatgpt_fixture.events].count('/fixture/send') == 1
 
 
+@pytest.mark.parametrize('styled_user', [False, True], ids=['message-id', 'prompt-fingerprint'])
+def test_delayed_assistant_uses_remaining_turn_budget(chatgpt_fixture, tmp_path, monkeypatch, styled_user):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 150)
+    fixture = chatgpt_fixture
+    fixture.options.update(fresh_chat=True, styled_user=styled_user, assistant_delay_ms=650)
+    checkpoint = {}
+    result = browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'files',
+                              timeout_seconds=4, checkpoint=checkpoint.update)
+    assert checkpoint['pre_send'] == {'last_turn_key': None, 'matching_prompt_count': 0}
+    assert checkpoint['user_key'] == ('prompt:' + browser._prompt_hash(PROMPT) if styled_user else 'message:new-user-message')
+    assert checkpoint['submission_failure'] is None and checkpoint['submission_diagnostics'] is None
+    assert result.response == 'The register is ready.' and result.capture_outcome == 'captured'
+    assert fixture.events.count(('/fixture/send', PROMPT)) == 1
+    assert fixture.events.count(('/fixture/upload', None)) == 1
+    assert [item['text'].strip() for item in result.generated_files] == ['# Saved first', '# Saved second', '# Saved panel']
+
+
+@pytest.mark.parametrize('unidentified', [False, True], ids=['no-assistant-element', 'unidentified-assistant'])
+def test_assistant_identity_timeout_saves_safe_diagnostics(chatgpt_fixture, tmp_path, monkeypatch, unidentified):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 150)
+    fixture = chatgpt_fixture
+    fixture.options.update(fresh_chat=True, upload=False, files=False, assistant_delay_ms=10_000,
+                           unidentified_assistant=unidentified)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError) as raised:
+        browser.run_turn(prompt=PROMPT, files=[], download_dir=tmp_path / 'files', timeout_seconds=1.2,
+                         checkpoint=checkpoint.update)
+    assert raised.value.code == 'submission_unconfirmed'
+    assert raised.value.details['reason'] == 'assistant_turn_missing'
+    diagnostics = checkpoint['submission_diagnostics']
+    assert diagnostics['assistant_wait_extended'] is True
+    assert diagnostics['elapsed_ms'] > 3 * browser.SUBMISSION_CONFIRM_TIMEOUT_MS
+    assert diagnostics['matched_user_identity_kind'] == 'message'
+    assert diagnostics['assistant_rows_after_match'] == int(unidentified)
+    assert diagnostics['identified_assistant_scopes_after_match'] == 0
+    assert diagnostics['stop_visible'] is True
+    assert diagnostics['message_markers']['data-message-author-role'] == ['user']
+    assert PROMPT not in json.dumps(diagnostics)
+    assert 'A visible reply' not in json.dumps(diagnostics)
+    assert 'user_key' not in checkpoint and 'response' not in checkpoint
+    assert fixture.events == [('/fixture/send', PROMPT)] and fixture.pages[0].is_closed()
+
+
+def test_verify_only_waits_for_delayed_assistant_without_resending(chatgpt_fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 150)
+    fixture = chatgpt_fixture
+    fixture.options.update(fresh_chat=True, unidentified_assistant=True, files=False)
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError) as raised:
+        browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'first',
+                         timeout_seconds=1.2, checkpoint=checkpoint.update)
+    assert raised.value.details['reason'] == 'assistant_turn_missing'
+    assert checkpoint['submission_diagnostics']['assistant_wait_extended'] is True
+    fixture.options.update(unidentified_assistant=False, assistant_delay_ms=650)
+    result = browser.resume_capture(state=checkpoint, download_dir=tmp_path / 'reopened',
+                                    timeout_seconds=4, checkpoint=checkpoint.update)
+    assert result.response == 'The register is ready.'
+    assert checkpoint['submission_diagnostics'] is None and checkpoint['submission_failure'] is None
+    assert fixture.events == [('/fixture/upload', None), ('/fixture/send', PROMPT)]
+    assert len(fixture.pages) == 2 and all(page.is_closed() for page in fixture.pages)
+
+
+@pytest.mark.parametrize('change,reason', [
+    ('remove_user_on_assistant', 'user_message_missing'),
+    ('change_url_on_assistant', 'conversation_changed'),
+    ('missing_chip', 'attachments_mismatch'),
+    ('ambiguous_on_assistant', 'ambiguous_user_message'),
+    ('extra_answer_on_assistant', 'assistant_turn_ambiguous'),
+])
+def test_extended_wait_rechecks_turn_identity_and_attachments(chatgpt_fixture, tmp_path, monkeypatch, change, reason):
+    monkeypatch.setattr(browser, 'SUBMISSION_CONFIRM_TIMEOUT_MS', 150)
+    fixture = chatgpt_fixture
+    fixture.options.update(fresh_chat=True, assistant_delay_ms=500, files=False)
+    fixture.options[change] = True
+    checkpoint = {}
+    with pytest.raises(browser.ChatGPTBrowserError) as raised:
+        browser.run_turn(prompt=PROMPT, files=[staged(tmp_path)], download_dir=tmp_path / 'files',
+                         timeout_seconds=1.5, checkpoint=checkpoint.update)
+    assert raised.value.code == 'submission_unconfirmed' and raised.value.details['reason'] == reason
+    assert checkpoint['submission_diagnostics']['assistant_wait_extended'] is True
+    assert 'user_key' not in checkpoint and 'assistant_key' not in checkpoint
+    assert fixture.events == [('/fixture/upload', None), ('/fixture/send', PROMPT)]
+
+
 def test_stable_last_turn_allows_older_rendering_changes_and_repeated_prompt(chatgpt_fixture, tmp_path):
     fixture = chatgpt_fixture
     fixture.options.update(follow_up=True, rerender_old_user=True, files=False, upload=False)
@@ -548,6 +651,7 @@ def test_attachment_in_earlier_answer_does_not_confirm_unmarked_user_turn(
     assert error.value.details['reason'] == 'attachments_mismatch'
     assert checkpoint['observed_conversation_url'] == CONVERSATION and 'user_key' not in checkpoint
     assert checkpoint['attachment_check']['expected_names_visible_on_page'] == 1
+    assert checkpoint['submission_diagnostics']['assistant_wait_extended'] is False
 
 
 @pytest.mark.parametrize('recover', [False, True], ids=['confirm-after-send', 'verify-after-reopen'])
@@ -598,5 +702,6 @@ def test_follow_up_rejects_unsafe_unmarked_match(chatgpt_fixture, tmp_path, monk
                          timeout_seconds=4, checkpoint=checkpoint.update)
     assert raised.value.details['reason'] == reason
     assert checkpoint['pre_send']['matching_prompt_count'] == preexisting
+    assert checkpoint['submission_diagnostics']['assistant_wait_extended'] is False
     assert 'user_key' not in checkpoint and 'assistant_key' not in checkpoint
     assert fixture.events == [('/fixture/send', PROMPT)]

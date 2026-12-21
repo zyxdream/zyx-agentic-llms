@@ -309,6 +309,13 @@ Backend actions:
   Without one, it requires a unique exact prompt that was absent before Send and
   has one identifiable assistant response. Older pending checkpoints still use
   their saved transcript boundary.
+  Confirmation initially waits up to 60 seconds. If its final check finds the
+  exact user prompt but no identifiable assistant response, it can continue
+  within the existing whole-turn deadline. Every poll repeats the same identity,
+  URL and attachment checks; response and file capture share the remaining time.
+  Failed confirmation saves private `submission_diagnostics` with timing,
+  identity kind, assistant counts, Stop visibility and sanitized DOM marker
+  values, excluding message text and reasoning. This adds no automatic resend.
   No automatic restart of a terminal failed generator occurs. Source/Output
   changes or another active conversation request reject retry.
 - `POST /api/workspace/comparisons/<id>/cancel`: invalidate all unfinished runs
