@@ -2181,6 +2181,13 @@ def read(ops, args):
                                   include_search=args.query is not None and fallback_meta is None)
     if fallback_meta:
         opinion_meta.update(fallback_meta)
+    context = None
+    if match_info.get('match_found'):
+        from backend.util.source_context import reading_context_range
+        context = reading_context_range({'text': body, 'blocks': fetched.get('blocks') or []},
+            {'start': match_info['match_start'], 'end': match_info['match_end']})
+        # Keep the existing leading context when recorded structure is sparse.
+        lo = min(lo, context['start'])
     hi = min(len(body), lo + PAGE_CHARACTERS)
     enriched = authority_sources.resolve_page_metadata(fetched, source,
         allow_request=getattr(args, 'resolve_page_metadata', False), check_execution=lambda: _check(ops))
@@ -2188,6 +2195,10 @@ def read(ops, args):
     fetched = enriched
     match_info.update(published_pages.for_passage(
         fetched, lo, hi, match_info['match_start'], match_info['match_end']))
+    if context is not None:
+        match_info.update(reading_context={'start': min(lo, context['start']),
+                                          'end': max(hi, context['end'])},
+            match_fully_displayed=(lo <= match_info['match_start'] and match_info['match_end'] <= hi))
     delivery = reporting('passage_returned', (lo, hi))
     next_start = hi if hi < len(body) else None
     continuation = {

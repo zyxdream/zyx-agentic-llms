@@ -901,14 +901,17 @@ def test_read_returns_exact_passage_and_reuses_cached_body_across_pages(ops, mon
     assert cache['role'] == 'source_cache' and cache['text'] == body
     assert material['locations'][0]['page'] == 1
     second = research.read(ops, read_args(first['research_id'], sid, query='important holding', start=12_000))
-    assert 'Important holding.' in second['text']
+    assert second['start'] == 0 and second['match_fully_displayed'] is False
     assert second['match_start'] == body.index('Important holding')
     assert second['match_end'] == second['match_start'] + len('Important holding')
     assert second['source_artifact_id'] == first['source_artifact_id']
     assert record(second['passage_artifact_id'])['source_artifact_id'] == second['source_artifact_id']
+    following = research.read(ops, read_args(second['research_id'], sid, start=second['next_start']))
+    assert 'Important holding.' in following['text']
+    assert following['source_artifact_id'] == first['source_artifact_id']
     assert len(calls) == 1
-    saved = record(second['research_id'])
-    assert len(saved['sources'][0]['passage_artifact_ids']) == 2
+    saved = record(following['research_id'])
+    assert len(saved['sources'][0]['passage_artifact_ids']) == 3
     assert saved['authorities'] == []  # No authorities were invented from an uncited research question.
 
 
@@ -1201,6 +1204,26 @@ def test_source_phrase_does_not_guess_words_numbers_or_empty_queries(text, query
     assert research._find_source_phrase(text, query, 0) is None
 
 
+def test_authority_match_context_includes_previous_heading_and_following_exception(ops, monkeypatch):
+    from backend.util.attachment_parser import manifest_from_blocks
+    rid, sid = add_web_source(ops, monkeypatch)
+    manifest = manifest_from_blocks([
+        {'text': 'Unrelated cover.', 'page': 1},
+        {'text': '5. Approval requirements\n' + 'Background. ' * 160, 'page': 2},
+        {'text': '(b) A completed compatibility assessment is required.', 'page': 3},
+        {'text': 'An existing approval is an exception.', 'page': 4},
+        {'text': 'Unrelated appendix.', 'page': 5}])
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {
+        'status': 'read', 'text': manifest['text'], 'blocks': manifest['blocks'], 'sha256': 'original'})
+    result = research.read(ops, read_args(rid, sid, query='compatibility assessment'))
+    assert '5. Approval requirements' in result['text']
+    assert 'An existing approval is an exception.' in result['text']
+    assert result['match_fully_displayed'] is True
+    assert result['match_start'] == manifest['text'].index('compatibility assessment')
+    assert result['start'] <= manifest['blocks'][1]['start']
+    assert record(result['passage_artifact_id'])['text'] == manifest['text'][result['start']:result['end']]
+
+
 def test_tolerant_read_preserves_original_passages_locations_and_cache(ops, monkeypatch):
     rid, sid = add_web_source(ops, monkeypatch)
     prefix = 'Introductory material. ' * 700
@@ -1217,16 +1240,15 @@ def test_tolerant_read_preserves_original_passages_locations_and_cache(ops, monk
     assert first['match_found']
     assert first['match_start'] == len(prefix)
     assert first['match_end'] == len(prefix) + len(heading) - 1
-    assert first['start'] == len(prefix) - 1000
+    assert first['start'] == 0
     assert first['end'] == first['start'] + research.PAGE_CHARACTERS
     assert first['text'] == body[first['start']:first['end']]
-    assert heading in first['text']
+    assert heading not in first['text'] and first['match_fully_displayed'] is False
+    assert first['reading_context'] == {'start': 0, 'end': len(body)}
     saved = record(first['passage_artifact_id'])
     assert saved['source_sha256'] == 'original-hash'
     assert (saved['match_start'], saved['match_end']) == (first['match_start'], first['match_end'])
-    assert saved['locations'] == [
-        {'start': first['start'], 'end': len(prefix), 'page': 1},
-        {'start': len(prefix), 'end': first['end'], 'page': 2}]
+    assert saved['locations'] == [{'start': 0, 'end': first['end'], 'page': 1}]
     second = research.read(ops, read_args(first['research_id'], sid, query='hourly rate employee'))
     assert second['source_artifact_id'] == first['source_artifact_id'] and calls == [1]
     missed = research.read(ops, read_args(second['research_id'], sid,
@@ -1236,6 +1258,7 @@ def test_tolerant_read_preserves_original_passages_locations_and_cache(ops, monk
     assert empty['match_found'] is False and 'passage_artifact_id' not in empty
     page = research.read(ops, read_args(empty['research_id'], sid, start=first['next_start']))
     assert page['text'] == body[page['start']:page['end']]
+    assert heading in page['text']
     assert calls == [1]
     for outcome in (missed, empty, page):
         assert outcome['match_start'] is None and outcome['match_end'] is None

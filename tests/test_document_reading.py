@@ -223,6 +223,105 @@ def test_selective_explicit_ranges_and_existing_reads_contribute(agent, monkeypa
     assert status['documents'][0]['requested_text_presented'] is None
 
 
+def search_selection(row, monkeypatch, uid):
+    from tests.test_scoped_retrieval import arguments, request
+    result = execute(row, monkeypatch, 'search_sources',
+                     arguments(request(queries=['compatibility']), files=[uid]))
+    assert not result.get('error'), result
+    hit = result['results'][0]
+    args = start(uid, 'selective')
+    args['documents'][0]['selections'] = [
+        {'search_artifact_id': result['search_artifact_id'], 'result_id': hit['result_id']}]
+    return args, result, hit
+
+
+def test_search_selection_reads_original_context_and_passes_conditions_to_writer(agent, monkeypatch):
+    from backend.util import document_drafts
+    text = 'Approval policy.\n\nA completed compatibility assessment is required.\n\nAn unresolved failure prevents release.'
+    uid = add_input(agent, monkeypatch, 'policy.txt', text.encode())
+    args, search, hit = search_selection(agent, monkeypatch, uid)
+    result = execute(agent, monkeypatch, 'read_documents', args)
+    assert result['kind'] == 'source' and not result['has_more']
+    assert all(paragraph in result['text'] for paragraph in text.split('\n\n'))
+    assert result['displayed_range'] == {k: hit['read_more'][k] for k in ('start', 'end')}
+    assert result['references'][0]['file_id'] == uid
+    assert saved(search['search_artifact_id'])['kind'] == 'search_response'
+    assert saved(result['artifact_id'])['kind'] == 'source'
+    captured = []
+    recommendation = 'Release only after a completed compatibility assessment; unresolved failures prevent release.'
+    feedback = {'reference': result['artifact_id'], 'explanation': 'Scheduling is not a completed assessment.'}
+    def writer(**kwargs):
+        captured.append(kwargs)
+        return document_drafts.MarkdownDraftResult(title='Release recommendation', markdown=recommendation,
+            update_court_format=False, context_conflicts=[feedback])
+    monkeypatch.setattr(document_drafts, 'write_document', writer)
+    draft = execute(agent, monkeypatch, 'create_draft', {
+        'instructions': 'Recheck the recommendation against the original conditions.',
+        'material_ids': [result['artifact_id']], 'domain': 'general'})
+    assert not draft.get('error'), draft
+    assert 'unresolved failure prevents release' in json.dumps(captured[0]['materials'])
+    assert saved(draft['artifact_id'])['draft']['markdown'] == recommendation
+    assert draft['context_conflicts'] == [feedback]
+    assert 'Scheduling' not in saved(draft['artifact_id'])['draft']['markdown']
+
+
+def test_search_selection_context_paginates_without_claiming_unpresented_text(agent, monkeypatch):
+    monkeypatch.setitem(current_app.config, 'DOCUMENT_READING_INPUT_TOKENS', 650)
+    text = 'A compatibility assessment is required unless an existing approval applies. ' * 150
+    uid = add_input(agent, monkeypatch, 'long-policy.txt', text.encode())
+    args, _, _ = search_selection(agent, monkeypatch, uid)
+    page = execute(agent, monkeypatch, 'read_documents', args)
+    rid = page['reading_id']
+    assert page['kind'] == 'source' and page['has_more']
+    assert page['progress']['documents'][0]['requested_text_presented'] is False
+    spans = []
+    while True:
+        assert page['budget']['estimated_source_tokens'] <= 650
+        spans.append(page['displayed_range'])
+        if not page['has_more']:
+            break
+        cursor = page['continuation_id']
+        page = execute(agent, monkeypatch, 'read_documents', follow(rid, cursor))
+        assert page == execute(agent, monkeypatch, 'read_documents', follow(rid, cursor))
+        assert len(spans) < 60
+    assert all(a['end'] == b['start'] for a, b in zip(spans, spans[1:]))
+    assert spans[0]['start'] == 0 and spans[-1]['end'] == len(text)
+    assert execute(agent, monkeypatch, 'read_documents', follow(rid))['documents'][0]['requested_text_presented']
+
+
+@pytest.mark.parametrize('invalid', ['result', 'file', 'version', 'foreign'])
+def test_invalid_search_selections_save_no_reading_session(agent, monkeypatch, invalid):
+    from backend.models import WorkspaceRun
+    from backend.util import workspace_service as service
+    uid = add_input(agent, monkeypatch, 'policy.txt', b'A compatibility assessment is required.')
+    args, search, _ = search_selection(agent, monkeypatch, uid)
+    selection = args['documents'][0]['selections'][0]
+    if invalid == 'result':
+        selection['result_id'] = 'not-a-result'
+    elif invalid == 'file':
+        args['documents'][0]['file_id'] = file_id(agent)
+    else:
+        artifact = db.session.get(AgentArtifact, search['search_artifact_id'])
+        content = json.loads(artifact.content_json)
+        owner = agent.id
+        if invalid == 'version':
+            content['response']['results'][0]['prepared_artifact_id'] = 'different-version'
+        else:
+            owner = 'unrelated-selection-run'
+            db.session.add(WorkspaceRun(id=owner, user_id=1, chat_thread_id=2, status='completed',
+                data_json='{}', payload_json='{}', draft_hash='unused', last_progress_at=service.now(),
+                created_at=service.now(), updated_at=service.now(), deadline=service.now()))
+            db.session.flush()
+        selection['search_artifact_id'] = str(uuid.uuid4())
+        db.session.add(AgentArtifact(id=selection['search_artifact_id'], run_id=owner, step_id=artifact.step_id,
+            kind='search_response', content_json=json.dumps(content), created_at=service.now()))
+        db.session.commit()
+    before = len(reading.sessions(agent))
+    result = execute(agent, monkeypatch, 'read_documents', args)
+    assert result.get('error'), result
+    assert len(reading.sessions(agent)) == before
+
+
 def test_revision_budget_and_unseen_range_rejections_save_nothing(agent, monkeypatch):
     uid = file_id(agent)
     result = execute(agent, monkeypatch, 'read_documents', start(uid, 'selective'))

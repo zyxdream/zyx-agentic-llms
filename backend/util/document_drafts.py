@@ -183,6 +183,9 @@ BASE_DRAFT_INSTRUCTIONS = (
     'verification merely to edit; do not label them independently verified. A request to check accuracy '
     'does not establish an error. Check agent-proposed factual or source-based corrections against the '
     'exact original wording and supplied evidence. Prior generated conclusions are not evidence. '
+    'When rechecking, test material identifiers and interpretations against the original context rather than repeating '
+    'a saved status. Explain how the available facts meet or fail the conditions governing the recommendation; '
+    'a case summary or generic request for more proof does not supply that application. '
     'If an instruction misstates the original or exceeds the evidence, preserve or qualify the disputed '
     'point and complete other requested edits; do not invent another unsupported correction. '
     + CONDITION_STRENGTH_GUIDANCE +

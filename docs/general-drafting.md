@@ -139,6 +139,15 @@ original evidence; detailed entries and original passages are selected explicitl
 when needed. A note may be linked to a `read_documents` session or left
 unlinked for targeted `read_sources`, saved-artifact or planning work.
 
+A material recheck compares the inherited finding with adequate original context,
+including its identifiers; an answered status is not confirmation. The controller
+corrects a contradicted finding and affected deliverable, or retains uncertainty
+when evidence is incomplete. It selects relevant original source artifacts for
+the writer and carries material task constraints into research requests. Analysis
+and writing explain how the available facts meet or fail consequential conditions
+and retain those qualifications in the recommendation. These are assessment
+instructions, not a mandatory review stage, output template or length limit.
+
 Authority research records are cumulative snapshots. When one operation selects a
 snapshot and its ancestors or siblings, the server keeps the most complete snapshot
 in that lineage and re-adds the distinct passages read in the dropped branches. The

@@ -182,6 +182,75 @@ def test_phrase_crosses_only_known_structural_containers(format, same_cell, expe
     assert bool(page['results']) is expected
 
 
+@pytest.mark.parametrize('heading,wording', [
+    ('Rule 5. Service and filing.', '(aa) Appearance and withdrawal require permission.'),
+    ('5. Approval requirements', '(b) Approval requires a completed compatibility assessment.'),
+])
+def test_pdf_context_includes_heading_and_adjacent_pages_without_changing_match(heading, wording):
+    doc = document(items=[{'text': 'Unrelated cover.', 'page': 1},
+                          {'text': heading, 'page': 2},
+                          {'text': 'See section 4 for a different requirement.', 'page': 2},
+                          {'text': wording, 'page': 3},
+                          {'text': 'Exception: an existing approval may remain effective.', 'page': 4},
+                          {'text': 'Unrelated appendix.', 'page': 5}], format='pdf')
+    word = 'withdrawal' if 'withdrawal' in wording else 'compatibility'
+    result, = pages({'a': doc}, arguments(request(queries=[word])))[0]['results']
+    assert heading in result['excerpt'] and 'Exception:' in result['excerpt']
+    assert 'Unrelated' not in result['excerpt']
+    assert result['attributions'][0]['match_range'] == {
+        k: doc['manifest']['blocks'][3][k] for k in ('start', 'end')}
+    assert result['read_more']['start'] == doc['manifest']['blocks'][1]['start']
+    assert [p['page'] for p in result['native_locations']] == [2, 3, 4]
+    restricted = pages({'a': doc}, arguments(request(queries=[word],
+        locations=[location('pdf_page', '3')])))[0]['results'][0]
+    assert heading not in restricted['excerpt'] and 'Exception:' not in restricted['excerpt']
+
+
+def test_pdf_context_does_not_turn_adjacent_columns_into_a_phrase_match():
+    doc = document(items=[{'text': 'prior', 'page': 1},
+                          {'text': 'notice', 'page': 1}], format='pdf')
+    assert not pages({'a': doc}, arguments(request(queries=[], phrase='prior notice')))[0]['results']
+    result, = pages({'a': doc}, arguments(request(queries=['prior'])))[0]['results']
+    assert 'prior' in result['excerpt'] and 'notice' in result['excerpt']
+    assert result['attributions'][0]['match_range']['end'] == len('prior')
+
+
+def test_recorded_section_and_parent_heading_context_excludes_next_section():
+    from backend.util import source_context
+    doc = document(items=[{'text': 'Policy', 'heading': 'Policy', 'level': 1},
+                          {'text': 'Introduction.'},
+                          {'text': 'Approval', 'heading': 'Approval', 'level': 2},
+                          {'text': 'A compatibility assessment is required.'},
+                          {'text': 'Exceptions', 'heading': 'Exceptions', 'level': 3},
+                          {'text': 'An existing approval may satisfy the requirement.'},
+                          {'text': 'Billing', 'heading': 'Billing', 'level': 2},
+                          {'text': 'Unrelated billing details.'}], format='docx')
+    result, = pages({'a': doc}, arguments(request(queries=['compatibility'])))[0]['results']
+    assert result['excerpt'].startswith('Approval')
+    assert 'existing approval' in result['excerpt'] and 'Billing' not in result['excerpt']
+    rendered = source_context.format_document(doc, [result['offsets']], 'policy.docx')
+    assert '[Recorded heading path: Policy > Approval]' in rendered
+
+
+def test_unstructured_context_returns_neighboring_paragraphs_without_inventing_heading():
+    doc = document(items=[{'text': 'Unrelated opening.'}, {'text': 'Requirement context.'},
+                          {'text': 'The approval is conditional.'}, {'text': 'Exception context.'},
+                          {'text': 'Unrelated ending.'}], format='txt')
+    result, = pages({'a': doc}, arguments(request(queries=['conditional'])))[0]['results']
+    assert result['excerpt'] == 'Requirement context.\n\nThe approval is conditional.\n\nException context.'
+
+
+def test_shared_clipped_context_keeps_the_narrower_request_restriction():
+    doc = document(items=[{'text': 'Notice conditions. ' * 1500, 'page': 1},
+                          {'text': 'Outside the restricted block.', 'page': 1}], format='pdf')
+    response = pages({'a': doc}, arguments(
+        request('wide', locations=[location('pdf_page', '1')]),
+        request('narrow', locations=[location('block', 'b000001')])), allowance=2300)[0]
+    shared = [r for r in response['results'] if {a['request_id'] for a in r['attributions']} == {'wide', 'narrow'}]
+    assert shared
+    assert all(r['read_more']['end'] <= doc['manifest']['blocks'][0]['end'] for r in shared)
+
+
 def test_no_per_document_quota_and_shared_excerpts_keep_every_match_range():
     doc = document(items=[{'text': f'Notice condition {i}.'} for i in range(25)])
     responses = pages({'a': doc}, arguments(request('a'), request('b', queries=['condition'])))

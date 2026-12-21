@@ -3,6 +3,7 @@
 import json
 
 import re
+from bisect import bisect_left, bisect_right
 
 from backend.models import DocumentSummarySegment, UploadedFiles
 
@@ -55,6 +56,67 @@ def merge_ranges(text, spans, *, bridge_token_limit=None):
         else:
             bridged.append(span)
     return bridged
+
+
+def reading_context_index(manifest):
+    """Index recorded reading units; do not infer headings or reading order."""
+    blocks = sorted((b for b in manifest.get('blocks', []) if b['start'] < b['end']),
+                    key=lambda b: b['start'])
+    pages, group_ends = {}, {}
+    def group(block):
+        return tuple(block.get(k) for k in ('part', 'cell_id', 'sheet', 'note_id'))
+    for b in blocks:
+        key = group(b)
+        group_ends[key] = max(group_ends.get(key, 0), b['end'])
+        if type(b.get('page')) is int:
+            page = pages.setdefault(b['page'], {'start': b['start'], 'end': b['end']})
+            page['start'], page['end'] = min(page['start'], b['start']), max(page['end'], b['end'])
+    native_headings = (manifest.get('parser_version') == 'attachment-blocks-v4'
+                       and manifest.get('source_format') == 'docx')
+    stacks, sections = {}, []
+    for b in blocks:
+        key = group(b)
+        stack = stacks.setdefault(key, [])
+        if native_headings and b.get('heading'):
+            level = b.get('level', 1)
+            while stack and stack[-1]['level'] >= level:
+                stack.pop()['end'] = b['start']
+            stack.append({'start': b['start'], 'end': group_ends[key], 'level': level})
+        sections.append(stack[-1] if stack else None)
+    return {'blocks': blocks, 'starts': [b['start'] for b in blocks],
+            'ends': [b['end'] for b in blocks], 'pages': pages, 'sections': sections,
+            'groups': [group(b) for b in blocks]}
+
+
+def reading_context_range(manifest, match, scope=None, *, index=None):
+    """Broaden reading context independently of exact phrase-match boundaries.
+
+    PDF pages are surrounding context, never proof of cross-column continuity.
+    Explicit source restrictions clip context; budgets paginate its delivery.
+    """
+    index = reading_context_index(manifest) if index is None else index
+    scope = scope if scope is not None else {'start': 0, 'end': len(manifest['text'])}
+    blocks = index['blocks']
+    first = bisect_right(index['ends'], match['start'])
+    stop = bisect_left(index['starts'], match['end'])
+    if first >= stop:
+        return {'start': max(scope['start'], match['start']), 'end': min(scope['end'], match['end'])}
+    last = stop - 1
+    matched_pages = [b['page'] for b in blocks[first:stop] if type(b.get('page')) is int]
+    if matched_pages:
+        low, high = min(matched_pages) - 1, max(matched_pages) + 1
+        pages = [span for number, span in index['pages'].items() if low <= number <= high]
+        start, end = min(p['start'] for p in pages), max(p['end'] for p in pages)
+    elif index['sections'][first] is not None:
+        section = index['sections'][first]
+        start, end = section['start'], max(section['end'], match['end'])
+    else:
+        if first and index['groups'][first - 1] == index['groups'][first]:
+            first -= 1
+        if last + 1 < len(blocks) and index['groups'][last + 1] == index['groups'][last]:
+            last += 1
+        start, end = blocks[first]['start'], blocks[last]['end']
+    return {'start': max(scope['start'], start), 'end': min(scope['end'], end)}
 
 
 def _end(text, start, end, limit):
@@ -194,7 +256,7 @@ def format_ranges(manifest, spans, label, *, filename=None):
     text, blocks = manifest['text'], manifest['blocks']
     parts = []
     for span in merge_ranges(text, spans):
-        cursor, previous = span['start'], None
+        cursor, previous, previous_heading = span['start'], None, None
         if span['start'] or span['end'] < len(text):
             parts.append(f'[Selected source range {span["start"]}:{span["end"]}]\n')
         for b in blocks:
@@ -212,6 +274,13 @@ def format_ranges(manifest, spans, label, *, filename=None):
                           f'\n[{label} {location[0]} {location[1]}]\n')
                 parts.extend([text[cursor:position], header])
                 cursor, previous = position, location
+            if (manifest.get('parser_version') == 'attachment-blocks-v4'
+                    and manifest.get('source_format') == 'docx' and b.get('heading_path')):
+                heading = tuple(b['heading_path'])
+                if heading != previous_heading:
+                    parts.extend([text[cursor:position], '\n[Recorded heading path: '
+                                  + ' > '.join(heading) + ']\n'])
+                    cursor, previous_heading = position, heading
         parts.append(text[cursor:span['end']])
         parts.append('\n')
     return ''.join(parts)

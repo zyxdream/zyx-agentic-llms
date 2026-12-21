@@ -17,7 +17,7 @@ from flask import current_app
 from backend.ai.token_budget import estimate_text_tokens, usable_input_budget
 from backend.database import db
 from backend.models import AgentArtifact, AgentStep, DocumentSummarySegment
-from backend.util import workspace_service as service, prepared_retrieval as retrieval
+from backend.util import workspace_service as service, prepared_retrieval as retrieval, source_context
 from backend.util.bm25_search import compute_bm25_scores, _tokenize
 from backend.util.source_matching import normalized_source_search
 from backend.util.source_capabilities import location_capabilities
@@ -32,6 +32,13 @@ def identity(parent, label):
 
 def inside(span, scope):
     return scope['start'] <= span['start'] and span['end'] <= scope['end']
+
+
+def shared_read_more(previous, desired, limits):
+    """Shared displayed text must not broaden either request's restriction."""
+    return {**previous,
+            'start': max(min(previous['start'], desired['start']), max(s['start'] for s in limits)),
+            'end': min(max(previous['end'], desired['end']), min(s['end'] for s in limits))}
 
 
 def source_blocks(doc, start, end):
@@ -154,18 +161,10 @@ def occurrences(text, phrase, scope, tolerant=False):
 
 
 def context_range(doc, match, scope):
-    manifest = doc['manifest']
-    blocks, first, stop = source_blocks(doc, match['start'], match['end'])
-    if first >= stop:
-        return dict(match)
-    last = stop - 1
-    # Neighbors are optional reading context, not a claim of complete review.
-    if first and container(manifest, blocks[first - 1]) == container(manifest, blocks[first]):
-        first -= 1
-    if last + 1 < len(blocks) and container(manifest, blocks[last + 1]) == container(manifest, blocks[last]):
-        last += 1
-    return {'start': max(scope['start'], blocks[first]['start']),
-            'end': min(scope['end'], blocks[last]['end'])}
+    if '_reading_context_index' not in doc:
+        doc['_reading_context_index'] = source_context.reading_context_index(doc['manifest'])
+    return source_context.reading_context_range(doc['manifest'], match, scope,
+                                               index=doc['_reading_context_index'])
 
 
 def find_candidates(doc, request, scope, location_index, hinted):
@@ -369,7 +368,9 @@ def assemble(results, outcomes, state, pending, token):
             'has_more': bool(pending), 'continuation_id': token if pending else None,
             'remaining_candidates': len(remaining),
             'remaining_metadata': sum(e['type'] != 'hit' for e in pending),
-            'coverage': 'Search execution and excerpt delivery do not establish substantive review completeness.',
+            'coverage': 'Search execution and excerpt delivery do not establish substantive review completeness. '
+                        'clipped describes delivery of the selected reading context, not a complete logical section. '
+                        'Surrounding PDF pages do not establish cross-column phrase continuity.',
             'budget': {'allowance': state['allowance'], 'estimated_tokens_used': 0}}
     if state.get('search_result_artifact_id'):
         response['search_result_artifact_id'] = state['search_result_artifact_id']
@@ -438,9 +439,7 @@ def pack_page(state, documents, token, *, page_artifact_id=None):
             replacement = result_for(doc, union['start'], union['end'], candidate) if union else None
             if replacement is not None:
                 replacement['attributions'] = previous['attributions'] + [candidate['attribution']]
-                replacement['read_more'] = {'file_id': doc['file_id'],
-                    'start': min(previous['read_more']['start'], desired['start']),
-                    'end': max(previous['read_more']['end'], desired['end'])}
+                replacement['read_more'] = shared_read_more(previous['read_more'], desired, limits)
                 replacement['clipped'] = {'before': union['start'] > replacement['read_more']['start'],
                                           'after': union['end'] < replacement['read_more']['end']}
                 replacement['match_fully_displayed'] = all(inside(a['match_range'], union) for a in replacement['attributions'])
@@ -463,6 +462,9 @@ def pack_page(state, documents, token, *, page_artifact_id=None):
             replacement['attributions'] = previous['attributions'] + [candidate['attribution']]
             replacement['match_fully_displayed'] = all(inside(a['match_range'], span) for a in replacement['attributions'])
             replacement['_limits'] = previous['_limits'] + [candidate['allowed_range']]
+            replacement['read_more'] = shared_read_more(previous['read_more'], desired, replacement['_limits'])
+            replacement['clipped'] = {'before': span['start'] > replacement['read_more']['start'],
+                                      'after': span['end'] < replacement['read_more']['end']}
             proposed = results[:index] + [replacement] + results[index + 1:]
             if measured(render(public_results(proposed), outcomes, rest)) <= allowance:
                 results = proposed
@@ -522,9 +524,7 @@ def pack_page(state, documents, token, *, page_artifact_id=None):
             if candidate['attribution'] not in attrs:
                 attrs.append(candidate['attribution'])
             replacement.update(attributions=attrs, _limits=limits)
-            replacement['read_more'] = {'file_id': doc['file_id'],
-                'start': min(previous['read_more']['start'], desired['start']),
-                'end': max(previous['read_more']['end'], desired['end'])}
+            replacement['read_more'] = shared_read_more(previous['read_more'], desired, limits)
             replacement['clipped'] = {'before': union['start'] > replacement['read_more']['start'],
                                       'after': union['end'] < replacement['read_more']['end']}
             replacement['match_fully_displayed'] = all(inside(a['match_range'], union) for a in attrs)
@@ -610,8 +610,7 @@ def execute(ops, args):
         response = json.loads(cached.content_json)['response']
     else:
         next_id = identity(root, 'next')
-        response, next_state = pack_page(state, documents, next_id,
-            page_artifact_id=cached_id if research_follow_up.enabled(ops.row) else None)
+        response, next_state = pack_page(state, documents, next_id, page_artifact_id=cached_id)
         if response['has_more']:
             ops.save(STATE_KIND, {'kind': STATE_KIND, 'root_id': state.get('root_id', root),
                 'versions': state['versions'], 'cursor': next_state['cursor'], 'tails': next_state['tails']}, artifact_id=next_id)
@@ -626,4 +625,5 @@ def execute(ops, args):
             'requests': [request for request in response['requests'] if request['request_id'] in request_ids],
             'results': [item for item in response['results']
                         if any(attr['request_id'] in request_ids for attr in item['attributions'])]})
-    return {key: value for key, value in response.items() if key != 'search_result_artifact_id'}
+    return {**{key: value for key, value in response.items() if key != 'search_result_artifact_id'},
+            'search_artifact_id': cached_id}

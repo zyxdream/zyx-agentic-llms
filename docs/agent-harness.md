@@ -936,6 +936,24 @@ migration, vector search, model call inside search, or new fixed agent cycle is
 introduced. Historical `{file_ids, queries}` calls are adapted without rewriting
 saved history or preparations.
 
+Search matches and reading context have separate boundaries. PDF context starts
+with the complete matched page and its preceding/following pages where available
+within the requested scope. Native DOCX headings delimit an enclosing section;
+recorded parent heading paths remain labeled metadata. Unstructured text uses
+the complete matching block and neighboring paragraphs. These contexts are
+starting points, not a claim that all qualifications have been found. Existing
+budgets paginate delivery; `read_more` retains the original context bounds.
+`clipped=false` describes display of that context, not a complete logical clause.
+Cross-block PDF phrase matching remains prohibited: surrounding pages do not
+prove column continuity or section identity.
+
+Phrase-based `read_authority` calls apply the same context policy to cached
+originals where recorded structure is available. Exact match coordinates and the
+next-occurrence cursor remain separate from the presented passage. If the existing
+passage budget ends before the match, `match_fully_displayed=false` and
+`reading_context` make that explicit; `next_chunk` continues through the original.
+Sequential reads, downloading and source-access handling are unchanged.
+
 ### Reading for a purpose with explicit coverage
 
 `read_sources` is the targeted mode: exact original ranges, saved drafts,
@@ -953,6 +971,16 @@ the entire original. Selective reading without intervals makes no completeness
 claim. Document order, further searches, analysis and drafting remain controller
 decisions, with no required sequence or per-document quotas.
 
+Search results expose `search_artifact_id` and each hit's `result_id`. For
+selective reading, a document may supply `selections` containing those two
+references instead of explicit `ranges`. The reader resolves the saved context,
+checks file ownership and the current source version, and returns its first
+original-source batch immediately. Overlapping selected contexts are merged.
+The resulting source artifact, not the search page, can be passed to drafting or
+research follow-up. Existing calls may omit `selections`; strict model schemas
+request an explicit empty list when it is unused. Full reads and explicit
+selective ranges retain their behavior.
+
 Start arguments:
 
 ```json
@@ -961,15 +989,16 @@ Start arguments:
   "reading_id": null,
   "purpose": "Compare the papers' claims, methods, limitations and disagreements.",
   "documents": [
-    {"file_id": "paper-a", "purpose": "Comparison evidence", "coverage": "full", "ranges": []},
-    {"file_id": "paper-b", "purpose": "Comparison evidence", "coverage": "full", "ranges": []}
+    {"file_id": "paper-a", "purpose": "Comparison evidence", "coverage": "full", "ranges": [], "selections": []},
+    {"file_id": "paper-b", "purpose": "Comparison evidence", "coverage": "full", "ranges": [], "selections": []}
   ],
   "continuation_id": null
 }
 ```
 
 Full starts return the first source batch and navigation for the other files.
-Selective starts return scope/status so the controller can inspect structure,
+Selective starts with saved selections also return a first source batch. Other
+selective starts return scope/status so the controller can inspect structure,
 use `search_sources`, read known ranges, or choose a document cursor. Continue
 with `action: continue`, session ID and server-issued continuation ID, empty
 documents and null purpose. Switch documents using their cursors. Repeating a

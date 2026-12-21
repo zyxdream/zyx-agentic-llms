@@ -303,6 +303,16 @@ def read_documents(ops, args):
             doc = ops.document(item.file_id)
             length = len(doc['manifest']['text'])
             scope = [{'start': 0, 'end': length}] if item.coverage == 'full' and length else [r.model_dump() for r in item.ranges]
+            for selection in item.selections:
+                from backend.util.scoped_retrieval import PAGE_KIND
+                page = ops.artifact(selection.search_artifact_id, kind=PAGE_KIND)['response']
+                result = next((r for r in page['results'] if r['result_id'] == selection.result_id), None)
+                if result is None or result['file_id'] != item.file_id:
+                    raise ValueError('Search result must belong to the selected file and saved search page.')
+                if result['prepared_artifact_id'] != doc['artifact_id']:
+                    raise ValueError('The selected search source version changed; start a new search.')
+                # Resolve the recorded context, not caller-proposed coordinates.
+                scope.append({key: result['read_more'][key] for key in ('start', 'end')})
             if any(not 0 <= r['start'] < r['end'] <= length for r in scope):
                 raise ValueError('Reading scope is outside canonical source text.')
             extraction = doc['manifest'].get('extraction') or {}
@@ -319,7 +329,8 @@ def read_documents(ops, args):
                 uid = identity(reading_id, f"{doc['file_id']}:{start}")
                 staged.append((uid, CURSOR, {'kind': CURSOR, 'reading_id': reading_id,
                     'file_id': doc['file_id'], 'start': start, 'id': uid}))
-        first = next((d for d in selected if d['coverage_mode'] == 'full' and d['characters']), None)
+        immediate = {item.file_id for item in args.documents if item.coverage == 'full' or item.selections}
+        first = next((d for d in selected if d['file_id'] in immediate and d['characters']), None)
         if first:
             cursor = next(v for _, k, v in staged if k == CURSOR and v['file_id'] == first['file_id'])
             return _page(ops, reading_id, session, cursor, staged)
