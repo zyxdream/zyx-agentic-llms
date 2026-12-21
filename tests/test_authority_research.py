@@ -95,6 +95,254 @@ def read_args(research_id, source_id, *, opinion_id=None, query=None, start=0):
     return SimpleNamespace(research_id=research_id, source_id=source_id, opinion_id=opinion_id, query=query, start=start)
 
 
+def controller_headroom(ops, tokens):
+    """A saved owning decision with a controlled amount of remaining context."""
+    from backend.ai import token_budget, agent_tools
+    from backend.util.agent_context import COMPACTION_RATIO
+    ops.step.call_id = 'authority-reading-call'
+    output = [{'type': 'function_call', 'call_id': ops.step.call_id, 'name': 'read_authority', 'arguments': '{}'}]
+    model = ops.model_setting('controller')['model']
+    allowance = token_budget.usable_input_budget({'model': model})
+    sizing = {'model': model, 'usable_input_tokens': allowance,
+        'estimated_input_tokens': int(allowance * COMPACTION_RATIO) - token_budget.estimate_text_tokens(output)
+                                  - token_budget.SAFETY_MARGIN - tokens,
+        'tool_schema_tokens': token_budget.estimate_text_tokens(agent_tools.definitions(ops.row))}
+    model_step = AgentStep.query.filter_by(run_id=ops.row.id, kind='model').first()
+    if model_step is None:
+        model_step = AgentStep(id=str(uuid.uuid4()), run_id=ops.row.id, sequence=ops.step.sequence - 1,
+            kind='model', name='choose_next_action', state='ready', created_at=workflow.now(), updated_at=workflow.now())
+        db.session.add(model_step)
+    model_step.result_json = json.dumps({'output': output, 'decision_diagnostics': {'context_budget': sizing}})
+    db.session.commit()
+
+
+def test_sequential_read_returns_whole_remaining_source_when_it_fits(ops, monkeypatch):
+    rid, sid = add_web_source(ops, monkeypatch)
+    body = 'Original source with relevant context. ' * 1200
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'read', 'text': body, 'sha256': 'original'})
+    controller_headroom(ops, 30_000)
+    result = research.read(ops, read_args(rid, sid, start=100))
+    assert result['text'] == body[100:] and len(result['text']) > 12_000
+    assert result['reading_context_complete'] and result['next_start'] is None
+    assert result['reading_budget']['basis'] == 'controller_context'
+    assert result['reading_budget']['estimated_reply_tokens'] <= 30_000
+    assert result['reading_progress']['unique_returned_characters'] == len(body) - 100
+
+
+def test_measured_query_keeps_heading_match_and_following_exception_together(ops, monkeypatch):
+    from backend.util.attachment_parser import manifest_from_blocks
+    rid, sid = add_web_source(ops, monkeypatch)
+    manifest = manifest_from_blocks([
+        {'page': 1, 'text': 'Unrelated cover.'},
+        {'page': 2, 'text': '5. Approval requirements\n' + 'Background context. ' * 800},
+        {'page': 3, 'text': 'A completed compatibility assessment is required.'},
+        {'page': 4, 'text': 'An existing approval is an exception.'},
+        {'page': 5, 'text': 'Unrelated appendix.'}])
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {
+        'status': 'read', 'text': manifest['text'], 'blocks': manifest['blocks'], 'sha256': 'original'})
+    controller_headroom(ops, 20_000)
+    result = research.read(ops, read_args(rid, sid, query='compatibility assessment'))
+    assert len(result['text']) > 12_000 and '5. Approval' in result['text']
+    assert 'An existing approval' in result['text'] and 'Unrelated' not in result['text']
+    assert result['match_fully_displayed'] and result['reading_context_complete']
+    assert result['continuation']['next_context_chunk'] is None
+    assert result['next_start'] is not None  # Context complete is not source exhaustion.
+
+
+def test_oversized_preceding_context_discloses_unseen_match_and_continues_without_gaps(ops, monkeypatch):
+    from backend.ai import agent_tools
+    from backend.util.attachment_parser import manifest_from_blocks
+    rid, sid = add_web_source(ops, monkeypatch)
+    manifest = manifest_from_blocks([
+        {'page': 1, 'text': '5. Approval requirements\n' + 'Original explanation. ' * 1200},
+        {'page': 2, 'text': 'A compatibility assessment is required.'},
+        {'page': 3, 'text': 'An existing approval is an exception.'}])
+    calls = []
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: (calls.append(1) or {
+        'status': 'read', 'text': manifest['text'], 'blocks': manifest['blocks']}))
+    controller_headroom(ops, 2000)
+    page = research.read(ops, read_args(rid, sid, query='compatibility assessment'))
+    assert not page['match_fully_displayed'] and not page['reading_context_complete']
+    assert page['continuation']['next_occurrence']['start'] == page['match_end']
+    pages = [page]
+    while page['continuation']['next_context_chunk']:
+        page = research.read(ops, agent_tools.arguments('read_authority', page['continuation']['next_context_chunk']))
+        pages.append(page)
+        assert len(pages) < 50
+    assert all(a['end'] == b['start'] for a, b in zip(pages, pages[1:]))
+    assert ''.join(p['text'] for p in pages) == manifest['text']
+    assert pages[-1]['reading_context_complete'] and calls == [1]
+
+
+@pytest.mark.parametrize('character,complete', [('a', True), ('证', False)])
+def test_same_character_count_uses_actual_token_capacity(ops, monkeypatch, character, complete):
+    rid, sid = add_web_source(ops, monkeypatch)
+    body = character * 20_000
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'read', 'text': body, 'sha256': 'original'})
+    controller_headroom(ops, 6000)
+    result = research.read(ops, read_args(rid, sid))
+    assert result['reading_context_complete'] is complete
+    assert result['reading_budget']['estimated_reply_tokens'] <= 6000
+    assert result['text'] == body[result['start']:result['end']]
+
+
+def test_context_continuations_are_executable_bounded_and_reuse_cache(ops, monkeypatch):
+    from backend.ai import agent_tools
+    from backend.ai.token_budget import estimate_text_tokens
+    rid, sid = add_web_source(ops, monkeypatch)
+    body = '\n\n'.join(f'Paragraph {n}: ' + 'Context and qualification. ' * 25 for n in range(45))
+    calls = []
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: (calls.append(1) or {
+        'status': 'read', 'text': body, 'sha256': 'original'}))
+    controller_headroom(ops, 2200)
+    args = read_args(rid, sid)
+    args.end = body.index('Paragraph 40')
+    pages = []
+    while True:
+        page = research.read(ops, args)
+        pages.append(page)
+        assert page['reading_budget']['estimated_reply_tokens'] <= 2200
+        assert estimate_text_tokens({'type': 'function_call_output', 'call_id': ops.step.call_id,
+                                     'output': workflow.encode(page)}) <= 2200
+        assert page['text'] == body[page['start']:page['end']]
+        continuation = page['continuation']['next_context_chunk']
+        if continuation is None:
+            break
+        assert continuation['end'] == body.index('Paragraph 40')
+        args = agent_tools.arguments('read_authority', continuation)
+        assert len(pages) < 45
+    assert len(pages) > 1 and calls == [1]
+    assert all(a['end'] == b['start'] for a, b in zip(pages, pages[1:]))
+    assert pages[-1]['end'] == body.index('Paragraph 40')
+    assert pages[-1]['next_start'] is not None and pages[-1]['continuation']['next_chunk'] is None
+    assert pages[-1]['reading_progress']['unique_returned_characters'] == pages[-1]['end']
+
+
+@pytest.mark.parametrize('available', [0, 100])
+def test_capacity_error_retains_cache_without_marking_a_passage_read(ops, monkeypatch, available):
+    from backend.util.tool_errors import ToolExecutionError
+    rid, sid = add_web_source(ops, monkeypatch)
+    calls = []
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: (calls.append(1) or {
+        'status': 'read', 'text': 'Original approval requirements.', 'sha256': 'original'}))
+    controller_headroom(ops, available)
+    with pytest.raises(ToolExecutionError) as exc:
+        research.read(ops, read_args(rid, sid))
+    assert exc.value.details['code'] == 'authority_read_context_capacity'
+    values = [json.loads(row.content_json) for row in AgentArtifact.query.filter_by(run_id=ops.row.id, kind=research.SOURCE_KIND)]
+    assert any(value['role'] == 'source_cache' for value in values)
+    assert not any(value['role'] == 'passage' for value in values)
+    cached = record(exc.value.details['research_id'])
+    source = next(value for value in cached['sources'] if value['id'] == sid)
+    assert not source.get('reads') and not source['passage_artifact_ids']
+    assert not any(authority['checking'].get('source_read') for authority in cached['authorities'])
+    controller_headroom(ops, 10_000)
+    result = research.read(ops, read_args(rid, sid))
+    assert result['text'] == 'Original approval requirements.' and calls == [1]
+
+
+@pytest.mark.parametrize('end,query', [(0, None), (2, 'approval'), (1000, None)])
+def test_invalid_read_end_cannot_publish_a_passage(ops, monkeypatch, end, query):
+    rid, sid = add_web_source(ops, monkeypatch)
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'read', 'text': 'Approval required.'})
+    args = read_args(rid, sid, query=query)
+    args.end = end
+    with pytest.raises(ValueError):
+        research.read(ops, args)
+    assert not any(json.loads(a.content_json).get('role') == 'passage'
+                   for a in AgentArtifact.query.filter_by(run_id=ops.row.id, kind=research.SOURCE_KIND))
+
+
+@pytest.mark.parametrize('damage', ['missing', 'model_mismatch', 'malformed'])
+def test_missing_or_wrong_model_sizing_uses_disclosed_legacy_fallback(ops, monkeypatch, damage):
+    rid, sid = add_web_source(ops, monkeypatch)
+    body = 'Original cached text. ' * 1800
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {'status': 'read', 'text': body})
+    controller_headroom(ops, 40_000)
+    step = AgentStep.query.filter_by(run_id=ops.row.id, kind='model').one()
+    value = json.loads(step.result_json)
+    if damage == 'missing':
+        value['decision_diagnostics'].pop('context_budget')
+    elif damage == 'model_mismatch':
+        value['decision_diagnostics']['context_budget']['model'] = 'another-model'
+    else:
+        value['decision_diagnostics']['context_budget'] = ['obsolete-format']
+    step.result_json = json.dumps(value)
+    db.session.commit()
+    result = research.read(ops, read_args(rid, sid))
+    assert len(result['text']) == research.PAGE_CHARACTERS
+    assert result['reading_budget']['basis'] == result['reading_budget']['split_reason'] == 'legacy_unmeasured'
+    assert result['reading_budget']['available_tokens'] is None
+
+
+def test_ready_sibling_tool_results_consume_the_owning_decisions_headroom(ops):
+    from backend.ai.token_budget import estimate_text_tokens
+    from backend.util.tool_errors import controller_output
+    controller_headroom(ops, 10_000)
+    ops.step.sequence = 3
+    result = json.dumps({'text': 'Earlier tool result. ' * 200, 'diagnostics': {'private': 'not in controller input'}})
+    sibling = AgentStep(id=str(uuid.uuid4()), run_id=ops.row.id, sequence=1,
+        kind='tool', name='list_documents', call_id='sibling', state='ready', result_json=result,
+        created_at=workflow.now(), updated_at=workflow.now())
+    db.session.add(sibling)
+    model = AgentStep.query.filter_by(run_id=ops.row.id, kind='model').one()
+    value = json.loads(model.result_json)
+    old = estimate_text_tokens(value['output'])
+    value['output'].append({'type': 'function_call', 'call_id': 'sibling', 'name': 'list_documents', 'arguments': '{}'})
+    value['decision_diagnostics']['context_budget']['estimated_input_tokens'] -= estimate_text_tokens(value['output']) - old
+    model.result_json = json.dumps(value)
+    db.session.commit()
+    consumed = estimate_text_tokens({'type': 'function_call_output', 'call_id': 'sibling', 'output': controller_output(result)})
+    assert research._authority_read_budget(ops)['available_tokens'] == 10_000 - consumed
+
+
+@pytest.mark.parametrize('case', ['paragraphs', 'unbroken_cjk'])
+def test_frozen_reading_execution_metrics(ops, monkeypatch, case):
+    import math
+    import os
+    import time
+    from pathlib import Path
+    from backend.ai import agent_tools
+    body = ('\n\n'.join(f'Paragraph {n}. ' + 'Assessment conditions and exceptions. ' * 35 for n in range(30))
+            if case == 'paragraphs' else '证' * 16_000)
+    available = 30_000 if case == 'paragraphs' else 6000
+    rid, sid = add_web_source(ops, monkeypatch)
+    calls, metrics = [], []
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: (calls.append(1) or {
+        'status': 'read', 'text': body, 'sha256': 'frozen-synthetic-original'}))
+    for mode in ('legacy', 'measured'):
+        if mode == 'measured':
+            controller_headroom(ops, available)
+        args = read_args(rid, sid)
+        pages = []
+        started = time.perf_counter()
+        while True:
+            page = research.read(ops, args)
+            pages.append(page)
+            continuation = page['continuation']['next_context_chunk']
+            if continuation is None:
+                break
+            args = agent_tools.arguments('read_authority', continuation)
+            assert len(pages) < 80
+        elapsed = time.perf_counter() - started
+        assert ''.join(p['text'] for p in pages) == body
+        metrics.append({'mode': mode, 'source_characters': len(body), 'comparison_headroom_tokens': available,
+            'returned_batches': len(pages), 'estimated_reply_tokens': sum(p['reading_budget']['estimated_reply_tokens'] for p in pages),
+            'replies_over_comparison_headroom': sum(p['reading_budget']['estimated_reply_tokens'] > available for p in pages),
+            'elapsed_seconds': round(elapsed, 4)})
+        rid = pages[-1]['research_id']
+    assert metrics[0]['returned_batches'] == math.ceil(len(body) / research.PAGE_CHARACTERS)
+    assert metrics[1]['replies_over_comparison_headroom'] == 0 and calls == [1]
+    if case == 'paragraphs':
+        assert metrics[1]['returned_batches'] == 1 < metrics[0]['returned_batches']
+    else:
+        assert metrics[0]['replies_over_comparison_headroom'] > 0
+    if os.getenv('ZYX_AUTHORITY_READING_METRICS') == '1':
+        folder = Path(__file__).resolve().parents[1] / 'artifacts' / 'authority-reading-fix-20261221'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{case}.json').write_text(json.dumps(metrics, indent=2) + '\n')
+
+
 def test_recap_lookup_read_cache_and_history_use_existing_artifacts(ops, monkeypatch):
     from backend.domains.legal import federal_dockets
     from tests.test_federal_dockets import case, entry, document, target
@@ -899,6 +1147,7 @@ def test_read_returns_exact_passage_and_reuses_cached_body_across_pages(ops, mon
     assert first['source_artifact_id'] == material['source_artifact_id']
     cache = record(first['source_artifact_id'])
     assert cache['role'] == 'source_cache' and cache['text'] == body
+    assert record(first['passage_artifact_id'])['passage_catalogues'][0]['catalogue']['passages'][-1]['continues_after']
     assert material['locations'][0]['page'] == 1
     second = research.read(ops, read_args(first['research_id'], sid, query='important holding', start=12_000))
     assert second['start'] == 0 and second['match_fully_displayed'] is False
@@ -908,6 +1157,7 @@ def test_read_returns_exact_passage_and_reuses_cached_body_across_pages(ops, mon
     assert record(second['passage_artifact_id'])['source_artifact_id'] == second['source_artifact_id']
     following = research.read(ops, read_args(second['research_id'], sid, start=second['next_start']))
     assert 'Important holding.' in following['text']
+    assert record(following['passage_artifact_id'])['passage_catalogues'][0]['catalogue']['passages'][0]['continues_before']
     assert following['source_artifact_id'] == first['source_artifact_id']
     assert len(calls) == 1
     saved = record(following['research_id'])

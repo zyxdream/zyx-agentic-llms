@@ -948,11 +948,53 @@ Cross-block PDF phrase matching remains prohibited: surrounding pages do not
 prove column continuity or section identity.
 
 Phrase-based `read_authority` calls apply the same context policy to cached
-originals where recorded structure is available. Exact match coordinates and the
-next-occurrence cursor remain separate from the presented passage. If the existing
-passage budget ends before the match, `match_fully_displayed=false` and
-`reading_context` make that explicit; `next_chunk` continues through the original.
-Sequential reads, downloading and source-access handling are unchanged.
+originals where recorded structure is available. Without recorded blocks, actual
+paragraph separators supply the containing and neighboring paragraphs; no heading
+or reading order is inferred. Exact match coordinates and the next-occurrence
+cursor remain separate from the presented passage. There is no ordinary fixed
+character limit or authority-specific token ceiling. Sequential `query=null`
+reads request the whole remaining source, or an explicit original interval ending
+at optional `end`. End is not a search restriction: phrase queries use `end=null`.
+Existing calls can omit it; strict model schemas require an explicit value/null.
+
+The owning controller decision's `decision_diagnostics.context_budget` records the
+model, usable input allowance, estimated dispatched input tokens, tool-schema
+tokens and the pinned prefix before replayed tool history. It measures the actual
+request, including the existing no-tool-call correction request when used.
+Authority reading accounts for that decision's output, preceding completed
+sibling tool results and schema growth. It uses the
+existing controller compaction threshold and safety margin, rather than filling a
+request so far that new original text must itself be compacted. When older history
+can be removed, the allowance retains the new tool group plus existing summary
+and notes reserves. The reader starts no model call: ordinary context management
+may compact older groups on the next decision. The shared complete-input preflight
+remains authoritative; sizing is an application estimate.
+
+The full proposed reading observation, including catalogues, page evidence,
+progress and continuations, is measured before saving a passage. Return the whole
+requested interval when it fits; otherwise prefer actual block/page/paragraph
+boundaries and split an oversized unit only when necessary. `reading_context`
+records the requested interval and `reading_context_complete` distinguishes its
+completion from source exhaustion. `reading_budget` exposes `basis`,
+`available_tokens`, `current_available_tokens` when measured,
+`estimated_reply_tokens`, `history_compaction_may_be_needed` and `split_reason`.
+Missing or incompatible sizing uses only the disclosed `legacy_unmeasured`
+12,000-character fallback; there is no new per-read token setting.
+
+If capacity ends before the match, `match_fully_displayed=false` remains explicit.
+`continuation.next_context_chunk` supplies complete tool arguments, source/opinion
+identity and `end` for finishing the omitted context without guessing offsets.
+Existing `next_occurrence` still advances from `match_end`, even inside an already
+returned passage. `next_chunk` retains forward-source behavior without an explicit
+end; bounded new calls propagate their end and stop at that interval. `next_start`
+can remain non-null after a bounded interval finishes because more source exists.
+No continuation is mandatory and no completion flag certifies substantive review.
+
+`authority_read_context_capacity` preserves a cache-only research snapshot, without
+a returned passage, progress credit or source-read checking markers. It is not
+source unavailability or a phrase miss. A later read can reuse that cache after
+ordinary context management. Downloading, source-access retries, opinion fallback,
+page verification and historical artifacts retain their existing behavior.
 
 ### Selecting recorded passages
 

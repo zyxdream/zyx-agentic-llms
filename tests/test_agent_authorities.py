@@ -228,7 +228,7 @@ def test_match_positions_survive_reload_and_drive_next_controller_search(agent, 
     assert first['match_start'] == body.index(phrase)
     assert first['match_end'] == first['match_start'] + len(phrase)
     second_position = body.index(phrase, first['match_end'])
-    assert first['match_end'] < second_position < first['next_start']
+    assert first['match_end'] < second_position < first['end']
 
     db.session.expire_all()
     response = app.test_client().get(

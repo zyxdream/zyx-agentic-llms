@@ -31,14 +31,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.ai.token_budget import ContextBudgetExceeded
 from backend.database import db
 from backend.domains.legal.instructions import AUTHORITY_LOCATION_NOTE
-from backend.models import AgentArtifact, ChatThread
+from backend.models import AgentArtifact, AgentStep, ChatThread
 from backend.util import workspace_service as service
 from backend.util.document_preparation import PreparationError, validate_snapshot
 
 
-# Excerpt size and leading context control reading volume, not page verification.
+# Compatibility fallback only when the owning controller input is unmeasured.
 PAGE_CHARACTERS = 12_000
-MATCH_LEADING_CHARACTERS = 1_000
 # Bounded fallback after a selected-opinion phrase miss. The selected opinion
 # is not counted; failed attempts count toward the remaining-opinion limit.
 MAX_FALLBACK_OPINIONS = 10
@@ -423,7 +422,7 @@ def catalogue(row, *, include_passages=False):
     return result
 
 
-def _persist(ops, record, parent, *, checkpoint=False):
+def _persist(ops, record, parent, *, checkpoint=False, artifact_id=None):
     """Save a new research snapshot linked to its predecessor, preserving earlier findings.
 
     Commit chunk checkpoints when requested so interrupted lookup work can resume.
@@ -434,7 +433,7 @@ def _persist(ops, record, parent, *, checkpoint=False):
     record['version'] = 1
     record['parent_research_id'] = parent
     record['updated_at'] = service.now().isoformat()
-    uid = ops.save(RESEARCH_KIND, record)
+    uid = ops.save(RESEARCH_KIND, record, **({'artifact_id': artifact_id} if artifact_id else {}))
     db.session.flush()
     if checkpoint:
         db.session.commit()
@@ -1691,7 +1690,33 @@ def _cache_from_other_snapshot(ops, source, opinion):
     return None
 
 
-def _reading_progress(ops, source, fetched=None, returned=None):
+def _progress_from_ranges(progress, ranges, body_length, returned=None):
+    """Project one prospective returned range without additional SQL reads."""
+    ranges = list(ranges)
+    def merge(values):
+        merged = []
+        for lo, hi in sorted(values):
+            if merged and lo <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
+            else:
+                merged.append((lo, hi))
+        return merged
+    merged = merge(ranges)
+    overlap = 0
+    if returned:
+        lo, hi = returned
+        overlap = sum(max(0, min(hi, end) - max(lo, start)) for start, end in merged)
+        ranges.append(returned)
+        merged = merge(ranges)
+    count = sum(hi - lo for lo, hi in merged)
+    first = merged[0][1] if merged and merged[0][0] == 0 else 0
+    return {**progress, 'status': 'complete' if count == body_length else 'partial' if count else 'not_started',
+            'unique_returned_characters': count, 'remaining_characters': body_length - count,
+            'overlap_with_previous_characters': overlap,
+            'first_unreturned_start': first if first < body_length else None}
+
+
+def _reading_progress(ops, source, fetched=None, returned=None, *, prepare=False):
     """Count returned passages of one saved text, never comprehension or legal review.
 
     Historical passage artifacts can establish identity through their cache. A
@@ -1703,7 +1728,7 @@ def _reading_progress(ops, source, fetched=None, returned=None):
                 'unique_returned_characters': None, 'remaining_characters': None,
                 'overlap_with_previous_characters': None, 'first_unreturned_start': None}
     if not isinstance(body, str):
-        return progress
+        return (lambda interval: progress) if prepare else progress
     fingerprint = hashlib.sha256(body.encode('utf-8')).hexdigest()
     ranges, unknown, seen = [], False, set()
     references = [item.get('artifact_id') for item in source.get('reads', [])]
@@ -1742,29 +1767,120 @@ def _reading_progress(ops, source, fetched=None, returned=None):
         except (ValueError, KeyError, PreparationError):
             unknown = True
     if unknown:
-        return progress
-    def merge(values):
-        merged = []
-        for lo, hi in sorted(values):
-            if merged and lo <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
-            else:
-                merged.append((lo, hi))
-        return merged
+        return (lambda interval: progress) if prepare else progress
+    project = lambda interval: _progress_from_ranges(progress, ranges, len(body), interval)
+    return project if prepare else project(returned)
 
-    merged = merge(ranges)
-    overlap = 0
-    if returned:
-        lo, hi = returned
-        overlap = sum(max(0, min(hi, end) - max(lo, start)) for start, end in merged)
-        ranges.append(returned)
-        merged = merge(ranges)
-    count = sum(hi - lo for lo, hi in merged)
-    first = merged[0][1] if merged and merged[0][0] == 0 else 0
-    return {**progress, 'status': 'complete' if count == len(body) else 'partial' if count else 'not_started',
-            'unique_returned_characters': count, 'remaining_characters': len(body) - count,
-            'overlap_with_previous_characters': overlap,
-            'first_unreturned_start': first if first < len(body) else None}
+
+def _authority_read_budget(ops):
+    """Use the input that issued this call, not a guessed source-token quota."""
+    from backend.ai import token_budget, agent_tools
+    from backend.util.agent_context import COMPACTION_RATIO, SUMMARY_TOKENS
+    from backend.util.tool_errors import controller_output
+    fallback = {'basis': 'legacy_unmeasured', 'available_tokens': None}
+    if not getattr(ops.step, 'call_id', None):
+        return fallback
+    model_step = (AgentStep.query.filter_by(run_id=ops.row.id, kind='model', state='ready')
+                  .filter(AgentStep.sequence < ops.step.sequence).order_by(AgentStep.sequence.desc()).first())
+    if model_step is None:
+        return fallback
+    checkpoint = json.loads(model_step.result_json or '{}')
+    output = checkpoint.get('output', [])
+    if not isinstance(output, list) or not any(isinstance(item, dict) and item.get('type') == 'function_call'
+                                             and item.get('call_id') == ops.step.call_id for item in output):
+        return fallback
+    diagnostics = checkpoint.get('decision_diagnostics')
+    sizing = diagnostics.get('context_budget') if isinstance(diagnostics, dict) else None
+    if not isinstance(sizing, dict):
+        return fallback
+    model = ops.model_setting('controller')['model']
+    current_allowance = token_budget.usable_input_budget({'model': model})
+    keys = ('usable_input_tokens', 'estimated_input_tokens', 'tool_schema_tokens')
+    if (sizing.get('model') != model or current_allowance is None
+            or any(type(sizing.get(key)) is not int or sizing[key] < 0 for key in keys)):
+        return fallback
+    allowance = min(current_allowance, sizing['usable_input_tokens'])
+    schemas = token_budget.estimate_text_tokens(agent_tools.definitions(ops.row))
+    decision_tokens = token_budget.estimate_text_tokens(output)
+    consumed = sizing['estimated_input_tokens'] + decision_tokens
+    sibling_tokens = 0
+    completed = (AgentStep.query.filter_by(run_id=ops.row.id, kind='tool', state='ready')
+                 .filter(AgentStep.sequence > model_step.sequence, AgentStep.sequence < ops.step.sequence).all())
+    for step in completed:
+        sibling_tokens += token_budget.estimate_text_tokens({'type': 'function_call_output', 'call_id': step.call_id,
+                                                            'output': controller_output(step.result_json)})
+    consumed += sibling_tokens
+    # The existing margin also cushions changing pinned status/schema metadata.
+    available = (int(allowance * COMPACTION_RATIO) - consumed
+                 - max(0, schemas - sizing['tool_schema_tokens']) - token_budget.SAFETY_MARGIN)
+    current_available = max(0, available)
+    fixed = sizing.get('fixed_input_tokens')
+    if type(fixed) is int and 0 <= fixed < sizing['estimated_input_tokens']:
+        # Older groups can be compacted by the existing controller path. Keep
+        # the entire new tool group, summary and potential notes growth small
+        # enough to survive that compaction without summarizing the new original.
+        notes_reserve = int(current_app.config.get('READING_NOTES_BRIEF_TOKENS', 8000))
+        after_compaction = (int(allowance * COMPACTION_RATIO) - fixed - decision_tokens - sibling_tokens
+                            - max(0, schemas - sizing['tool_schema_tokens']) - token_budget.SAFETY_MARGIN
+                            - SUMMARY_TOKENS - notes_reserve)
+        available = max(available, after_compaction)
+    return {'basis': 'controller_context', 'available_tokens': max(0, available),
+            'current_available_tokens': current_available}
+
+
+def _authority_context(body, blocks, match):
+    from backend.util.source_context import reading_context_range
+    if not blocks:
+        stops = [0, *[m.end() for m in re.finditer(r'\n[\t \r]*\n', body)], len(body)]
+        blocks = [{'start': lo, 'end': hi} for lo, hi in zip(stops, stops[1:]) if lo < hi]
+    return reading_context_range({'text': body, 'blocks': blocks}, match)
+
+
+def _fit_authority_read(ops, body, blocks, lo, stop, budget, build):
+    """Choose a complete requested span or a capacity-required continuation."""
+    from backend.ai.token_budget import estimate_text_tokens
+    from backend.util.tool_errors import ToolExecutionError
+    if budget['basis'] == 'legacy_unmeasured':
+        return build(min(stop, lo + PAGE_CHARACTERS))
+    available = budget['available_tokens']
+    def capacity_error():
+        return ToolExecutionError('authority_read_context_capacity',
+            'The source is cached but a reading fragment and its metadata cannot fit current controller headroom.',
+            issues=[{'path': ['reading_budget'], 'code': 'insufficient_context_headroom', **budget}],
+            next_action='Preserve the cached source. Existing controller context management may make room for another read; '
+                        'this is not source unavailability or a phrase miss. No passage was marked returned.')
+    if available <= 0:
+        raise capacity_error()
+    full = build(stop)
+    if full[1]['reading_budget']['estimated_reply_tokens'] <= available:
+        return full
+    low, high, best = lo, stop - 1, None
+    while low < high:
+        _check(ops)
+        mid = (low + high + 1) // 2
+        candidate = build(mid)
+        if candidate[1]['reading_budget']['estimated_reply_tokens'] <= available:
+            low, best = mid, candidate
+        else:
+            high = mid - 1
+    if low > lo:
+        candidate = build(low)
+        if candidate[1]['reading_budget']['estimated_reply_tokens'] <= available:
+            best = candidate
+    if best is None:
+        raise capacity_error()
+    endpoint = best[0]['end']
+    boundaries = sorted({b['end'] for b in blocks if lo < b['end'] <= stop}
+                        | {lo + m.end() for m in re.finditer(r'\n[\t \r]*\n', body[lo:stop])} | {stop})
+    before = max((p for p in boundaries if lo < p <= endpoint), default=None)
+    after = next((p for p in boundaries if p > endpoint), stop)
+    # Keep a complete boundary when possible. An oversized following unit may
+    # be split without discarding useful preceding heading/context text.
+    if before is not None and estimate_text_tokens(body[before:after]) <= available:
+        aligned = build(before)
+        if aligned[1]['reading_budget']['estimated_reply_tokens'] <= available:
+            return aligned
+    return best
 
 
 def _unavailable_message(fetched):
@@ -1803,6 +1919,10 @@ def read(ops, args):
     """
     from backend.domains.legal import authority_sources, published_pages
     alternatives = getattr(args, 'alternative_queries', [])
+    read_end = getattr(args, 'end', None)
+    if read_end is not None and (type(read_end) is not int or type(args.start) is not int
+                                 or args.query is not None or read_end <= args.start):
+        raise ValueError('end requires query=null and start < end; use end=null for phrase searches.')
     if args.query is None:
         # Reading from an offset is not a search. Ignore alternatives rather
         # than failing a saved or model call that supplied them unnecessarily.
@@ -2119,6 +2239,8 @@ def read(ops, args):
     body = fetched['text']
     if type(args.start) is not int or not 0 <= args.start <= len(body):
         raise ValueError('Source text offset is outside the saved text.')
+    if read_end is not None and read_end > len(body):
+        raise ValueError('The reading interval end is outside the saved source text.')
     if args.start == len(body):
         save_cache(fetched)
         uid = _persist(ops, record, parent)
@@ -2158,7 +2280,7 @@ def read(ops, args):
                         original_query_found=chosen['original_query_found'],
                         matched_query=chosen['matched_query'],
                         match_start=chosen['match_start'], match_end=chosen['match_end'])
-                    lo = max(0, chosen['match_start'] - MATCH_LEADING_CHARACTERS)
+                    lo = chosen['match_start']
                 else:
                     miss_meta = opinion_fields(selected_id, selected_type)
                     miss_meta.update(fallback_meta)
@@ -2176,70 +2298,24 @@ def read(ops, args):
                     message='No supplied phrase was found at or after start, allowing for capitalization, whitespace, quotes, dashes and soft hyphens.')
         else:
             match_info.update(match_found=True, match_start=match[0], match_end=match[1])
-            lo = max(args.start, match[0] - MATCH_LEADING_CHARACTERS)
+            lo = match[0]
     opinion_meta = opinion_fields(selected_id, selected_type,
                                   include_search=args.query is not None and fallback_meta is None)
     if fallback_meta:
         opinion_meta.update(fallback_meta)
-    context = None
-    if match_info.get('match_found'):
-        from backend.util.source_context import reading_context_range
-        context = reading_context_range({'text': body, 'blocks': fetched.get('blocks') or []},
-            {'start': match_info['match_start'], 'end': match_info['match_end']})
-        # Keep the existing leading context when recorded structure is sparse.
-        lo = min(lo, context['start'])
-    hi = min(len(body), lo + PAGE_CHARACTERS)
+    context = (_authority_context(body, fetched.get('blocks') or [],
+                    {'start': match_info['match_start'], 'end': match_info['match_end']})
+               if match_info.get('match_found') else {'start': args.start, 'end': read_end or len(body)})
+    lo, stop = context['start'], context['end']
     enriched = authority_sources.resolve_page_metadata(fetched, source,
         allow_request=getattr(args, 'resolve_page_metadata', False), check_execution=lambda: _check(ops))
     save_cache(enriched, enriched=enriched is not fetched)
     fetched = enriched
-    match_info.update(published_pages.for_passage(
-        fetched, lo, hi, match_info['match_start'], match_info['match_end']))
-    if context is not None:
-        match_info.update(reading_context={'start': min(lo, context['start']),
-                                          'end': max(hi, context['end'])},
-            match_fully_displayed=(lo <= match_info['match_start'] and match_info['match_end'] <= hi))
-    delivery = reporting('passage_returned', (lo, hi))
-    next_start = hi if hi < len(body) else None
-    continuation = {
-        'next_occurrence': ({'query': match_info['matched_query'], 'alternative_queries': [],
-                             'start': match_info['match_end']}
-                            if match_info.get('matched_query') and match_info.get('match_end') is not None
-                            else None),
-        'next_chunk': ({'query': None, 'alternative_queries': [], 'start': next_start}
-                       if next_start is not None else None),
-    }
-    locations = _passage_locations(fetched.get('blocks') or [], lo, hi)
+    budget = _authority_read_budget(ops)
+    project_progress = _reading_progress(ops, source, fetched, prepare=True)
+    passage_id, uid = str(uuid.uuid4()), str(uuid.uuid4())
     location_note = authority_sources.page_location_note(fetched, AUTHORITY_LOCATION_NOTE,
         requested=getattr(args, 'resolve_page_metadata', False))
-    if any(location.get('extraction_method') == 'ocr' for location in locations):
-        location_note += ' OCR text is transcribed from the indicated PDF pages and can contain recognition errors.'
-    passage = {'kind': SOURCE_KIND, 'role': 'passage', 'source_id': source['id'], **match_info,
-        **delivery, 'text_sha256': hashlib.sha256(body.encode('utf-8')).hexdigest(),
-        'research_id': parent,
-        'source_artifact_id': cache_id, 'text': body[lo:hi], 'url': fetched.get('url') or source.get('url'),
-        **identity,
-        'title': fetched.get('title') or source.get('title'), 'start': lo, 'end': hi,
-        'total_characters': len(body), 'next_start': next_start, 'continuation': continuation,
-        'locations': locations, 'location_note': location_note,
-        **{key: copy.deepcopy(fetched[key]) for key in ('publication_source', 'pagination_resolution')
-           if key in fetched},
-        'opinion_id': fetched.get('opinion_id'), 'opinion_type': fetched.get('opinion_type'),
-        **opinion_meta,
-        'retrieved_at': fetched.get('retrieved_at'), 'source_sha256': fetched.get('sha256'),
-        'extraction_complete': fetched.get('extraction_complete', True),
-        'unreadable_pages': fetched.get('unreadable_pages') or [],
-        'coverage': 'Only the returned source passage was supplied in this observation.'}
-    from backend.util import passage_references
-    index = passage_references.catalogue(passage['text'], f"{source['id']}:{cache_id}:{lo}:{hi}",
-        blocks=[{**b, 'start': max(0, b['start'] - lo), 'end': min(hi, b['end']) - lo}
-                for b in fetched.get('blocks') or [] if b['start'] < hi and b['end'] > lo])
-    if index['passages']:
-        index['passages'][0]['continues_before'] = lo > 0
-        index['passages'][-1]['continues_after'] = hi < len(body)
-    passage['passage_catalogues'] = [{'catalogue': index}]
-    passage_id = ops.save(SOURCE_KIND, passage)
-    source['passage_artifact_ids'].append(passage_id)
     discovered = []
     for link in fetched.get('links') or []:
         linked = _source(ops, record, {**link, 'type': 'web', 'provider': 'web_page',
@@ -2247,32 +2323,105 @@ def read(ops, args):
         if linked:
             discovered.append(linked)
     source['linked_source_ids'] = list(dict.fromkeys(source.get('linked_source_ids', []) + [item['id'] for item in discovered]))
-    source.setdefault('reads', []).append({'artifact_id': passage_id, 'start': lo, 'end': hi,
-        'opinion_id': passage['opinion_id'], 'opinion_type': passage['opinion_type'],
-        'opinion_role': passage.get('opinion_role')})
+    cached_record = copy.deepcopy(record)
+    source['passage_artifact_ids'].append(passage_id)
+    read_record = {'artifact_id': passage_id, 'start': lo, 'end': stop,
+                   'opinion_id': selected_id, 'opinion_type': selected_type,
+                   'opinion_role': opinion_meta.get('opinion_role')}
+    source.setdefault('reads', []).append(read_record)
     for authority in record['authorities']:
         if source['id'] in authority['source_ids']:
-            authority['checking']['opinion_read'] = bool(passage.get('opinion_id')) or authority['checking'].get('opinion_read', False)
+            authority['checking']['opinion_read'] = bool(selected_id) or authority['checking'].get('opinion_read', False)
             authority['checking']['source_read'] = True
-    uid = _persist(ops, record, parent)
-    # Give the controller the same passage-to-cache provenance supplied to analysis.
-    # The cache identity does not extend the returned passage's reading scope.
-    return _observation(uid, record, **match_info, **identity, source_id=source['id'], passage_artifact_id=passage_id,
-        **delivery,
-        source_artifact_id=passage['source_artifact_id'],
-        **{key: passage[key] for key in ('publication_source', 'pagination_resolution') if key in passage},
-        text=passage['text'], passage_catalogues=[{'catalogue': passage_references.catalogue_view(index)}],
-        start=lo, end=hi, next_start=passage['next_start'],
-        continuation=passage['continuation'],
-        url=passage['url'],
-        total_characters=len(body), locations=passage['locations'], location_note=passage['location_note'],
-        **{key: passage[key] for key in ('extraction_complete', 'unreadable_pages')
-           if fetched.get('content_type') == 'application/pdf'},
-        opinion_id=passage['opinion_id'],
-        opinion_type=passage['opinion_type'],
-        **opinion_meta,
-        links=[{key: item[key] for key in ('id', 'url', 'title') if key in item} for item in discovered[:5]],
-        link_count=len(discovered), links_truncated=len(discovered) > 5)
+
+    def build(hi):
+        from backend.ai.token_budget import estimate_text_tokens
+        from backend.util import passage_references
+        _check(ops)
+        matched = {**match_info, **published_pages.for_passage(
+            fetched, lo, hi, match_info['match_start'], match_info['match_end']),
+            'reading_context': dict(context), 'reading_context_complete': hi == stop}
+        if match_info.get('match_found'):
+            matched['match_fully_displayed'] = lo <= match_info['match_start'] and match_info['match_end'] <= hi
+        delivery = {'read_status': 'passage_returned', 'text_origin': text_origin,
+                    'reading_progress': project_progress((lo, hi))}
+        next_start = hi if hi < len(body) else None
+        continuation = {
+            'next_occurrence': ({'query': matched['matched_query'], 'alternative_queries': [],
+                                 'start': matched['match_end']}
+                                if matched.get('matched_query') and matched.get('match_end') is not None else None),
+            'next_chunk': ({'query': None, 'alternative_queries': [], 'start': hi,
+                            **({'end': read_end} if read_end is not None else {})}
+                           if hi < (read_end or len(body)) else None),
+            'next_context_chunk': ({'research_id': uid, 'source_id': source['id'], 'opinion_id': selected_id,
+                'query': None, 'alternative_queries': [], 'start': hi, 'end': stop,
+                'search_remaining_opinions': False, 'resolve_page_metadata': False} if hi < stop else None),
+        }
+        locations = _passage_locations(fetched.get('blocks') or [], lo, hi)
+        note = location_note
+        if any(location.get('extraction_method') == 'ocr' for location in locations):
+            note += ' OCR text is transcribed from the indicated PDF pages and can contain recognition errors.'
+        reading_budget = {**budget, 'estimated_reply_tokens': 0,
+            'history_compaction_may_be_needed': False,
+            'split_reason': ('none' if hi == stop else 'context_capacity'
+                             if budget['basis'] == 'controller_context' else 'legacy_unmeasured')}
+        passage = {'kind': SOURCE_KIND, 'role': 'passage', 'source_id': source['id'], **matched,
+            **delivery, 'text_sha256': hashlib.sha256(body.encode('utf-8')).hexdigest(),
+            'research_id': parent, 'source_artifact_id': cache_id, 'text': body[lo:hi],
+            'url': fetched.get('url') or source.get('url'), **identity,
+            'title': fetched.get('title') or source.get('title'), 'start': lo, 'end': hi,
+            'total_characters': len(body), 'next_start': next_start, 'continuation': continuation,
+            'locations': locations, 'location_note': note, 'reading_budget': reading_budget,
+            **{key: copy.deepcopy(fetched[key]) for key in ('publication_source', 'pagination_resolution') if key in fetched},
+            'opinion_id': selected_id, 'opinion_type': selected_type, **opinion_meta,
+            'retrieved_at': fetched.get('retrieved_at'), 'source_sha256': fetched.get('sha256'),
+            'extraction_complete': fetched.get('extraction_complete', True),
+            'unreadable_pages': fetched.get('unreadable_pages') or [],
+            'coverage': 'Only the returned source passage was supplied in this observation.'}
+        index = passage_references.catalogue(passage['text'], f"{source['id']}:{cache_id}:{lo}:{hi}",
+            blocks=[{**b, 'start': max(0, b['start'] - lo), 'end': min(hi, b['end']) - lo}
+                    for b in fetched.get('blocks') or [] if b['start'] < hi and b['end'] > lo])
+        if index['passages']:
+            index['passages'][0]['continues_before'] = lo > 0
+            index['passages'][-1]['continues_after'] = hi < len(body)
+        passage['passage_catalogues'] = [{'catalogue': index}]
+        observation = _observation(uid, record, **matched, **identity, source_id=source['id'], passage_artifact_id=passage_id,
+            **delivery, source_artifact_id=cache_id,
+            **{key: passage[key] for key in ('publication_source', 'pagination_resolution') if key in passage},
+            text=passage['text'], passage_catalogues=[{'catalogue': passage_references.catalogue_view(index)}],
+            start=lo, end=hi, next_start=next_start, continuation=continuation,
+            url=passage['url'], total_characters=len(body), locations=locations, location_note=note,
+            **{key: passage[key] for key in ('extraction_complete', 'unreadable_pages')
+               if fetched.get('content_type') == 'application/pdf'},
+            opinion_id=selected_id, opinion_type=selected_type, **opinion_meta,
+            links=[{key: item[key] for key in ('id', 'url', 'title') if key in item} for item in discovered[:5]],
+            link_count=len(discovered), links_truncated=len(discovered) > 5, reading_budget=reading_budget)
+        # The estimate is itself in the serialized reply. Increase it until it
+        # bounds that exact representation; never oscillate between estimates.
+        while True:
+            measured = estimate_text_tokens({'type': 'function_call_output', 'call_id': getattr(ops.step, 'call_id', None),
+                                            'output': service.encode(observation)})
+            if measured <= reading_budget['estimated_reply_tokens']:
+                break
+            reading_budget['estimated_reply_tokens'] = measured
+            reading_budget['history_compaction_may_be_needed'] = (
+                budget['basis'] == 'controller_context' and measured > budget.get('current_available_tokens', measured))
+        return passage, observation
+
+    from backend.util.tool_errors import ToolExecutionError
+    try:
+        passage, observation = _fit_authority_read(ops, body, fetched.get('blocks') or [], lo, stop, budget, build)
+    except ToolExecutionError as exc:
+        if exc.details.get('code') == 'authority_read_context_capacity':
+            # Retain cache navigation without publishing the prospective passage
+            # or its read/checking markers. A later read must not refetch it.
+            _persist(ops, cached_record, parent, artifact_id=uid)
+            exc.details.update(research_id=uid, source_id=source['id'], source_artifact_id=cache_id)
+        raise
+    read_record['end'] = passage['end']
+    ops.save(SOURCE_KIND, passage, artifact_id=passage_id)
+    _persist(ops, record, parent, artifact_id=uid)
+    return observation
 
 
 def attach_assessment(ops, research_ids, assessment_id, text):

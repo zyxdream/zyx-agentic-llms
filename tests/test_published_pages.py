@@ -11,7 +11,7 @@ from backend.database import db
 from backend.models import AgentArtifact
 from backend.domains.legal import authority_research as research, authority_sources as sources, published_pages as pages
 from backend.util import document_drafts as drafts
-from tests.test_authority_research import ops, lookup_args, read_args, case_result, record
+from tests.test_authority_research import ops, lookup_args, read_args, case_result, record, controller_headroom
 from tests.test_agent_controller import agent, operation, last_result, call, tick
 from tests.test_document_preparation import app
 
@@ -95,6 +95,7 @@ def test_reader_saves_page_evidence_and_reuses_cache(ops, monkeypatch):
         return fetched
     monkeypatch.setattr(sources, 'fetch_source', fetch)
     args = read_args(found['research_id'], found['sources'][0]['id'], query=QUOTE)
+    controller_headroom(ops, 100_000)
     result = research.read(ops, args)
     assert result['matched_published_pages'] == ['409']
     assert result['text'] == fetched['text'][result['start']:result['end']]

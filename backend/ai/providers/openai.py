@@ -46,6 +46,7 @@ class OpenAIProvider:
         from backend.ai.base import responses_completion
         request = self.request(model=model, effort=effort, tools=tools)
         request['input'] = prepare_input(request)
+        dispatched = request
         sent = copy.deepcopy(request) if capture_completion_prompt else None
         response = responses_completion(request)
         if response is None: raise ValueError('The controller provider returned no response.')
@@ -71,12 +72,28 @@ class OpenAIProvider:
             }]}
             if capture_completion_prompt:
                 sent = copy.deepcopy(corrected)
+            dispatched = corrected
             response = responses_completion(corrected)
             if response is None: raise ValueError('The controller provider returned no response.')
             output = _replayable_output(_raw_output(response))
             calls = _function_calls(output)
             diagnostics['retry_succeeded'] = bool(calls)
         if not calls: raise ValueError('The controller returned no application action.')
+        from backend.ai.token_budget import usable_input_budget, estimate_text_request, estimate_text_tokens
+        allowance = usable_input_budget(dispatched)
+        prefix = dispatched['input']
+        if isinstance(prefix, list):
+            prefix = []
+            for item in dispatched['input']:
+                if isinstance(item, dict) and item.get('type') in {'reasoning', 'function_call', 'function_call_output'}:
+                    break
+                prefix.append(item)
+        diagnostics['context_budget'] = {
+            'model': model, 'usable_input_tokens': allowance,
+            'estimated_input_tokens': estimate_text_request(dispatched) if allowance is not None else None,
+            'tool_schema_tokens': estimate_text_tokens(dispatched.get('tools', [])) if allowance is not None else None,
+            'fixed_input_tokens': estimate_text_request({**dispatched, 'input': prefix}) if allowance is not None else None,
+        }
         return ModelDecision(
             checkpoint={'output': output, 'decision_diagnostics': diagnostics},
             tool_calls=calls,

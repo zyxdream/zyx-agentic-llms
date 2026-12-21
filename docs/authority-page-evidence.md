@@ -24,12 +24,20 @@ page evidence, report "not verified from the retrieved sources"; supported conte
 findings remain usable. Physical PDF pages and arbitrary asterisks are not reporter
 pagination. Footnotes do not inherit main-text pagination.
 
-The existing excerpt limit (12,000 characters) and leading context (1,000) control
-reading volume, not page verification. Match offsets, continuation, alternative
-queries and cache reuse are unchanged. Old caches and historical artifacts are
-not rewritten; missing retained pagination remains unverified. No additional
-model call, migration or automatic substantive review is added. Optional publication
-metadata resolution is described below.
+Reading size follows requested original context and available controller headroom,
+not a fixed excerpt length. Measured sequential reads return the remaining source
+when it fits. Phrase reads use recorded surrounding pages/blocks or actual
+paragraph boundaries. Capacity-required pagination measures the complete reading
+observation, including page evidence and catalogue previews; the disclosed
+12,000-character fallback applies only when controller sizing is unavailable.
+There is no fixed character-based leading context. Page verification is independent
+of these reading boundaries. Match offsets, alternative queries and cache reuse
+retain their meanings. `next_context_chunk` supplies executable arguments to
+finish a bounded context; `next_occurrence` still advances from the exact match.
+Old caches and historical artifacts are not rewritten; missing retained
+pagination remains unverified. No additional model call, migration or automatic
+substantive review is added. Optional publication metadata resolution is described
+below.
 
 Validation uses a saved public Calpine Lawbox response plus mocked providers. The
 fixture was retrieved from CourtListener opinions/1833489 on 2026-11-17; its digest

@@ -15,6 +15,79 @@ from tests.test_authority_research import add_web_source, ops, record
 from tests.test_document_preparation import app
 
 
+def test_real_controller_sizing_delivers_a_large_original_without_compacting_it_first(agent, monkeypatch):
+    url = 'https://publisher.example/original.pdf'
+    body = 'Original requirements and their qualifications. ' * 1300
+    monkeypatch.setattr(sources, '_public_url', lambda value: value)
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {
+        'status': 'read', 'url': url, 'text': body, 'title': 'Original source', 'sha256': 'original'})
+    operation(agent, monkeypatch, 'search_legal_sources', {
+        'research_id': None, 'authority_ids': [], 'provider': 'web', 'query': url})
+    search = last_result(agent)
+    operation(agent, monkeypatch, 'read_authority', arguments(research_id=search['research_id'],
+        source_id=search['sources'][0]['source_id'], query=None))
+    result = last_result(agent)
+    assert not result.get('error'), result
+    assert result['reading_budget']['basis'] == 'controller_context'
+    assert len(result['text']) > 12_000 and result['text'] == body
+    captured = []
+    monkeypatch.setattr(base, 'responses_completion', lambda request: (
+        captured.append(copy.deepcopy(request)) or call('list_documents', {})))
+    assert tick(agent) == {'continued': True}
+    assert len(captured) == 1
+    observations = [json.loads(item['output']) for item in captured[0]['input']
+                    if item.get('type') == 'function_call_output']
+    assert any(item.get('text') == body for item in observations)
+
+
+def test_older_history_can_compact_while_new_large_original_reaches_controller_intact(agent, monkeypatch):
+    from backend.ai import token_budget, model_settings
+    from tests.test_agent_context import add_group, small_context_window, summary_provider
+    url = 'https://publisher.example/large-original.pdf'
+    body = 'New original requirements. ' * 5000
+    monkeypatch.setattr(sources, '_public_url', lambda value: value)
+    monkeypatch.setattr(sources, 'fetch_source', lambda *a, **kw: {
+        'status': 'read', 'url': url, 'text': body, 'sha256': 'new-original'})
+    operation(agent, monkeypatch, 'search_legal_sources', {
+        'research_id': None, 'authority_ids': [], 'provider': 'web', 'query': url})
+    search = last_result(agent)
+    add_group(agent, [{'text': 'Older unrelated history. ' * 6500}], names=['list_documents'])
+    model = model_settings.run_model_setting(json.loads(agent.data_json), 'controller')['model']
+    monkeypatch.setitem(token_budget.CONTEXT_LIMITS, model, small_context_window(agent, headroom=40_000))
+    summaries = summary_provider(monkeypatch, 'Earlier unrelated history was reviewed; retain the source task.')
+    operation(agent, monkeypatch, 'read_authority', arguments(research_id=search['research_id'],
+        source_id=search['sources'][0]['source_id'], query=None))
+    result = last_result(agent)
+    assert result['text'] == body and result['reading_context_complete']
+    assert result['reading_budget']['history_compaction_may_be_needed']
+    captured = []
+    monkeypatch.setattr(base, 'responses_completion', lambda request: (
+        captured.append(copy.deepcopy(request)) or call('list_documents', {})))
+    for _ in range(6):
+        outcome = tick(agent)
+        assert any(outcome.get(key) for key in ('continued', 'compacting', 'compacted')), outcome
+        if captured:
+            break
+    assert summaries and len(captured) == 1
+    results = [json.loads(item['output']) for item in captured[0]['input'] if item.get('type') == 'function_call_output']
+    assert any(item.get('text') == body for item in results)
+    assert record(result['passage_artifact_id'])['text'] == body
+
+
+@pytest.mark.parametrize('end,query,start', [(0, None, 0), (1, 'Original phrase', 0), (10, None, 10)])
+def test_end_is_a_reading_interval_not_a_phrase_search_restriction(end, query, start):
+    with pytest.raises(ValueError):
+        agent_tools.arguments('read_authority', arguments(end=end, query=query, start=start))
+
+
+def test_nullable_read_end_is_strict_for_models_and_optional_for_saved_calls():
+    schema = next(t['parameters'] for t in agent_tools.definitions() if t['name'] == 'read_authority')
+    assert 'end' in schema['required']
+    assert {'type': 'null'} in schema['properties']['end']['anyOf']
+    assert agent_tools.arguments('read_authority', arguments()).end is None
+    assert agent_tools.arguments('read_authority', arguments(query=None, end=100)).end == 100
+
+
 def test_blocked_copy_restricted_miss_and_direct_original_use_existing_calls(agent, monkeypatch):
     mirror = 'https://mirror.example/abc-123.pdf'
     official = 'https://archive.publisher.example/abc-123.pdf'
@@ -106,7 +179,7 @@ def test_read_schema_requires_alternatives_but_saved_calls_remain_compatible():
     assert parsed.alternative_queries == []
     assert legacy == original and 'alternative_queries' not in legacy
     assert parsed.model_dump() == {**original, 'alternative_queries': [],
-        'resolve_page_metadata': False, 'search_remaining_opinions': False}
+        'resolve_page_metadata': False, 'search_remaining_opinions': False, 'end': None}
     assert agent_tools.arguments('read_authority', arguments()).search_remaining_opinions is False
 
     explicit = arguments(alternative_queries=['  HOURLY rate EMPLOYEE\n', '§ 778.110'])
@@ -258,7 +331,7 @@ def test_alternative_match_survives_controller_handoff_reload_and_occurrence_con
     assert (first['match_start'], first['match_end']) == (
         body.index(first_text), body.index(first_text) + len(first_text))
     second_position = body.index(second_text)
-    assert first['match_end'] < second_position < first['next_start']
+    assert first['match_end'] < second_position < first['end']
     step = agent_tasks.steps(agent).filter_by(name='read_authority').order_by(AgentStep.sequence.desc()).first()
     assert json.loads(step.arguments_json) == {'raw': json.dumps(submitted)}
 
@@ -286,7 +359,8 @@ def test_alternative_match_survives_controller_handoff_reload_and_occurrence_con
             return call('list_documents', {})
         return call('read_authority', arguments(research_id=previous['research_id'], source_id=source_id,
             query=previous['matched_query'] if len(requests) == 1 else None,
-            alternative_queries=[], start=previous['match_end'] if len(requests) == 1 else previous['next_start']))
+            alternative_queries=[], start=(previous['match_end'] if len(requests) == 1
+                or previous['next_start'] is None else previous['next_start'])))
 
     monkeypatch.setattr(base, 'responses_completion', controller)
     assert tick(agent) == {'continued': True}
@@ -300,7 +374,8 @@ def test_alternative_match_survives_controller_handoff_reload_and_occurrence_con
     assert tick(agent) == {'continued': True}
     assert tick(agent) == {'continued': True}
     page = last_result(agent)
-    assert page['start'] == second['next_start'] and page['query'] is None
+    assert page['start'] == (second['next_start'] if second['next_start'] is not None else second['match_end'])
+    assert page['query'] is None
     assert page['original_query_found'] is None and page['matched_query'] is None
     assert page['match_start'] is None and page['match_end'] is None
     assert page['text'] == body[page['start']:page['end']]

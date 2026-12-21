@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from backend.ai import base, model_settings
 from backend.ai.providers.openai import OpenAIProvider
 from backend.agent_tasks import ordered_calls
-from backend.ai.token_budget import usable_input_budget
+from backend.ai.token_budget import usable_input_budget, estimate_text_request, estimate_text_tokens
 
 
 @pytest.mark.parametrize('model', ['gpt-6.1-sol', 'gpt-6.2-sol'])
@@ -190,6 +190,12 @@ def test_sdk_only_fields_are_not_saved_for_replay(monkeypatch):
     saved = decision.checkpoint['output']
     assert decision.checkpoint['decision_diagnostics']['retry_used'] is False
     assert decision.checkpoint['decision_diagnostics']['first_had_function_call'] is True
+    sizing = decision.checkpoint['decision_diagnostics']['context_budget']
+    expected = OpenAIProvider().request(model='gpt-6.1-sol', effort='medium', tools=[])
+    expected['input'] = [{'role': 'user', 'content': 'Offline'}]
+    assert sizing == {'model': 'gpt-6.1-sol', 'usable_input_tokens': usable_input_budget(expected),
+                      'estimated_input_tokens': estimate_text_request(expected), 'tool_schema_tokens': estimate_text_tokens([]),
+                      'fixed_input_tokens': estimate_text_request(expected)}
     assert 'parsed_arguments' not in saved[1]
     assert saved[0] == {'type': 'reasoning', 'encrypted_content': 'cipher', 'summary': []}
     assert saved[1]['call_id'] == 'call_1'
@@ -270,7 +276,39 @@ def test_decide_retries_once_when_a_provider_answers_without_a_tool(monkeypatch)
         'first_had_function_call': False,
         'retry_used': True,
         'retry_succeeded': True,
+        'context_budget': {'model': 'deepseek-flash', 'usable_input_tokens': usable_input_budget(seen[-1]),
+                           'estimated_input_tokens': estimate_text_request(seen[-1]),
+                           'tool_schema_tokens': estimate_text_tokens([]),
+                           'fixed_input_tokens': estimate_text_request(seen[-1])},
     }
+
+
+def test_unmeasured_controller_input_keeps_explicit_unknown_sizing(monkeypatch):
+    from backend.ai import token_budget
+    monkeypatch.setattr(token_budget, 'usable_input_budget', lambda request: None)
+    monkeypatch.setattr(token_budget, 'estimate_text_request', lambda request: pytest.fail('Unmeasured input was estimated'))
+    monkeypatch.setattr(base, 'responses_completion', lambda request: {'output': [
+        {'type': 'function_call', 'call_id': 'call-1', 'name': 'list_documents', 'arguments': '{}'}]})
+    result = OpenAIProvider().decide(model='gpt-6.2-sol', effort='medium', tools=[],
+        prepare_input=lambda request: [{'role': 'user', 'content': 'Offline'}])
+    assert result.checkpoint['decision_diagnostics']['context_budget'] == {
+        'model': 'gpt-6.2-sol', 'usable_input_tokens': None, 'estimated_input_tokens': None,
+        'tool_schema_tokens': None, 'fixed_input_tokens': None}
+
+
+def test_controller_sizing_distinguishes_pinned_prefix_from_compactable_tool_history(monkeypatch):
+    fixed = [{'role': 'system', 'content': 'Keep these instructions.'}, {'role': 'user', 'content': 'Original assignment.'}]
+    history = [{'type': 'function_call', 'call_id': 'old', 'name': 'list_documents', 'arguments': '{}'},
+               {'type': 'function_call_output', 'call_id': 'old', 'output': 'Old context. ' * 1000}]
+    monkeypatch.setattr(base, 'responses_completion', lambda request: {'output': [
+        {'type': 'function_call', 'call_id': 'next', 'name': 'read_authority', 'arguments': '{}'}]})
+    adapter = OpenAIProvider()
+    result = adapter.decide(model='gpt-6.2-sol', effort='medium', tools=[], prepare_input=lambda request: fixed + history)
+    expected = adapter.request(model='gpt-6.2-sol', effort='medium', tools=[])
+    sizing = result.checkpoint['decision_diagnostics']['context_budget']
+    assert sizing['fixed_input_tokens'] == estimate_text_request({**expected, 'input': fixed})
+    assert sizing['estimated_input_tokens'] == estimate_text_request({**expected, 'input': fixed + history})
+    assert sizing['fixed_input_tokens'] < sizing['estimated_input_tokens']
 
 
 @pytest.mark.parametrize('correction', [False, True])
