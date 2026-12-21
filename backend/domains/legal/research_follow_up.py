@@ -128,9 +128,13 @@ def _read_entries(row, sources):
         return {}, set()
     saved = db.session.query(AgentArtifact, AgentStep).join(AgentStep, AgentArtifact.step_id == AgentStep.id).filter(
         AgentArtifact.run_id == row.id, AgentArtifact.kind == SOURCE_KIND, AgentArtifact.id.in_(passage_ids),
-        AgentStep.run_id == row.id, AgentStep.kind == 'tool', AgentStep.state == 'ready', AgentStep.name == 'read_authority')
+        AgentStep.run_id == row.id, AgentStep.kind == 'tool', AgentStep.state == 'ready',
+        AgentStep.name.in_(('read_authority', 'read_sources')))
     highest_read, stay_dockets = {}, set()
     for artifact, step in saved:
+        from backend.util.research_follow_up import returned_authority
+        if not returned_authority(step, json.loads(step.result_json or '{}')):
+            continue
         if not _returned_passage(json.loads(step.result_json or '{}'), artifact.id):
             continue
         passage = json.loads(artifact.content_json)
@@ -152,9 +156,13 @@ def _returned_passage(result, artifact_id):
 
 def observe(row, step):
     """Open one narrowly linked docket question once both tool results exist."""
-    if step.name not in {'search_legal_sources', 'read_authority'} or step.state != 'ready':
+    if step.name not in {'search_legal_sources', 'read_authority', 'read_sources'} or step.state != 'ready':
         return
     result = json.loads(step.result_json or '{}')
+    if step.name == 'read_sources':
+        from backend.util.research_follow_up import returned_authority
+        if not returned_authority(step, result):
+            return
     if (result.get('error') or not result.get('research_id')
             or (step.name == 'read_authority' and not _returned_passage(result, result.get('passage_artifact_id')))):
         return

@@ -37,7 +37,7 @@ from flask import current_app, has_app_context
 NAVIGATION_ARTIFACT_KINDS = frozenset({
     'source_search', 'search_response', 'reading_session', 'reading_cursor',
     'reading_page', 'reading_observation', 'reading_notes_review',
-    'passage_catalogue',
+    'passage_catalogue', 'source_expansion',
 })
 
 
@@ -140,9 +140,21 @@ class SourceRange(Arguments):
 
 class Read(Arguments):
     artifact_id: str | None = Field(description='Saved operation-result artifact_id from this assignment, a generated file from an earlier completed turn in this chat, explicitly selected saved legal research/source/linked assessment from this chat, or working_draft/current_draft. working_draft resolves to the latest successful candidate; current_draft remains the initial editor snapshot. To read an uploaded document, use null here and supply ranges with its file_id. A prepared_artifact_id is a preparation version, not a readable saved material.')
-    ranges: list[SourceRange] = Field(description='Ranges in the original extracted file text. Must be nonempty when artifact_id=null. Use [] with an explicit artifact_id, such as working_draft. Never submit artifact_id=null with ranges=[].')
+    ranges: list[SourceRange] = Field(description='Ranges in the original extracted file text. Use [] with artifact_id, selections or continuation_id. Otherwise artifact_id=null requires original file ranges.')
     start: int = Field(ge=0, description='Artifact character offset; use 0 for source ranges.')
     end: int | None = Field(description='Artifact end offset; null reads through the end.')
+    selections: list[passages.EvidenceSelection] = Field(default_factory=list, description=(
+        'Expand selected recorded original passages with surrounding source context. '
+        'Use saved original-read artifact IDs and passage IDs, not copied text or calculated offsets. '
+        'Use artifact_id=null, ranges=[], start=0, end=null; [] for other reads.'))
+    continuation_id: str | None = Field(default=None, description='Expansion continuation from next_read, otherwise null. Use empty selections when continuing.')
+
+    @model_validator(mode='after')
+    def expansion_mode(self):
+        if self.selections or self.continuation_id is not None:
+            if (self.selections and self.continuation_id is not None) or self.artifact_id is not None or self.ranges or self.start != 0 or self.end is not None:
+                raise ValueError('Use selections or continuation_id with artifact_id=null, ranges=[], start=0, end=null.')
+        return self
 
 
 class ReadingSpan(Arguments):
@@ -588,7 +600,7 @@ TOOL_TYPES = {
     'list_documents': (NoArguments, 'List authorized source metadata, versions, extraction gaps, original text lengths, saved legal research, and generated files from earlier turns in this chat. Use file_id for uploaded sources; research_id identifies saved authority research; generated file IDs can be read or passed to python_run. When an audit is active, citation_review returns the current review checklist, allowed statuses and evidence options.'),
     'search_sources': (Search, 'Find original evidence using independent questions, query alternatives, phrases and optional locations. Inspect document location_capabilities: extraction completeness does not establish a location index. Same question in multiple places: one request with multiple locations. restrict never broadens, including when unresolved; hint prioritizes suggested locations; none searches selected files. Search hits can suggest locations but do not confirm their identity. Python supplies offsets. New searches may contain several requests; continue returns more of unchanged saved searches. Inspect outcome reasons and pending delivery; bounded results are not exhaustive review. Use read_sources for original context and downstream source materials. Use returned search_artifact_id and result_id in read_documents selections for broader original context. Search state/pages and continuation IDs are navigation state, not material_ids; pass original source/passage artifacts to material_ids.'),
     'web_search': (WebSearch, 'Search for news, events, product updates, case developments or general information independently of legal research. Saves a generated search summary and observed source links, not full-page text. allowed_domains restricts this call\'s candidate websites. An empty result within that restriction does not establish source absence. Use legal-research tools for citation review or support for legal propositions.'),
-    'read_sources': (Read, 'Read exact original ranges or saved artifacts. Use for targeted inspection when the file, range, draft, analysis or saved result is already known. Does not create a reading session or claim document coverage. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers and is not a reporter page. Artifact text can be paged by character offsets; no silent truncation. Page evidence and reporter pinpoints belong to read_authority results, not inferred offsets.'),
+    'read_sources': (Read, 'Read exact original ranges or saved artifacts, or expand recorded original passages through selections. For expansion, select one or more saved original-read artifact IDs and their passage IDs; code retrieves surrounding original paragraphs, recorded pages or native sections without asking you to calculate offsets or reproduce wording. Accepts uploaded and cached external originals; never fetches a replacement source. Keep selection within the assignment and actual user restrictions. Returns one contiguous context at a time, merging overlaps and retaining separate contexts through executable next_read arguments. Use next_read to continue the selected contexts; a completed context can still have other selections pending. Full observations are fitted to controller context; missing sizing is explicitly disclosed as legacy_unmeasured. Only returned text is read coverage; the model still assesses relevance and whether broader reading is useful. Existing artifact/range reads are unchanged. Does not create a reading session. PDF excerpt headers identify FILE and PDF PAGE: the 1-based page position in the PDF, which may differ from printed page numbers and is not a reporter page. Artifact text can be paged by character offsets; no silent truncation. Page evidence and reporter pinpoints come from retained authority-source evidence, not inferred offsets.'),
     'read_documents': (ReadDocuments, 'Read uploaded documents for a purpose. Use when coverage, progress, status, cursors, or whole/selective traversal matters. Creates a version-bound reading session. Both read_sources and read_documents contribute presented original ranges to the same evidence ledger. Start full or selective sessions, continue stable per-document cursors, or inspect status. Full starts and selective starts with selections return a first source batch. Use returned search_artifact_id/result_id references in documents[].selections instead of calculating offsets. Explicit selective ranges and discovery remain available. Switch documents using their cursors. Progress separates returned text, actual presentation and LLM-recorded review; extraction gaps remain. Reading sessions, cursors, pages, observations and reviews are navigation state, not material_ids; use read_sources original ranges and pass returned source artifacts to material_ids. Batches contain up to 128k new document tokens, subject to model headroom, not a total-conversation cap. No required search/read/analyze sequence.'),
     'confirm_reading_notes_current': (ConfirmReadingNotesCurrent, 'Answer a server-issued pre-compaction checkpoint without changing notes or their revision. Explain why no update is needed. Revision zero is allowed when useful observations do not yet exist; do not use confirmation instead of starting useful notes.'),
     'save_reading_notes': (SaveReadingNotes, 'Persist task-wide working notes independently of conversation compaction. Entries may cite presented original ranges or saved artifacts without starting a read_documents session; use reading_id only to link an entry to a reading session for session coverage. Use the latest expected_revision. Keep findings/qualifications and source links, distinguish not examined from absent, track unresolved work, and keep style-only examples separate from facts. Detailed notes remain recoverable; only the latest task-wide brief is pinned to active context. Compaction never rewrites these notes. Read note artifacts with read_sources.'),
@@ -1282,6 +1294,9 @@ class Operations:
 
         This lets later LLM calls inspect evidence beyond the compact tool observation.
         """
+        if args.selections or args.continuation_id is not None:
+            from backend.util import source_expansion
+            return source_expansion.read(self, args)
         if args.artifact_id is not None:
             args = args.model_copy(update={'artifact_id': working_draft.resolve(self.row, args.artifact_id)})
             if args.ranges:

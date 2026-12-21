@@ -1133,7 +1133,7 @@ def advance(self, workflow_id):
                     result['has_error_details'] = bool(result.get('error') or any(a.get('stage') != 'accepted' for a in result['diagnostics']['attempts']))
                 step.result_json, step.state = (service.encode(result), 'ready')
                 if tracking_research and not result.get('error'):
-                    if operation in {'search_legal_sources', 'read_authority'}:
+                    if operation in {'search_legal_sources', 'read_authority'} or research_follow_up.returned_authority(step, result):
                         from backend.domains.legal import research_follow_up as docket_follow_up
                         docket_follow_up.observe(row, step)
                     if operation in research_follow_up.READ_TOOLS:

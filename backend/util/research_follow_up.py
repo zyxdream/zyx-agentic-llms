@@ -62,9 +62,12 @@ def _read_attempt_context(row, questions):
     if not pending_sources:
         return questions
     attempts = {source_id: [] for source_id in pending_sources}
-    steps = AgentStep.query.filter_by(run_id=row.id, name='read_authority', state='ready').order_by(AgentStep.sequence.desc())
+    steps = AgentStep.query.filter_by(run_id=row.id, state='ready').filter(
+        AgentStep.name.in_(('read_authority', 'read_sources'))).order_by(AgentStep.sequence.desc())
     for step in steps:
         result = json.loads(step.result_json or '{}')
+        if step.name == 'read_sources' and not returned_authority(step, result):
+            continue
         source_id, status = result.get('source_id'), result.get('read_status')
         if source_id not in attempts or status not in ('passage_returned', 'selection_required', 'source_unavailable'):
             continue
@@ -182,6 +185,22 @@ def _validate_range(row, reference):
 def _returned_original(step, artifact_id, field):
     result = json.loads(step.result_json or '{}')
     return step.name in READ_TOOLS and not result.get('error') and result.get(field) == artifact_id
+
+
+def returned_authority(step, result):
+    """An authority passage delivery, never a serialized artifact reread."""
+    if result.get('error') or not result.get('passage_artifact_id'):
+        return False
+    # Historical authority reads predate read_status. Preserve their checks.
+    if step.name == 'read_authority':
+        return True
+    if (step.name != 'read_sources' or result.get('read_status') != 'passage_returned'
+            or result.get('kind') != 'authority_source' or result.get('artifact_id') != result['passage_artifact_id']
+            or not result.get('expanded_from')):
+        return False
+    artifact = db.session.get(AgentArtifact, result['passage_artifact_id'])
+    return bool(artifact and artifact.run_id == step.run_id and artifact.step_id == step.id
+                and artifact.kind == 'authority_source' and json.loads(artifact.content_json).get('role') == 'passage')
 
 
 def _lead(row, artifact_id, source_id=None, *, opinion_id=None, current_step_id=None):
@@ -347,7 +366,7 @@ def _original_evidence(ops, evidence_artifact_id, exact_quote, *, exact_range=No
                   if exact_range is not None else (0, len(value['text'])))
         span = (find_source_quote(value['text'], exact_quote, *bounds, allow_whitespace=exact_range is None)
                 if 0 <= bounds[0] < bounds[1] <= len(value['text']) else None)
-        if (step.name != 'read_authority' or result.get('passage_artifact_id') != artifact.id
+        if (not returned_authority(step, result) or result.get('passage_artifact_id') != artifact.id
                 or span is None):
             raise ToolExecutionError('research_quote_mismatch',
                 'The submitted supporting excerpt could not be matched within the selected original authority passage. '
@@ -623,10 +642,10 @@ def _failure(ops, item, args):
         alternatives = set(result.get('alternative_source_ids') or [])
         if alternatives:
             later_reads = AgentStep.query.filter(AgentStep.run_id == ops.row.id, AgentStep.state == 'ready',
-                                                  AgentStep.name == 'read_authority', AgentStep.sequence > step.sequence)
-            results = [json.loads(read.result_json or '{}') for read in later_reads]
-            attempted = {value.get('source_id') for value in results
-                         if value.get('read_status') == 'passage_returned'
+                                                  AgentStep.name.in_(('read_authority', 'read_sources')), AgentStep.sequence > step.sequence)
+            results = [(read, json.loads(read.result_json or '{}')) for read in later_reads]
+            attempted = {value.get('source_id') for read, value in results
+                         if returned_authority(read, value)
                          or (value.get('read_status') == 'source_unavailable' and not value.get('retryable'))}
             if not alternatives <= attempted:
                 raise ValueError('Check the available source alternatives or record the applicable source restriction.')
@@ -729,7 +748,7 @@ def reopen_after_read(row, step, result):
     """Reopen a recorded gap when the exact lead now returns new original text."""
     if not enabled(row) or result.get('error'):
         return []
-    if step.name == 'read_authority' and result.get('passage_artifact_id'):
+    if returned_authority(step, result):
         passages = [{'kind': 'authority', 'source_id': result.get('source_id'),
                      'opinion_id': result.get('opinion_id'), 'start': result.get('start'), 'end': result.get('end')}]
     elif step.name in ('read_sources', 'read_documents') and result.get('kind') == 'source':

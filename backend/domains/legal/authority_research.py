@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.ai.token_budget import ContextBudgetExceeded
 from backend.database import db
 from backend.domains.legal.instructions import AUTHORITY_LOCATION_NOTE
-from backend.models import AgentArtifact, AgentStep, ChatThread
+from backend.models import AgentArtifact, ChatThread
 from backend.util import workspace_service as service
 from backend.util.document_preparation import PreparationError, validate_snapshot
 
@@ -1773,114 +1773,19 @@ def _reading_progress(ops, source, fetched=None, returned=None, *, prepare=False
 
 
 def _authority_read_budget(ops):
-    """Use the input that issued this call, not a guessed source-token quota."""
-    from backend.ai import token_budget, agent_tools
-    from backend.util.agent_context import COMPACTION_RATIO, SUMMARY_TOKENS
-    from backend.util.tool_errors import controller_output
-    fallback = {'basis': 'legacy_unmeasured', 'available_tokens': None}
-    if not getattr(ops.step, 'call_id', None):
-        return fallback
-    model_step = (AgentStep.query.filter_by(run_id=ops.row.id, kind='model', state='ready')
-                  .filter(AgentStep.sequence < ops.step.sequence).order_by(AgentStep.sequence.desc()).first())
-    if model_step is None:
-        return fallback
-    checkpoint = json.loads(model_step.result_json or '{}')
-    output = checkpoint.get('output', [])
-    if not isinstance(output, list) or not any(isinstance(item, dict) and item.get('type') == 'function_call'
-                                             and item.get('call_id') == ops.step.call_id for item in output):
-        return fallback
-    diagnostics = checkpoint.get('decision_diagnostics')
-    sizing = diagnostics.get('context_budget') if isinstance(diagnostics, dict) else None
-    if not isinstance(sizing, dict):
-        return fallback
-    model = ops.model_setting('controller')['model']
-    current_allowance = token_budget.usable_input_budget({'model': model})
-    keys = ('usable_input_tokens', 'estimated_input_tokens', 'tool_schema_tokens')
-    if (sizing.get('model') != model or current_allowance is None
-            or any(type(sizing.get(key)) is not int or sizing[key] < 0 for key in keys)):
-        return fallback
-    allowance = min(current_allowance, sizing['usable_input_tokens'])
-    schemas = token_budget.estimate_text_tokens(agent_tools.definitions(ops.row))
-    decision_tokens = token_budget.estimate_text_tokens(output)
-    consumed = sizing['estimated_input_tokens'] + decision_tokens
-    sibling_tokens = 0
-    completed = (AgentStep.query.filter_by(run_id=ops.row.id, kind='tool', state='ready')
-                 .filter(AgentStep.sequence > model_step.sequence, AgentStep.sequence < ops.step.sequence).all())
-    for step in completed:
-        sibling_tokens += token_budget.estimate_text_tokens({'type': 'function_call_output', 'call_id': step.call_id,
-                                                            'output': controller_output(step.result_json)})
-    consumed += sibling_tokens
-    # The existing margin also cushions changing pinned status/schema metadata.
-    available = (int(allowance * COMPACTION_RATIO) - consumed
-                 - max(0, schemas - sizing['tool_schema_tokens']) - token_budget.SAFETY_MARGIN)
-    current_available = max(0, available)
-    fixed = sizing.get('fixed_input_tokens')
-    if type(fixed) is int and 0 <= fixed < sizing['estimated_input_tokens']:
-        # Older groups can be compacted by the existing controller path. Keep
-        # the entire new tool group, summary and potential notes growth small
-        # enough to survive that compaction without summarizing the new original.
-        notes_reserve = int(current_app.config.get('READING_NOTES_BRIEF_TOKENS', 8000))
-        after_compaction = (int(allowance * COMPACTION_RATIO) - fixed - decision_tokens - sibling_tokens
-                            - max(0, schemas - sizing['tool_schema_tokens']) - token_budget.SAFETY_MARGIN
-                            - SUMMARY_TOKENS - notes_reserve)
-        available = max(available, after_compaction)
-    return {'basis': 'controller_context', 'available_tokens': max(0, available),
-            'current_available_tokens': current_available}
+    from backend.util.source_expansion import controller_read_budget
+    return controller_read_budget(ops)
 
 
 def _authority_context(body, blocks, match):
-    from backend.util.source_context import reading_context_range
-    if not blocks:
-        stops = [0, *[m.end() for m in re.finditer(r'\n[\t \r]*\n', body)], len(body)]
-        blocks = [{'start': lo, 'end': hi} for lo, hi in zip(stops, stops[1:]) if lo < hi]
-    return reading_context_range({'text': body, 'blocks': blocks}, match)
+    from backend.util.source_expansion import context_range
+    return context_range({'text': body, 'blocks': blocks}, match)
 
 
 def _fit_authority_read(ops, body, blocks, lo, stop, budget, build):
-    """Choose a complete requested span or a capacity-required continuation."""
-    from backend.ai.token_budget import estimate_text_tokens
-    from backend.util.tool_errors import ToolExecutionError
-    if budget['basis'] == 'legacy_unmeasured':
-        return build(min(stop, lo + PAGE_CHARACTERS))
-    available = budget['available_tokens']
-    def capacity_error():
-        return ToolExecutionError('authority_read_context_capacity',
-            'The source is cached but a reading fragment and its metadata cannot fit current controller headroom.',
-            issues=[{'path': ['reading_budget'], 'code': 'insufficient_context_headroom', **budget}],
-            next_action='Preserve the cached source. Existing controller context management may make room for another read; '
-                        'this is not source unavailability or a phrase miss. No passage was marked returned.')
-    if available <= 0:
-        raise capacity_error()
-    full = build(stop)
-    if full[1]['reading_budget']['estimated_reply_tokens'] <= available:
-        return full
-    low, high, best = lo, stop - 1, None
-    while low < high:
-        _check(ops)
-        mid = (low + high + 1) // 2
-        candidate = build(mid)
-        if candidate[1]['reading_budget']['estimated_reply_tokens'] <= available:
-            low, best = mid, candidate
-        else:
-            high = mid - 1
-    if low > lo:
-        candidate = build(low)
-        if candidate[1]['reading_budget']['estimated_reply_tokens'] <= available:
-            best = candidate
-    if best is None:
-        raise capacity_error()
-    endpoint = best[0]['end']
-    boundaries = sorted({b['end'] for b in blocks if lo < b['end'] <= stop}
-                        | {lo + m.end() for m in re.finditer(r'\n[\t \r]*\n', body[lo:stop])} | {stop})
-    before = max((p for p in boundaries if lo < p <= endpoint), default=None)
-    after = next((p for p in boundaries if p > endpoint), stop)
-    # Keep a complete boundary when possible. An oversized following unit may
-    # be split without discarding useful preceding heading/context text.
-    if before is not None and estimate_text_tokens(body[before:after]) <= available:
-        aligned = build(before)
-        if aligned[1]['reading_budget']['estimated_reply_tokens'] <= available:
-            return aligned
-    return best
+    from backend.util.source_expansion import fit_context
+    return fit_context(ops, body, blocks, lo, stop, budget, build,
+                       error_code='authority_read_context_capacity', legacy_characters=PAGE_CHARACTERS)
 
 
 def _unavailable_message(fetched):
@@ -2311,11 +2216,24 @@ def read(ops, args):
         allow_request=getattr(args, 'resolve_page_metadata', False), check_execution=lambda: _check(ops))
     save_cache(enriched, enriched=enriched is not fetched)
     fetched = enriched
+    return _deliver_passage(ops, record=record, source=source, parent=parent, fetched=fetched,
+        cache_id=cache_id, context=context, match_info=match_info, identity=identity,
+        opinion_meta=opinion_meta, selected_id=selected_id, selected_type=selected_type,
+        text_origin=text_origin, read_end=read_end, page_requested=getattr(args, 'resolve_page_metadata', False))
+
+
+def _deliver_passage(ops, *, record, source, parent, fetched, cache_id, context, match_info,
+                     identity, opinion_meta, selected_id, selected_type, text_origin, read_end,
+                     page_requested=False, decorate=None):
+    """Save one cached original passage; retrieval and opinion selection stay in read()."""
+    from backend.domains.legal import authority_sources, published_pages
+    body = fetched['text']
+    lo, stop = context['start'], context['end']
     budget = _authority_read_budget(ops)
     project_progress = _reading_progress(ops, source, fetched, prepare=True)
     passage_id, uid = str(uuid.uuid4()), str(uuid.uuid4())
     location_note = authority_sources.page_location_note(fetched, AUTHORITY_LOCATION_NOTE,
-        requested=getattr(args, 'resolve_page_metadata', False))
+        requested=page_requested)
     discovered = []
     for link in fetched.get('links') or []:
         linked = _source(ops, record, {**link, 'type': 'web', 'provider': 'web_page',
@@ -2396,6 +2314,8 @@ def read(ops, args):
             opinion_id=selected_id, opinion_type=selected_type, **opinion_meta,
             links=[{key: item[key] for key in ('id', 'url', 'title') if key in item} for item in discovered[:5]],
             link_count=len(discovered), links_truncated=len(discovered) > 5, reading_budget=reading_budget)
+        if decorate is not None:
+            decorate(passage, observation, hi)
         # The estimate is itself in the serialized reply. Increase it until it
         # bounds that exact representation; never oscillate between estimates.
         while True:

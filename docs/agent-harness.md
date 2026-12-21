@@ -1032,6 +1032,49 @@ Controller context includes catalogues of the actual assignment and actual user
 clarification answers, never controller focus or assistant questions. Existing
 artifacts and preparations are not rewritten.
 
+### Expanding a recorded original passage
+
+`read_sources.selections` accepts `{artifact_id, passage_ids}` groups from
+successful original uploaded/external reads. Code validates the recorded
+selection, resolves original coordinates and supplies surrounding recorded pages,
+native Word sections or neighboring blocks/paragraphs. The 120-character
+catalogue preview remains a navigation label beside original reading text; it is
+not the evidence or a reason to infer omitted wording. Expansion does not identify
+exceptions semantically or guarantee that all relevant qualifications are nearby.
+
+Selection calls use `artifact_id=null`, `ranges=[]`, `start=0`, `end=null` and
+`continuation_id=null`. To continue, pass the complete returned `next_read`
+arguments, with empty selections and its `continuation_id`. The new fields default
+to `[]`/null for saved callers; strict model schemas advertise explicit values.
+Ordinary artifact and range reads retain their existing behavior. Draft,
+assignment, search and generated-analysis catalogues are not expansion inputs.
+Missing catalogues require a new original read rather than guessed IDs.
+
+Overlapping/adjacent contexts from the same original version merge; disconnected
+contexts retain separate original artifacts and first-selection order. One
+contiguous context is returned per response. `reading_context_complete` concerns
+that context; `next_read` can still identify another pending context. Capacity
+pagination measures the complete observation through the shared controller
+headroom and packing helpers. Unmeasured sizing uses the disclosed legacy
+fallback. There is no new per-read token setting or mandatory continuation.
+
+Each result identifies its original artifact with `artifact_id`, retains
+`expanded_from`, original coordinates and source metadata, and provides a
+source catalogue. Uploads save ordinary `source` artifacts and contribute actual
+returned/presented ranges to the existing ledger. External results save ordinary
+`authority_source` passages, retain `passage_artifact_id`, `research_id` and
+original page evidence, and use the exact original cache/opinion. They never
+request fresh source or page metadata. No `read_documents` session is started.
+
+Immutable `source_expansion` root/cursor/page records are navigation, not
+`material_ids`. Continuations are run-owned and repeatable; source authorization,
+versions and the original selections are rechecked before cached responses are
+reused. Pending contexts and capacity errors receive no original-read credit.
+Research follow-ups, optional review and comparisons recognize delivered
+original passages rather than treating serialized artifact rereads as new
+authority reads. Selection expands reading scope within the authorized source;
+it does not grant access to another file or override user restrictions.
+
 ### Reading for a purpose with explicit coverage
 
 `read_sources` is the targeted mode: exact original ranges, saved drafts,

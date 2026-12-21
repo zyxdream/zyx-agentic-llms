@@ -32,7 +32,7 @@ def tool_observation(row, step, result):
     if step.name == 'read_sources' and args.get('artifact_id'):
         artifact = service.db.session.get(AgentArtifact, args['artifact_id'])
         if artifact and artifact.run_id == row.id and artifact.kind in {
-                reading.NOTES, reading.NOTE, REVIEW, reading.SESSION, reading.CURSOR, 'reading_report', 'passage_catalogue'}:
+                reading.NOTES, reading.NOTE, REVIEW, reading.SESSION, reading.CURSOR, 'reading_report', 'passage_catalogue', 'source_expansion'}:
             return None
     return {'observation_id': step.id, 'operation': step.name,
             'references': result.get('references', []),
