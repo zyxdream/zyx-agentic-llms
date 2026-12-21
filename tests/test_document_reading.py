@@ -9,8 +9,8 @@ from flask import current_app
 from backend.ai import agent_tools, base
 from backend.ai.token_budget import estimate_text_tokens
 from backend.database import db
-from backend.models import AgentArtifact, UploadedFiles
-from backend.util import document_reading as reading
+from backend.models import AgentArtifact, AgentStep, UploadedFiles
+from backend.util import agent_context, document_reading as reading, workspace_service as service
 from tests.test_agent_controller import agent, call, tick, last_result
 from tests.test_agent_spreadsheets import add_input
 from tests.test_document_preparation import app
@@ -58,6 +58,55 @@ def read_range(row, monkeypatch, start, end):
     ref = {k: result['references'][0][k]
            for k in ('file_id', 'prepared_artifact_id', 'start', 'end')}
     return result, ref
+
+
+def test_successful_source_with_retained_diagnostics_is_recorded_as_presented(agent, monkeypatch):
+    result, ref = read_range(agent, monkeypatch, 0, 10)
+    step = db.session.get(AgentStep, db.session.get(AgentArtifact, result['artifact_id']).step_id)
+    stored = json.loads(step.result_json)
+    stored['diagnostics'] = {'attempts': [{'message': 'PRIOR_FAILED_ATTEMPT_ONLY'}]}
+    step.result_json = service.encode(stored)
+    db.session.commit()
+    before = step.result_json
+    assert not reading.coverage_events(agent)[1]
+    supplied = []
+    monkeypatch.setattr(base, 'responses_completion', lambda request: (
+        supplied.append(copy.deepcopy(request)) or call('list_documents', {}, call_id=str(uuid.uuid4()))))
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'continued': True}
+    assert len(supplied) == 1
+    visible = next(json.loads(item['output']) for item in supplied[0]['input']
+                   if item.get('type') == 'function_call_output' and item['call_id'] == step.call_id)
+    assert visible['text'] == result['text'] and visible['references'] == result['references']
+    assert 'diagnostics' not in visible
+    presented = reading.coverage_events(agent)[1][ref['file_id'], ref['prepared_artifact_id']]
+    assert reading.merge(presented) == [{'start': ref['start'], 'end': ref['end']}]
+    assert db.session.get(AgentStep, step.id).result_json == before
+
+
+@pytest.mark.parametrize('view', ['complete', 'notice', 'altered', 'legacy'])
+def test_source_presentation_requires_the_complete_controller_visible_result(agent, monkeypatch, view):
+    result, _ = read_range(agent, monkeypatch, 0, 10)
+    step = db.session.get(AgentStep, db.session.get(AgentArtifact, result['artifact_id']).step_id)
+    if view != 'legacy':
+        stored = json.loads(step.result_json)
+        stored['diagnostics'] = {'attempts': [{'message': 'RETAINED_DIAGNOSTIC_ONLY'}]}
+        step.result_json = service.encode(stored)
+        db.session.commit()
+    before = step.result_json
+    wire = next(copy.deepcopy(item) for group in agent_context._groups(agent, -1) for item in group.items
+                if item.get('type') == 'function_call_output' and item['call_id'] == step.call_id)
+    assert 'diagnostics' not in json.loads(wire['output'])
+    if view == 'notice':
+        wire['output'] = service.encode({'body_presented': False, 'artifact_id': result['artifact_id']})
+    elif view == 'altered':
+        changed = json.loads(wire['output'])
+        changed['text'] += ' Changed original text.'
+        wire['output'] = service.encode(changed)
+    elif view == 'legacy':
+        assert wire['output'] == before
+    assert reading.presented_calls(agent, [wire]) == ([step.call_id] if view in {'complete', 'legacy'} else [])
+    assert db.session.get(AgentStep, step.id).result_json == before
 
 
 def test_task_notes_after_read_sources_without_session(agent, monkeypatch):

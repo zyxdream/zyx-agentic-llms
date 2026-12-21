@@ -9,6 +9,7 @@ from backend.database import db
 from backend.models import AgentArtifact, AgentStep
 from backend.ai.token_budget import estimate_text_tokens, usable_input_budget
 from backend.util import workspace_service as service, source_context
+from backend.util.tool_errors import controller_output
 
 SESSION = 'reading_session'
 CURSOR = 'reading_cursor'
@@ -90,7 +91,7 @@ def references(result):
 
 
 def presented_calls(row, items):
-    """Only exact saved observations actually supplied to the successful request count."""
+    """Only complete controller-visible results supplied to a successful request count."""
     observations = {i.get('call_id'): i.get('output') for i in items
                     if i.get('type') == 'function_call_output' and isinstance(i.get('output'), str)}
     if not observations:
@@ -98,7 +99,7 @@ def presented_calls(row, items):
     rows = AgentStep.query.filter(AgentStep.run_id == row.id, AgentStep.kind == 'tool',
         AgentStep.state == 'ready', AgentStep.name.in_(READ_TOOLS),
         AgentStep.call_id.in_(list(observations))).all()
-    return [s.call_id for s in rows if observations[s.call_id] == s.result_json
+    return [s.call_id for s in rows if observations[s.call_id] == controller_output(s.result_json)
             and references(json.loads(s.result_json or '{}'))]
 
 

@@ -7,7 +7,7 @@ import pytest
 from backend import agent_tasks as tasks
 from backend.ai import agent_tools, base, token_budget
 from backend.database import db
-from backend.models import AgentArtifact
+from backend.models import AgentArtifact, AgentStep
 from backend.util import agent_context, reading_checkpoints as checkpoints, document_reading as reading
 from tests.test_document_reading import execute, start, follow, file_id, note
 from tests.test_agent_controller import agent, tick, call
@@ -237,14 +237,52 @@ def test_checkpoint_never_discards_previously_presented_unreviewed_body(context_
 @pytest.mark.parametrize('raw', ['invalid JSON', '[]'])
 def test_invalid_read_arguments_still_record_failure_observations(agent, monkeypatch, raw):
     full_read(agent, monkeypatch)
+    coverage_before = reading.coverage_events(agent)
     response = call('read_sources', {})
     response['output'][-1]['arguments'] = raw
     monkeypatch.setattr(base, 'responses_completion', lambda request: response)
     assert tick(agent) == {'continued': True}
     assert tick(agent) == {'continued': True}
     failed = tasks.steps(agent).filter_by(kind='tool', name='read_sources').order_by(tasks.AgentStep.sequence.desc()).first()
-    assert json.loads(failed.result_json)['error']
-    execute(agent, monkeypatch, 'list_documents', {})
+    stored = failed.result_json
+    assert json.loads(stored)['error'] and json.loads(stored)['diagnostics']['attempts']
+    supplied = []
+    monkeypatch.setattr(base, 'responses_completion', lambda request: (
+        supplied.append(copy.deepcopy(request)) or call('list_documents', {}, call_id='after-invalid-read')))
+    assert tick(agent) == {'continued': True}
+    assert tick(agent) == {'continued': True}
+    assert len(supplied) == 1
+    visible = next(json.loads(item['output']) for item in supplied[0]['input']
+                   if item.get('type') == 'function_call_output' and item['call_id'] == failed.call_id)
+    assert visible['error'] and visible['code'] and visible['message'] and visible['next_action']
+    assert 'diagnostics' not in visible
     observations, presented, reviewed = checkpoints.activity(agent)
     assert observations[failed.id]['error']
     assert failed.id in presented and failed.id not in reviewed
+    assert db.session.get(AgentStep, failed.id).result_json == stored
+    assert reading.coverage_events(agent) == coverage_before
+
+
+@pytest.mark.parametrize('view', ['complete', 'notice', 'altered', 'legacy'])
+def test_receipts_require_the_complete_controller_visible_result(agent, monkeypatch, view):
+    result = full_read(agent, monkeypatch)
+    step = db.session.get(AgentStep, db.session.get(AgentArtifact, result['artifact_id']).step_id)
+    if view != 'legacy':
+        stored = json.loads(step.result_json)
+        stored['diagnostics'] = {'attempts': [{'message': 'RETAINED_DIAGNOSTIC_ONLY'}]}
+        step.result_json = tasks.service.encode(stored)
+        db.session.commit()
+    before = step.result_json
+    wire = next(copy.deepcopy(item) for group in agent_context._groups(agent, -1) for item in group.items
+                if item.get('type') == 'function_call_output' and item['call_id'] == step.call_id)
+    assert 'diagnostics' not in json.loads(wire['output'])
+    if view == 'notice':
+        wire['output'] = tasks.service.encode({'body_presented': False, 'artifact_id': result['artifact_id']})
+    elif view == 'altered':
+        changed = json.loads(wire['output'])
+        changed['text'] += ' Changed original text.'
+        wire['output'] = tasks.service.encode(changed)
+    elif view == 'legacy':
+        assert wire['output'] == before
+    assert checkpoints.receipts(agent, [wire]) == ([step.id] if view in {'complete', 'legacy'} else [])
+    assert db.session.get(AgentStep, step.id).result_json == before

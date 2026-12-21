@@ -7,6 +7,7 @@ from sqlalchemy.orm import load_only
 from backend.models import AgentArtifact, AgentStep
 from backend.util import workspace_service as service
 from backend.util import document_reading as reading
+from backend.util.tool_errors import controller_output
 
 OBSERVATION_TOOLS = frozenset({
     'read_documents', 'read_sources', 'search_sources', 'lookup_authorities',
@@ -85,7 +86,7 @@ def receipts(row, items):
     steps = (AgentStep.query.filter_by(run_id=row.id, kind='tool', state='ready')
              .filter(AgentStep.call_id.in_(list(outputs)))
              .options(load_only(AgentStep.id, AgentStep.call_id, AgentStep.result_json)).all())
-    return [s.id for s in steps if s.id in observations and outputs.get(s.call_id) == s.result_json]
+    return [s.id for s in steps if s.id in observations and outputs.get(s.call_id) == controller_output(s.result_json)]
 
 
 def navigation_reference(row, observation_id):
