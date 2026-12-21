@@ -15,7 +15,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const status=()=>JSON.parse(execFileSync(path.join(ROOT,'.venv/bin/python'),[path.join(__dirname,'products_replay.py'),RUN,'status'],{encoding:'utf8'}));
 (async()=>{
  const port=JSON.parse(fs.readFileSync(path.join(RUN,'controlled-browser.json'))).port;
- const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port);
+ const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{noDefaults:true});
  try {
   const page=browser.contexts()[0].pages().find(p=>p.url().startsWith('http://localhost:3010/'));
   if(!page)throw Error('Signed-in Workspace evaluation tab missing.');

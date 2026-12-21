@@ -122,6 +122,11 @@ Execution is opt-in and uses real providers. Use only Workspace frontend 3010,
 backend 5010 and Redis 6390, with the normally authenticated evaluation browser.
 Creating this pack does not run it or send documents to a provider.
 
+When attaching a Playwright test driver or diagnostic observer to an existing
+browser, use `connectOverCDP(url, {noDefaults: true})`. Default connections can
+replace the browser's download settings and cause another connection to capture
+empty files. Workspace's ChatGPT worker must retain control of its downloads.
+
 From the repository root:
 
 ```sh
