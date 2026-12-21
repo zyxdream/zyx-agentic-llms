@@ -1241,6 +1241,30 @@ retained server-side. The response schema constrains evidence choices when they
 fit the existing enum guard; backend validation always remains active. Large
 sets retain every material and explicitly fall back to runtime validation.
 
+The saved-draft payload also includes `draft_word_count`, computed by the same
+visible-word helper used by draft writes and reads. It measures the whole saved
+draft, excludes Markdown syntax and hidden link URLs, and imposes no length limit.
+Reviewers reuse it for full-draft checks; section counts require a separate scoped
+calculation. The controller reuses adequate computed results for current inputs
+and otherwise uses existing `python_run` with explicit inputs, assumptions and
+method. Ordinary documents retain their requested structure in Output; the
+download/export step supplies file formats such as DOCX/PDF. Python's supported
+downloadable formats remain CSV/XLSX/JSON.
+
+Procedure version 3 adds explicit `basis` and nullable `assignment_excerpt` fields
+to findings and issue-plan dispositions. `original_source` uses authorized original
+evidence IDs; `assignment` uses an exact excerpt from the current user request or
+an actual user clarification answer; `draft_structure` uses exact saved-draft
+wording. Supported findings always require a draft excerpt. Addressed and
+inapplicable plan dispositions require support appropriate to their basis;
+addressed and qualified dispositions still require the exact draft treatment.
+Every supplied evidence ID and assignment excerpt is validated under every basis.
+Controller instructions, assistant questions and generated notes cannot establish
+what the user requested. Assignment and draft checks do not independently establish
+external facts or authorities; choosing the appropriate basis remains reviewer
+judgment. Calculations remain grounded in original inputs. No calculation-output
+evidence type, execution tool or mandatory review stage is added.
+
 No `draft_review_id` is required to publish. A supplied ID must match the actual
 candidate and evidence context; a stale reference can be omitted without a new
 formal review. A review records findings, not approval. The controller must
@@ -1272,7 +1296,8 @@ Controller replay and compaction omit the private diagnostic bodies. They see
 only the actionable error observation. A controller-selected corrective review
 loads the prior rejected result from SQL. At most two unusable reviewer
 invocations are allowed for the same candidate/evidence/assignment/question and
-material-purpose context; rewriting instructions does not reset the allowance.
+material-purpose context within a procedure version; rewriting instructions does
+not reset the allowance.
 Further unchanged attempts return a saved error without calling the reviewer.
 Provider transport retries remain separately bounded and recorded; malformed
 review output does not trigger a hidden provider-level correction loop.
@@ -1287,8 +1312,14 @@ be unchanged. Additional findings are allowed. These are structural checks of
 accounting, not a judgment that the findings or withdrawal reasons are correct.
 Rejected findings remain unverified candidates.
 
+Semantic validation collects independent errors across findings, issue-plan
+dispositions and correction accounting before rejecting a response. A single
+error retains its existing code; multiple errors use `review_validation_failed`
+and an `issues` list with field paths, individual codes, messages and reference
+details. Recognized entries with invalid content are not also reported as missing.
+Parsing failures retain provider/Pydantic diagnostics. No partial review is saved.
 The corrective prompt includes the observable rejected result, its indices and
-field-specific errors against the same work state. It asks for the complete
+all field-specific errors against the same work state. It asks for the complete
 corrected review and explicit explanations for changes or withdrawals. Existing
 evidence, excerpt, prior accepted finding and issue-plan checks still validate
 the whole result. If a response has no extractable findings array, the receipt
@@ -1297,13 +1328,17 @@ be checked; no findings are invented. A second invalid result exhausts the revie
 allowance, returns control to the controller and does not require withholding
 otherwise useful work or prevent completion without an optional review ID.
 
-New attempts and accepted reviews record `procedure_version=2`. Correction
+New attempts and accepted reviews record `procedure_version=3`. Correction
 receipts include `prior_attempt_id` and `prior_finding_count`; accepted reviews
-retain the dispositions and parent attempt identifier. Existing version 1
+retain the dispositions and parent attempt identifier. Existing version 1 and 2
 reviews remain readable and can be referenced when their candidate/evidence
 bindings match. Missing historical versions are treated as version 1; unsupported
-versions cannot be referenced. Historical records are not rewritten. A version
-change alone does not reset the saved correction allowance. No new controller
+versions cannot be referenced. Absent historical basis fields normalize to
+`original_source` and `assignment_excerpt=null` when comparing retained findings;
+historical records are not rewritten. Current reviewer schemas require the new
+fields explicitly, including the large-evidence fallback. The procedure version
+is part of the attempt state key, so failures under an older protocol do not
+exhaust the new protocol's two-invocation allowance. No new controller
 argument, model stage, worker, feature switch or database table is introduced.
 
 The existing Steps viewer exposes **View error details** through the authenticated

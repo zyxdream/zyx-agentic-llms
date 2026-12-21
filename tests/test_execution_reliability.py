@@ -12,6 +12,7 @@ from backend.util import agent_context, draft_review, workspace_service
 from tests.test_agent_controller import agent, last_result, operation
 from tests.test_document_preparation import app
 from tests.test_saved_draft_review import SOURCE, REPORT, REVIEW, complete, source_draft
+from tests.test_gap_plan import planned_source_draft
 
 
 def install_reviewer(monkeypatch, behavior):
@@ -25,6 +26,7 @@ def install_reviewer(monkeypatch, behavior):
         original = next(item for item in evidence if SOURCE in item['text'])
         value = {'delivery': 'draft', 'summary': 'Checked the supplied record.', 'findings': [{
             'previous_finding_id': None, 'issue': 'Rollback timing', 'draft_excerpt': SOURCE,
+            'basis': 'original_source', 'assignment_excerpt': None,
             'evidence_ids': [original['artifact_id']], 'outcome': 'supported',
             'explanation': 'The source establishes the start time.', 'missing_evidence': None}], 'plan_dispositions': []}
         return behavior(len(calls), prompt, schema, value)
@@ -80,8 +82,9 @@ def test_two_bad_reviews_do_not_strand_assignment_or_repeat_provider(source_draf
         value['findings'][0]['evidence_ids'] = ['not-supplied']
         return draft_review.ReviewResult.model_validate(value)
     calls = install_reviewer(monkeypatch, bad)
-    for _ in range(3):
-        assert operation(source_draft, monkeypatch, 'analyze_material', REVIEW) == {'continued': True}
+    for index in range(3):
+        args = {**REVIEW, 'instructions': f'Review the same draft, focus wording {index}.'}
+        assert operation(source_draft, monkeypatch, 'analyze_material', args) == {'continued': True}
     assert len(calls) == 2 and last_result(source_draft)['code'] == 'review_retry_limit'
     assert last_result(source_draft)['retryable'] is False
     assert complete(source_draft, monkeypatch, None, message='Saved the report; independent review did not complete.') == {'completed': True}
@@ -121,7 +124,7 @@ def test_error_details_cannot_be_read_by_another_user(source_draft, app, monkeyp
 def test_review_schema_rejects_nonselectable_identifiers_and_supports_empty_scope():
     schema, bounded = draft_review._response_model([{'artifact_id': 'upload-real'}])
     assert bounded and 'upload-real' in json.dumps(schema.model_json_schema())
-    assert 'enum' not in json.dumps(draft_review._response_model([{'artifact_id': 'x' * 16000}])[0].model_json_schema()['$defs']['Finding']['properties']['evidence_ids'])
+    assert 'enum' not in json.dumps(draft_review._response_model([{'artifact_id': 'x' * 16000}])[0].model_json_schema()['$defs']['ReviewFinding']['properties']['evidence_ids'])
     empty, bounded = draft_review._response_model([])
     assert bounded and 'maxItems' in json.dumps(empty.model_json_schema())
 
@@ -390,7 +393,7 @@ def test_correction_accounts_for_both_rejected_findings(source_draft, monkeypatc
     operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
     result = last_result(source_draft)
     receipt = result['diagnostics']['attempts'][0]
-    assert receipt['procedure_version'] == 2
+    assert receipt['procedure_version'] == 3
     assert receipt['prior_attempt_id'] == parent_id and receipt['prior_finding_count'] == 2
     assert len(calls) == 2
     if treatment == 'omitted':
@@ -404,20 +407,20 @@ def test_correction_accounts_for_both_rejected_findings(source_draft, monkeypatc
     else:
         assert not result.get('error')
         saved = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
-        assert saved['prior_attempt_id'] == parent_id and saved['procedure_version'] == 2
+        assert saved['prior_attempt_id'] == parent_id and saved['procedure_version'] == 3
         assert saved['correction_dispositions'] == result['correction_dispositions']
         assert len(saved['findings']) == (2 if treatment == 'retained' else 1)
 
 
-@pytest.mark.parametrize(('items', 'code', 'field'), [
-    ([disposition(1)], 'review_invalid_rejected_finding_index', 'rejected_finding_index'),
-    ([disposition(), disposition()], 'review_invalid_rejected_finding_index', 'rejected_finding_index'),
-    ([disposition(target=2)], 'review_invalid_correction_target', 'finding_index'),
-    ([disposition(target=None)], 'review_invalid_correction_target', 'finding_index'),
-    ([disposition(outcome='withdrawn')], 'review_withdrawn_finding_has_target', 'finding_index'),
-    ([disposition(outcome='retained')], 'review_changed_retained_finding', 'outcome'),
+@pytest.mark.parametrize(('items', 'codes', 'field'), [
+    ([disposition(1)], ['review_invalid_rejected_finding_index', 'review_missing_correction_dispositions'], 'rejected_finding_index'),
+    ([disposition(), disposition()], ['review_invalid_rejected_finding_index', 'review_invalid_correction_target'], 'rejected_finding_index'),
+    ([disposition(target=2)], ['review_invalid_correction_target'], 'finding_index'),
+    ([disposition(target=None)], ['review_invalid_correction_target'], 'finding_index'),
+    ([disposition(outcome='withdrawn')], ['review_withdrawn_finding_has_target'], 'finding_index'),
+    ([disposition(outcome='retained')], ['review_changed_retained_finding'], 'outcome'),
 ])
-def test_correction_mapping_errors_identify_the_field(items, code, field):
+def test_correction_mapping_errors_identify_the_field(items, codes, field):
     finding = {'previous_finding_id': None, 'issue': 'Timing', 'draft_excerpt': SOURCE,
         'evidence_ids': ['upload-original'], 'outcome': 'supported', 'explanation': 'The record confirms it.', 'missing_evidence': None}
     result = draft_review.ReviewResult.model_validate({'delivery': 'draft', 'summary': 'Checked.',
@@ -425,8 +428,10 @@ def test_correction_mapping_errors_identify_the_field(items, code, field):
     prior = {'rejected_output': {'findings': [{**finding, 'explanation': 'The earlier explanation.'}]}}
     with pytest.raises(ValueError) as exc:
         draft_review._correction_dispositions(result, prior)
-    assert exc.value.details['code'] == code
-    assert exc.value.details['issues'][0]['path'][-1] == field
+    details = exc.value.details
+    assert details['code'] == (codes[0] if len(codes) == 1 else 'review_validation_failed')
+    assert [issue.get('validation_code', details['code']) for issue in details['issues']] == codes
+    assert details['issues'][0]['path'][-1] == field
 
 
 def test_correction_mapping_cannot_collapse_two_findings_into_one():
@@ -475,18 +480,22 @@ def test_correction_does_not_invent_unobservable_findings(source_draft, monkeypa
     assert result['diagnostics']['attempts'][0]['prior_finding_count'] is None
 
 
-@pytest.mark.parametrize('version', [None, 1, 2, 99])
+@pytest.mark.parametrize('version', [None, 1, 2, 3, 99])
 def test_review_versions_preserve_old_records_and_reject_unknown_references(source_draft, monkeypatch, version):
     install_reviewer(monkeypatch, lambda count, prompt, schema, value: schema.model_validate(value))
     operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
     accepted = last_result(source_draft)
     artifact = db.session.get(AgentArtifact, accepted['artifact_id'])
     value = json.loads(artifact.content_json)
-    assert value['procedure_version'] == 2
+    assert value['procedure_version'] == 3
     if version is None:
         value.pop('procedure_version')
     else:
         value['procedure_version'] = version
+    if version in {None, 1, 2}:
+        for finding in value['findings']:
+            finding.pop('basis')
+            finding.pop('assignment_excerpt')
     artifact.content_json = json.dumps(value)
     db.session.commit()
     original = artifact.content_json
@@ -499,20 +508,23 @@ def test_review_versions_preserve_old_records_and_reject_unknown_references(sour
     assert db.session.get(AgentArtifact, artifact.id).content_json == original
 
 
-def test_version_change_does_not_reset_saved_review_allowance(source_draft, monkeypatch):
+def test_new_procedure_has_its_own_bounded_review_allowance(source_draft, monkeypatch):
     def bad(count, prompt, schema, value):
         value['findings'][0]['evidence_ids'] = ['not-supplied']
         return draft_review.ReviewResult.model_validate(value)
     calls = install_reviewer(monkeypatch, bad)
-    operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
-    step = AgentStep.query.filter_by(run_id=source_draft.id, name='analyze_material').one()
-    value = json.loads(step.result_json)
-    value['diagnostics']['attempts'][0]['procedure_version'] = 1
-    step.result_json = json.dumps(value)
-    db.session.commit()
-    for _ in range(2):
+    monkeypatch.setattr(draft_review, 'PROCEDURE_VERSION', 2)
+    for _ in range(3):
         operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
     assert len(calls) == 2 and last_result(source_draft)['code'] == 'review_retry_limit'
+    old_steps = {item.id: item.result_json for item in AgentStep.query.filter_by(run_id=source_draft.id)}
+    monkeypatch.setattr(draft_review, 'PROCEDURE_VERSION', 3)
+    for _ in range(3):
+        operation(source_draft, monkeypatch, 'analyze_material', REVIEW)
+    assert len(calls) == 4 and last_result(source_draft)['code'] == 'review_retry_limit'
+    assert 'Previous rejected attempt:' not in calls[2][0]
+    assert 'Previous rejected attempt:' in calls[3][0]
+    assert all(db.session.get(AgentStep, key).result_json == value for key, value in old_steps.items())
 
 
 def test_edit_after_rejection_starts_new_review_without_old_correction_mappings(source_draft, monkeypatch):
@@ -553,3 +565,121 @@ def test_review_support_errors_have_precise_paths(update, field):
         draft_review._findings(result, {'format_version': 2, 'source_format': 'markdown', 'markdown': SOURCE},
             {'materials': [{'artifact_id': 'upload-original'}], 'unavailable': []}, [])
     assert exc.value.details['issues'][0]['path'] == ['findings', 0, field]
+
+
+@pytest.mark.parametrize('repair_all', [True, False])
+def test_review_reports_support_and_plan_errors_together_before_one_correction(planned_source_draft, monkeypatch, repair_all):
+    row, saved = planned_source_draft
+    gap_id = saved['plan']['gaps'][0]['gap_id']
+    def behavior(count, prompt, schema, value):
+        value['findings'].append({**value['findings'][0], 'issue': 'Handoff content',
+            'draft_excerpt': 'Customer support sent an update.', 'evidence_ids': [],
+            'basis': 'original_source' if count == 1 else 'draft_structure',
+            'explanation': 'The saved handoff contains the support-update sentence.'})
+        if count == 2:
+            previous = json.loads(prompt.split('Indices are zero-based.', 1)[1].split('Original evidence:', 1)[0]
+                .split('\n', 1)[1])
+            assert previous['rejected_finding_indices'] == [0, 1]
+            assert len(previous['rejected_output']['findings']) == 2
+            assert {item['validation_code'] for item in previous['issues']} == {
+                'review_missing_support', 'review_missing_plan_dispositions'}
+            assert previous['issues'][1]['missing_gap_ids'] == [gap_id]
+            value['correction_dispositions'] = [disposition(outcome='retained', reason='The original timing check is unchanged.'),
+                disposition(1, 1, reason='This checks saved draft content, not an externally established event.')]
+            if repair_all:
+                value['plan_dispositions'] = [{'gap_id': gap_id, 'outcome': 'addressed',
+                    'basis': 'original_source', 'assignment_excerpt': None, 'draft_excerpt': SOURCE,
+                    'evidence_ids': value['findings'][0]['evidence_ids'], 'explanation': 'The draft uses the original start time.'}]
+        return schema.model_validate(value)
+    calls = install_reviewer(monkeypatch, behavior)
+    operation(row, monkeypatch, 'analyze_material', REVIEW)
+    first = last_result(row)
+    assert first['code'] == 'review_validation_failed' and first['retryable']
+    assert len(first['issues']) == 2 and 'all listed' in first['message']
+    assert first['diagnostics']['attempts'][0]['issues'] == first['issues']
+    assert SOURCE not in json.dumps(first['issues'])
+    assert AgentArtifact.query.filter_by(run_id=row.id, kind='draft_review').count() == 0
+    operation(row, monkeypatch, 'analyze_material', REVIEW)
+    result = last_result(row)
+    assert len(calls) == 2
+    if repair_all:
+        assert not result.get('error'), result
+        artifact = json.loads(db.session.get(AgentArtifact, result['artifact_id']).content_json)
+        assert artifact['procedure_version'] == 3
+        assert len(artifact['findings']) == 2 and artifact['findings'][1]['basis'] == 'draft_structure'
+        assert artifact['plan_dispositions'][0]['gap_id'] == gap_id
+        assert complete(row, monkeypatch, result['artifact_id']) == {'completed': True}
+    else:
+        assert result['code'] == 'review_missing_plan_dispositions' and not result['retryable']
+        assert AgentArtifact.query.filter_by(run_id=row.id, kind='draft_review').count() == 0
+        assert complete(row, monkeypatch, None) == {'completed': True}
+
+
+def test_independent_errors_include_correction_accounting_and_do_not_cascade():
+    finding = {'previous_finding_id': None, 'issue': 'Timing', 'draft_excerpt': SOURCE,
+        'evidence_ids': [], 'outcome': 'supported', 'explanation': 'Checked.', 'missing_evidence': None}
+    result = draft_review.ReviewResult.model_validate({'delivery': 'draft', 'summary': 'Checked.', 'findings': [finding],
+        'plan_dispositions': [{'gap_id': 'known', 'outcome': 'addressed', 'draft_excerpt': 'Invented wording.',
+            'evidence_ids': ['invented'], 'explanation': 'Checked.'}],
+        'correction_dispositions': [disposition(target=99), disposition(1, 0, 'retained')]})
+    draft = {'format_version': 2, 'source_format': 'markdown', 'markdown': SOURCE}
+    scope = {'materials': [], 'unavailable': []}
+    errors = draft_review._ReviewErrors()
+    draft_review._findings(result, draft, scope, [], errors=errors)
+    draft_review._plan_dispositions(result, draft, scope, {'gaps': [{'gap_id': 'known', 'material': True}]}, errors=errors)
+    draft_review._correction_dispositions(result, {'rejected_output': {'findings': [finding, finding]}}, errors=errors)
+    with pytest.raises(ValueError) as exc:
+        errors.raise_if_any()
+    assert exc.value.details['code'] == 'review_validation_failed'
+    issues = exc.value.details['issues']
+    assert {item['validation_code'] for item in issues} == {
+        'review_missing_support', 'review_invalid_evidence', 'review_invalid_excerpt', 'review_invalid_correction_target'}
+    assert len(issues) == 4
+    assert issues[-1]['path'] == ['correction_dispositions', 0, 'finding_index']
+
+
+@pytest.mark.parametrize('basis', ['original_source', 'assignment', 'draft_structure'])
+def test_legacy_retained_findings_normalize_defaults_and_detect_basis_changes(basis):
+    legacy = {'previous_finding_id': None, 'issue': 'Timing', 'draft_excerpt': SOURCE,
+        'evidence_ids': ['upload-original'], 'outcome': 'supported', 'explanation': 'Checked.', 'missing_evidence': None}
+    original = json.dumps(legacy)
+    result = draft_review.ReviewResult.model_validate({'delivery': 'draft', 'summary': 'Checked.',
+        'findings': [{**legacy, 'basis': basis, 'assignment_excerpt': None}],
+        'correction_dispositions': [disposition(outcome='retained')]})
+    previous = {'rejected_output': {'findings': [legacy]}}
+    if basis == 'original_source':
+        assert draft_review._correction_dispositions(result, previous)
+    else:
+        with pytest.raises(ValueError) as exc:
+            draft_review._correction_dispositions(result, previous)
+        assert exc.value.details['code'] == 'review_changed_retained_finding'
+    assert json.dumps(legacy) == original
+
+
+@pytest.mark.parametrize('materials', [[], [{'artifact_id': 'upload-real'}], [{'artifact_id': 'x' * 16000}]])
+def test_current_review_schemas_require_explicit_support_fields_even_without_enums(materials):
+    from pydantic import ValidationError
+    schema, _ = draft_review._response_model(materials)
+    definitions = schema.model_json_schema()['$defs']
+    for name in ['ReviewFinding', 'ReviewPlanDisposition']:
+        assert {'basis', 'assignment_excerpt'} <= set(definitions[name]['required'])
+    value = {'delivery': 'draft', 'summary': 'Checked.', 'findings': [{
+        'previous_finding_id': None, 'issue': 'Title', 'draft_excerpt': 'Title', 'evidence_ids': [],
+        'outcome': 'supported', 'explanation': 'Checked.', 'missing_evidence': None}]}
+    for field in ['basis', 'assignment_excerpt']:
+        value['findings'][0].update(basis='draft_structure', assignment_excerpt=None)
+        value['findings'][0].pop(field)
+        with pytest.raises(ValidationError):
+            schema.model_validate(value)
+    value['findings'][0].update(basis='draft_structure', assignment_excerpt=None)
+    assert schema.model_validate(value).findings[0].basis == 'draft_structure'
+
+
+def test_review_enum_guard_reserves_the_new_basis_members_without_dropping_materials():
+    materials = [{'artifact_id': f'upload-{i}'} for i in range(490)]
+    bounded, applied = draft_review._response_model(materials[:-1])
+    assert applied
+    assert len(bounded.model_json_schema()['$defs']['ReviewFinding']['properties']['evidence_ids']['items']['enum']) == 489
+    fallback, applied = draft_review._response_model(materials)
+    assert not applied
+    assert 'enum' not in fallback.model_json_schema()['$defs']['ReviewFinding']['properties']['evidence_ids']['items']

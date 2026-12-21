@@ -347,11 +347,13 @@ def test_saved_draft_review_accounts_for_every_issue_and_tracks_plan_revision(pl
         original, = [entry for entry in evidence if SOURCE in entry['text']]
         data = {'delivery': 'draft', 'summary': 'Checked the saved draft against the original record.', 'findings': [{
             'previous_finding_id': None, 'issue': 'Timing', 'draft_excerpt': SOURCE,
+            'basis': 'original_source', 'assignment_excerpt': None,
             'evidence_ids': [original['artifact_id']], 'outcome': 'supported',
             'explanation': 'The original record supports the statement.', 'missing_evidence': None,
         }], 'plan_dispositions': []}
         if include_disposition:
             data['plan_dispositions'] = [{'gap_id': issue['gap_id'], 'outcome': 'addressed',
+                'basis': 'original_source', 'assignment_excerpt': None,
                 'draft_excerpt': SOURCE, 'evidence_ids': [original['artifact_id']],
                 'explanation': 'The draft distinguishes rollback from completed recovery.'}]
         if 'Previous rejected attempt:' in prompt:

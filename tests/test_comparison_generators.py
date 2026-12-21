@@ -350,6 +350,7 @@ def test_reviewed_comparison_draft_can_only_be_adopted_with_its_saved_acceptance
         assert evidence['text'] == source and 'original_artifact_ids' not in evidence
         return schema.model_validate({'delivery': 'draft', 'summary': 'The source confirms the reversal.',
             'findings': [{'previous_finding_id': None, 'issue': 'Release outcome', 'draft_excerpt': source,
+                          'basis': 'original_source', 'assignment_excerpt': None,
                           'evidence_ids': [evidence['artifact_id']], 'outcome': 'supported',
                           'explanation': 'The record confirms that the release was reverted.', 'missing_evidence': None}]})
 
@@ -407,6 +408,7 @@ def test_generator_review_correction_preserves_findings_and_retry_bound(comparis
                 source_preservation_requested=False, reason='The user requests a summary.', supporting_wording='Write a summary.')
         calls.append(prompt)
         finding = {'previous_finding_id': None, 'issue': 'Outline scope', 'draft_excerpt': 'A requested outline.',
+            'basis': 'draft_structure', 'assignment_excerpt': None,
             'evidence_ids': [], 'outcome': 'not_applicable',
             'explanation': 'The outline has no substantive source-based assertion.', 'missing_evidence': None}
         value = {'delivery': 'draft', 'summary': 'Checked the outline.', 'findings': [finding],

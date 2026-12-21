@@ -162,6 +162,17 @@ def test_count_reaches_next_controller_without_another_counting_operation(agent,
         outputs=[json.loads(item['output']) for item in request['input'] if item.get('type')=='function_call_output']
         assert outputs[-1]['artifact_id']==uid and outputs[-1]['draft_word_count']==4
         assert 'Use draft_word_count for user-requested draft-length checks' in request['input'][0]['content']
+        instructions=request['input'][0]['content']
+        assert 'reuse matching application-computed values or adequate saved Python results for the exact current inputs' in instructions
+        assert 'Otherwise use python_run with explicit inputs, assumptions and method' in instructions
+        assert 'recompute when relevant inputs or assumptions change' in instructions
+        assert 'Preserve the requested structure and presentation in the draft' in instructions
+        assert 'Do not use python_run solely to convert that Output to a download format' in instructions
+        python=next(tool for tool in request['tools'] if tool['name']=='python_run')
+        assert 'task calculations with explicit inputs and method' in python['description']
+        assert set(python['parameters']['properties'])=={'code','file_ids','artifact_ids'}
+        assert 'CSV/XLSX/JSON exports' in python['parameters']['properties']['code']['description']
+        assert 'download/export step for ordinary document formats such as DOCX/PDF' in python['parameters']['properties']['code']['description']
         return call('complete_task',{'response':'Draft ready.','candidate_id':'working_draft'})
     monkeypatch.setattr(base,'responses_completion',controller)
     tick(agent);tick(agent)

@@ -429,13 +429,19 @@ def test_review_diagnostics_exclude_reasoning_from_completed_responses(monkeypat
     assert diagnostics['provider_attempts'][0]['response_id'] == 'resp_offline'
 
 
-def test_dynamic_review_schema_runs_through_actual_sdk_decoding(monkeypatch):
+@pytest.mark.parametrize(('materials', 'basis'), [
+    ([{'artifact_id': 'upload-source-a'}, {'artifact_id': 'passage-source-b'}], 'original_source'),
+    ([], 'draft_structure'),
+    ([{'artifact_id': 'x' * 16000}], 'assignment'),
+])
+def test_dynamic_review_schema_runs_through_actual_sdk_decoding(monkeypatch, materials, basis):
     import json
     from backend.util.draft_review import _response_model
-    schema, constrained = _response_model([{'artifact_id': 'upload-source-a'}, {'artifact_id': 'passage-source-b'}])
+    schema, constrained = _response_model(materials)
     value = {'delivery': 'draft', 'summary': 'Checked.', 'findings': [{
         'previous_finding_id': None, 'issue': 'Timing', 'draft_excerpt': 'Started at 09:42.',
-        'evidence_ids': ['upload-source-a'], 'outcome': 'supported',
+        'basis': basis, 'assignment_excerpt': 'Check the saved work.' if basis == 'assignment' else None,
+        'evidence_ids': ['upload-source-a'] if basis == 'original_source' else [], 'outcome': 'supported',
         'explanation': 'The original record confirms this.', 'missing_evidence': None}], 'plan_dispositions': []}
     seen = []
     def handler(request):
@@ -444,5 +450,12 @@ def test_dynamic_review_schema_runs_through_actual_sdk_decoding(monkeypatch):
     install(monkeypatch, handler)
     result = base.chat_completion_parse('Check the saved work.', schema, model='gpt-6-luna', reasoning_effort=None,
                                        diagnostics={}, retry_invalid_output=False)
-    assert constrained and result.findings[0].evidence_ids == ['upload-source-a']
-    assert seen[0]['text']['format']['schema']['$defs']['ReviewFinding']['properties']['evidence_ids']['items']['enum'] == ['passage-source-b', 'upload-source-a']
+    assert result.findings[0].basis == basis
+    properties = seen[0]['text']['format']['schema']['$defs']['ReviewFinding']['properties']
+    if basis == 'original_source':
+        assert constrained and result.findings[0].evidence_ids == ['upload-source-a']
+        assert properties['evidence_ids']['items']['enum'] == ['passage-source-b', 'upload-source-a']
+    elif basis == 'draft_structure':
+        assert constrained and properties['evidence_ids']['maxItems'] == 0
+    else:
+        assert not constrained and 'enum' not in properties['evidence_ids']['items']

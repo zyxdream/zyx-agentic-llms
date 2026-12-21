@@ -459,6 +459,7 @@ def test_real_queue_saved_draft_review_repairs_source_error(
         checked.append(excerpt)
         return schema.model_validate({'delivery': 'draft', 'summary': 'Compared the draft against the original source.',
             'findings': [{'previous_finding_id': previous, 'issue': 'Timing and effect of the event',
+                'basis': 'original_source', 'assignment_excerpt': None,
                 'draft_excerpt': excerpt, 'evidence_ids': [original['artifact_id']],
                 'outcome': 'supported' if previous else 'needs_revision',
                 'explanation': 'The corrected text matches the record.' if previous else 'The record supports a narrower statement.',
