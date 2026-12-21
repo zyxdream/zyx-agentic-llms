@@ -361,6 +361,113 @@ def continue_script(agent, monkeypatch, decisions):
     return requests
 
 
+@pytest.mark.parametrize('needs_analysis', [True, False], ids=['assess-conflict', 'already-resolved'])
+def test_consequential_inference_handoff_preserves_originals_and_qualification(
+        agent, monkeypatch, needs_analysis):
+    """Scripted judgments exercise the handoff, not the models' reasoning quality."""
+    from tests.test_research_follow_up import read_document
+
+    data = json.loads(agent.data_json)
+    data.update(query='Assess release 7.1 using the supplied test records and save a deployment recommendation.',
+                _research_follow_up=False)
+    agent.data_json = service.encode(data)
+    db.session.commit()
+    passed = 'The standard-data restore test passed for release 7.1.'
+    limitation = 'The encrypted-data restore test has not run for release 7.1. Production uses encrypted data.'
+    sources = [read_document(agent, monkeypatch, 'standard-test.txt', passed),
+               read_document(agent, monkeypatch, 'production-test.txt', limitation)]
+    originals = {uid: db.session.get(AgentArtifact, uid).content_json for uid in sources}
+    boundary = tasks.steps(agent).order_by(None).order_by(AgentStep.sequence.desc()).first().sequence
+    proposed = 'The standard-data test passed, so release 7.1 is safe for all production databases.'
+    qualified = 'Deploy release 7.1 only after the encrypted-data restore test passes.'
+    finding = ('The standard-data result does not establish encrypted-data compatibility. '
+               'The production test is unperformed, not failed. ' + qualified)
+    body = '# Deployment recommendation\n\n' + qualified
+    analysis_ids, analysis_calls, writer_calls = [], [], []
+    conflict = {'reference': sources[1],
+                'explanation': 'The proposed unconditional deployment advice exceeds the unperformed production test.'}
+    uses = [{'artifact_id': sources[0], 'purpose': 'Original successful test result.'},
+            {'artifact_id': sources[1], 'purpose': 'Original limiting evidence and production configuration.'}]
+
+    def analyze(prompt, **options):
+        analysis_calls.append(prompt)
+        assert proposed in prompt
+        materials = json.loads(prompt.split(
+            '\nSupporting materials (source evidence and prior generated work are labeled):\n', 1)[1])
+        assert [item['artifact_id'] for item in materials] == sources
+        assert all(item['kind'] == 'source' and item['references'] for item in materials)
+        assert passed in materials[0]['text'] and limitation in materials[1]['text']
+        assert 'Evaluate supplied contrary examples, conditions and exceptions.' in options['sys_prompt']
+        return finding
+
+    def write(prompt, schema, **options):
+        if schema is tasks.EditorWriteCheck:
+            return permitted(schema)
+        assert schema is drafts.MarkdownDraftResult
+        payload = json.loads(prompt)
+        writer_calls.append(payload)
+        materials = {item['artifact_id']: item for item in payload['materials']}
+        assert set(materials) == set(sources + analysis_ids)
+        assert passed in materials[sources[0]]['text']
+        assert limitation in materials[sources[1]]['text']
+        assert all(materials[uid]['references'] for uid in sources)
+        if needs_analysis:
+            assert materials[analysis_ids[0]]['kind'] == 'analysis'
+            assert materials[analysis_ids[0]]['text'] == finding
+        assert 'Carry material conditions and unresolved assumptions into the recommendation' in options['sys_prompt']
+        return schema(title='Deployment recommendation', markdown=body, update_court_format=False,
+                      context_conflicts=[conflict] if needs_analysis else [])
+
+    monkeypatch.setattr(base, 'chat_completion', analyze)
+    monkeypatch.setattr(base, 'chat_completion_parse', write)
+
+    def read_analysis(request):
+        result = last_result(agent)
+        assert result['kind'] == 'analysis' and not result.get('error')
+        analysis_ids.append(result['artifact_id'])
+        return call('read_sources', {'artifact_id': analysis_ids[0], 'ranges': [], 'start': 0, 'end': None})
+
+    def create(request):
+        if needs_analysis:
+            assert finding in json.loads(last_result(agent)['text'])['text']
+        return call('create_draft', {
+            'instructions': 'Save the supported recommendation with its production-test condition: ' + qualified,
+            'material_ids': sources + analysis_ids, 'domain': 'general',
+            'material_uses': uses + [{'artifact_id': uid, 'purpose': 'Prior analysis; verify against original records.'}
+                                     for uid in analysis_ids]})
+
+    def finish(request):
+        assert json.loads(last_result(agent)['text'])['draft']['markdown'] == body
+        observations = [json.loads(item['output']) for item in request['input']
+                        if item.get('type') == 'function_call_output']
+        if needs_analysis:
+            assert any(item.get('context_conflicts') == [conflict] for item in observations)
+        return call('complete_task', {'response': 'Saved the qualified deployment recommendation to Output.',
+                                      'candidate_id': 'working_draft', 'draft_review_id': None})
+
+    decisions = []
+    if needs_analysis:
+        decisions.extend([lambda request: call('analyze_material', {
+            'mode': 'analysis', 'instructions': 'Assess this proposed inference against both original records: ' + proposed,
+            'target_ids': [], 'material_ids': sources, 'material_uses': uses, 'domain': 'general'}), read_analysis])
+    decisions.extend([create, lambda request: call('read_sources', {
+        'artifact_id': 'working_draft', 'ranges': [], 'start': 0, 'end': None}), finish])
+    requests = continue_script(agent, monkeypatch, decisions)
+
+    assert len(analysis_calls) == int(needs_analysis) and len(writer_calls) == 1
+    expected = (['analyze_material', 'read_sources'] if needs_analysis else []) + [
+        'create_draft', 'read_sources', 'complete_task']
+    steps = tasks.steps(agent).filter(AgentStep.sequence > boundary, AgentStep.kind == 'tool').all()
+    assert [step.name for step in steps] == expected
+    assert state(agent)['draft']['markdown'] == body
+    assert conflict['explanation'] not in body and proposed not in body
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft_review').count() == 0
+    assert AgentArtifact.query.filter_by(run_id=agent.id, kind='draft').count() == 1
+    for uid, original in originals.items():
+        assert db.session.get(AgentArtifact, uid).content_json == original
+    assert 'If that resolves the issue, proceed without another call.' in requests[0]['input'][0]['content']
+
+
 @pytest.mark.parametrize('domain', ['general', 'legal'])
 @pytest.mark.parametrize('correction_timing', ['before_revision', 'after_inspection'])
 def test_accepted_correction_reaches_question_draft_and_publication(
